@@ -35,8 +35,9 @@
 
 static const char *TAG = "web";
 
-extern const uint8_t web_index_html_start[] asm("_binary_web_index_html_start");
-extern const uint8_t web_index_html_end[] asm("_binary_web_index_html_end");
+/* EMBED_FILES "web/index.html" → 심볼명은 파일명 기준(_binary_index_html_*) */
+extern const uint8_t web_index_html_start[] asm("_binary_index_html_start");
+extern const uint8_t web_index_html_end[] asm("_binary_index_html_end");
 
 static httpd_handle_t s_server = NULL;
 
