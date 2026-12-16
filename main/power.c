@@ -115,10 +115,11 @@ esp_err_t power_read(power_info_t *out)
     axp_read(REG_STATUS2, &status2);
 
     out->present = (status1 & 0x08) != 0;
-    /* STATUS2 [6:5] = 충전 상태 (01: 충전 중, 02: 충전 완료) */
-    uint8_t chg = (status2 >> 5) & 0x03;
+    /* STATUS2 [6:5] = 충전 상태 (01: 충전 중, 02: 방전, 00: 대기) */
+    const uint8_t chg = (uint8_t)((status2 >> 5) & 0x03);
     out->charging = (chg == 0x01);
-    out->vbus = (status1 & 0x10) != 0;
+    /* VBUS: STATUS2 bit3 == 0 이고 STATUS1 bit5(VBUS good) */
+    out->vbus = ((status2 & 0x08) == 0) && ((status1 & 0x20) != 0);
 
     if (!out->present) {
         return ESP_OK;
