@@ -12,3 +12,7 @@ dependencies.lock
 .DS_Store
 .vscode/
 .idea/
+
+# Python 캐시
+__pycache__/
+*.pyc
