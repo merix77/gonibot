@@ -1,4 +1,11 @@
-/* Wi-Fi: NVS에 저장된 집 공유기 접속, 실패하면 SoftAP(GoniBot-Setup) 설정 모드 */
+/*
+ * Wi-Fi: NVS에 최대 3개(집 / 가게 / 핫스팟)를 저장하고, 부팅 때 주변 AP를 스캔해
+ * 신호가 가장 센 저장 슬롯부터 자동 연결한다.
+ *
+ *  - v0.1.0의 단일 키("ssid"/"pass")가 남아 있으면 슬롯 0으로 자동 이전(마이그레이션)
+ *  - 모두 안 잡히면 6회 시도 후 SoftAP(GoniBot-Setup) 설정 모드로 진입
+ *  - 설정 모드에서도 30초마다 저장된 슬롯을 다시 찾아 연결을 시도한다
+ */
 #include "wifi_mgr.h"
 
 #include <stdio.h>
@@ -10,6 +17,7 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -18,39 +26,98 @@
 
 static const char *TAG = "wifi";
 
-#define STA_MAX_RETRY 6
+#define STA_MAX_RETRY    6
+#define SCAN_MAX_APS     24
+#define CONNECT_WAIT_MS  12000
+#define SETUP_RETRY_MS   30000
+
+typedef struct {
+    char ssid[33];
+    char pass[65];
+} wifi_slot_t;
 
 static wifi_mgr_state_t s_state = WIFI_MGR_CONNECTING;
 static bool s_ap_started = false;
+static bool s_wifi_started = false;
 static esp_netif_t *s_netif_sta = NULL;
 static esp_netif_t *s_netif_ap = NULL;
 static char s_ip[16] = "";
-static char s_ssid[33] = "";
-static char s_pass[65] = "";
 static int s_rssi = 0;
-static int s_retry = 0;
-static bool s_retry_task_started = false;
 
-static void load_creds(void)
+static wifi_slot_t s_slots[WIFI_MAX_SLOTS];
+static int s_active = -1;
+static int s_forced = -1;      /* 이 슬롯으로 바로 연결해 달라 */
+static int s_cand[WIFI_MAX_SLOTS];
+static int s_cand_num = 0;
+
+static TaskHandle_t s_mgr_task = NULL;
+static SemaphoreHandle_t s_result_sem = NULL;
+static SemaphoreHandle_t s_scan_mtx = NULL;
+
+/* ---------- 슬롯 저장소 ---------- */
+
+static void slot_key(int slot, const char *suffix, char *out, size_t n)
 {
+    snprintf(out, n, "s%d_%s", slot, suffix);
+}
+
+static void slot_read_nvs(int slot, wifi_slot_t *dst)
+{
+    memset(dst, 0, sizeof(*dst));
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
         return;
     }
-    size_t len = sizeof(s_ssid);
-    if (nvs_get_str(h, NVS_KEY_SSID, s_ssid, &len) != ESP_OK) {
-        s_ssid[0] = '\0';
+    char key[16];
+    size_t len = sizeof(dst->ssid);
+    slot_key(slot, "ssid", key, sizeof(key));
+    if (nvs_get_str(h, key, dst->ssid, &len) != ESP_OK) {
+        dst->ssid[0] = '\0';
     }
-    len = sizeof(s_pass);
-    if (nvs_get_str(h, NVS_KEY_PASS, s_pass, &len) != ESP_OK) {
-        s_pass[0] = '\0';
+    len = sizeof(dst->pass);
+    slot_key(slot, "pass", key, sizeof(key));
+    if (nvs_get_str(h, key, dst->pass, &len) != ESP_OK) {
+        dst->pass[0] = '\0';
     }
     nvs_close(h);
 }
 
-esp_err_t wifi_mgr_save_creds(const char *ssid, const char *pass)
+static void slots_load(void)
 {
-    if (ssid == NULL || ssid[0] == '\0') {
+    for (int i = 0; i < WIFI_MAX_SLOTS; i++) {
+        slot_read_nvs(i, &s_slots[i]);
+    }
+
+    /* v0.1.0 단일 슬롯 → 슬롯 0 마이그레이션 (사용자가 다시 입력하지 않아도 됨) */
+    if (s_slots[0].ssid[0] == '\0') {
+        nvs_handle_t h;
+        if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+            char ssid[33] = "";
+            char pass[65] = "";
+            size_t len = sizeof(ssid);
+            const esp_err_t e1 = nvs_get_str(h, NVS_KEY_SSID, ssid, &len);
+            len = sizeof(pass);
+            const esp_err_t e2 = nvs_get_str(h, NVS_KEY_PASS, pass, &len);
+            nvs_close(h);
+            if (e1 == ESP_OK && ssid[0] != '\0') {
+                (void)e2;
+                if (wifi_mgr_slot_set(0, ssid, pass) == ESP_OK) {
+                    ESP_LOGW(TAG, "v0.1.0 Wi-Fi 설정을 슬롯 1(0번)으로 이전: %s", ssid);
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < WIFI_MAX_SLOTS; i++) {
+        if (s_slots[i].ssid[0] != '\0') {
+            ESP_LOGI(TAG, "저장된 Wi-Fi 슬롯 %d: %s", i + 1, s_slots[i].ssid);
+        }
+    }
+}
+
+esp_err_t wifi_mgr_slot_set(int slot, const char *ssid, const char *pass)
+{
+    if (slot < 0 || slot >= WIFI_MAX_SLOTS || ssid == NULL || ssid[0] == '\0') {
         return ESP_ERR_INVALID_ARG;
     }
     nvs_handle_t h;
@@ -58,31 +125,162 @@ esp_err_t wifi_mgr_save_creds(const char *ssid, const char *pass)
     if (err != ESP_OK) {
         return err;
     }
-    err = nvs_set_str(h, NVS_KEY_SSID, ssid);
+    char key[16];
+    slot_key(slot, "ssid", key, sizeof(key));
+    err = nvs_set_str(h, key, ssid);
     if (err == ESP_OK) {
-        err = nvs_set_str(h, NVS_KEY_PASS, (pass == NULL) ? "" : pass);
+        slot_key(slot, "pass", key, sizeof(key));
+        err = nvs_set_str(h, key, (pass == NULL) ? "" : pass);
     }
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
     nvs_close(h);
     if (err == ESP_OK) {
-        snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
-        snprintf(s_pass, sizeof(s_pass), "%s", (pass == NULL) ? "" : pass);
-        ESP_LOGI(TAG, "Wi-Fi 정보 저장: %s", s_ssid);
+        snprintf(s_slots[slot].ssid, sizeof(s_slots[slot].ssid), "%s", ssid);
+        snprintf(s_slots[slot].pass, sizeof(s_slots[slot].pass), "%s", (pass == NULL) ? "" : pass);
+        ESP_LOGI(TAG, "Wi-Fi 슬롯 %d 저장: %s", slot + 1, s_slots[slot].ssid);
     }
     return err;
 }
 
-static void wifi_retry_task(void *arg)
+esp_err_t wifi_mgr_slot_clear(int slot)
 {
-    (void)arg;
-    while (true) {
-        vTaskDelay(pdMS_TO_TICKS(30000));
-        if (s_state == WIFI_MGR_SETUP && wifi_mgr_have_creds()) {
-            ESP_LOGI(TAG, "설정 모드에서 집 Wi-Fi 재연결 시도");
-            esp_wifi_connect();
+    if (slot < 0 || slot >= WIFI_MAX_SLOTS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    char key[16];
+    slot_key(slot, "ssid", key, sizeof(key));
+    err = nvs_erase_key(h, key);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;
+    }
+    if (err == ESP_OK) {
+        slot_key(slot, "pass", key, sizeof(key));
+        const esp_err_t e2 = nvs_erase_key(h, key);
+        if (e2 != ESP_OK && e2 != ESP_ERR_NVS_NOT_FOUND) {
+            err = e2;
         }
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err == ESP_OK) {
+        memset(&s_slots[slot], 0, sizeof(s_slots[slot]));
+        if (s_active == slot) {
+            s_active = -1;
+        }
+        ESP_LOGI(TAG, "Wi-Fi 슬롯 %d 삭제", slot + 1);
+    }
+    return err;
+}
+
+int wifi_mgr_slot_count(void)
+{
+    return WIFI_MAX_SLOTS;
+}
+
+const char *wifi_mgr_slot_ssid(int slot)
+{
+    if (slot < 0 || slot >= WIFI_MAX_SLOTS) {
+        return "";
+    }
+    return s_slots[slot].ssid;
+}
+
+bool wifi_mgr_slot_present(int slot)
+{
+    return slot >= 0 && slot < WIFI_MAX_SLOTS && s_slots[slot].ssid[0] != '\0';
+}
+
+int wifi_mgr_active_slot(void)
+{
+    return s_active;
+}
+
+/* ---------- 스캔 ---------- */
+
+/* 주변 AP를 훑어 저장된 슬롯을 RSSI 순으로 정렬한다 (s_cand 채움) */
+static void build_candidates(void)
+{
+    s_cand_num = 0;
+
+    if (s_forced >= 0) {
+        const int forced = s_forced;
+        s_forced = -1;
+        if (wifi_mgr_slot_present(forced)) {
+            s_cand[0] = forced;
+            s_cand_num = 1;
+            return;
+        }
+    }
+
+    wifi_ap_record_t *recs = calloc(SCAN_MAX_APS, sizeof(wifi_ap_record_t));
+    int best_rssi[WIFI_MAX_SLOTS];
+    for (int i = 0; i < WIFI_MAX_SLOTS; i++) {
+        best_rssi[i] = -127;
+    }
+
+    if (recs != NULL && s_scan_mtx != NULL &&
+        xSemaphoreTake(s_scan_mtx, pdMS_TO_TICKS(15000)) == pdTRUE) {
+        wifi_scan_config_t sc = {.show_hidden = true};
+        if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
+            uint16_t num = SCAN_MAX_APS;
+            if (esp_wifi_scan_get_ap_records(&num, recs) == ESP_OK) {
+                for (int i = 0; i < num; i++) {
+                    for (int s = 0; s < WIFI_MAX_SLOTS; s++) {
+                        if (s_slots[s].ssid[0] == '\0') {
+                            continue;
+                        }
+                        if (strcmp((const char *)recs[i].ssid, s_slots[s].ssid) == 0) {
+                            if (recs[i].rssi > best_rssi[s]) {
+                                best_rssi[s] = recs[i].rssi;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        xSemaphoreGive(s_scan_mtx);
+    }
+    free(recs);
+
+    /* 보이는 슬롯을 센 신호 순으로 */
+    bool used[WIFI_MAX_SLOTS] = {false};
+    for (int n = 0; n < WIFI_MAX_SLOTS; n++) {
+        int best = -1;
+        for (int s = 0; s < WIFI_MAX_SLOTS; s++) {
+            if (used[s] || best_rssi[s] <= -127) {
+                continue;
+            }
+            if (best < 0 || best_rssi[s] > best_rssi[best]) {
+                best = s;
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+        used[best] = true;
+        s_cand[s_cand_num++] = best;
+    }
+
+    /* 안 보이는 슬롯(숨김 SSID·약전계)도 뒤에 붙여 한 번씩은 시도한다 */
+    for (int s = 0; s < WIFI_MAX_SLOTS; s++) {
+        if (used[s] || s_slots[s].ssid[0] == '\0') {
+            continue;
+        }
+        s_cand[s_cand_num++] = s;
+    }
+
+    for (int i = 0; i < s_cand_num; i++) {
+        ESP_LOGI(TAG, "연결 후보 %d: 슬롯 %d (%s, %d dBm)", i + 1, s_cand[i] + 1,
+                 s_slots[s_cand[i]].ssid, best_rssi[s_cand[i]]);
     }
 }
 
@@ -104,61 +302,149 @@ static void start_setup_ap(void)
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
     ap.ap.pmf_cfg.required = false;
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
-    ESP_ERROR_CHECK(esp_wifi_start());
-
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (err == ESP_OK) {
+        err = esp_wifi_set_config(WIFI_IF_AP, &ap);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "설정 모드 AP 시작 실패: %s", esp_err_to_name(err));
+        return;
+    }
     s_ap_started = true;
     s_state = WIFI_MGR_SETUP;
-    ESP_LOGW(TAG, "설정 모드: AP '%s' (비밀번호 %s) → http://192.168.4.1", AP_SSID, AP_PASSWORD);
-
-    if (!s_retry_task_started) {
-        s_retry_task_started = true;
-        xTaskCreate(wifi_retry_task, "wifi_retry", 3072, NULL, 3, NULL);
-    }
+    ESP_LOGW(TAG, "설정 모드: AP '%s' (비밀번호 %s) → http://%s", AP_SSID, AP_PASSWORD, AP_IP);
 }
+
+/* ---------- 이벤트 ---------- */
 
 static void event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
     if (base == WIFI_EVENT) {
-        if (id == WIFI_EVENT_STA_START) {
-            if (wifi_mgr_have_creds()) {
-                esp_wifi_connect();
-            }
-        } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (id == WIFI_EVENT_STA_DISCONNECTED) {
             const wifi_event_sta_disconnected_t *ev = (const wifi_event_sta_disconnected_t *)data;
             s_ip[0] = '\0';
             if (s_state == WIFI_MGR_CONNECTED) {
+                ESP_LOGW(TAG, "Wi-Fi 연결 끊김 (reason %d) → 다시 찾습니다", ev->reason);
                 s_state = WIFI_MGR_CONNECTING;
-                s_retry = 0;
             }
-            if (s_retry < STA_MAX_RETRY) {
-                s_retry++;
-                ESP_LOGW(TAG, "연결 끊김(reason %d) → 재시도 %d/%d", ev->reason, s_retry, STA_MAX_RETRY);
-                esp_wifi_connect();
-            } else {
-                ESP_LOGW(TAG, "Wi-Fi 연결 실패 → 설정 모드로 전환");
-                start_setup_ap();
-                s_retry = 0;
+            if (s_result_sem != NULL) {
+                xSemaphoreGive(s_result_sem);
+            }
+            if (s_mgr_task != NULL) {
+                xTaskNotifyGive(s_mgr_task);
             }
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *ev = (const ip_event_got_ip_t *)data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
-        s_retry = 0;
         s_state = WIFI_MGR_CONNECTED;
         wifi_ap_record_t ap = {0};
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
             s_rssi = ap.rssi;
         }
-        ESP_LOGI(TAG, "Wi-Fi 연결됨: %s (%s)", s_ssid, s_ip);
+        ESP_LOGI(TAG, "Wi-Fi 연결됨: %s (%s, %d dBm)", wifi_mgr_ssid(), s_ip, s_rssi);
+        if (s_result_sem != NULL) {
+            xSemaphoreGive(s_result_sem);
+        }
+        if (s_mgr_task != NULL) {
+            xTaskNotifyGive(s_mgr_task);
+        }
     }
 }
 
+/* ---------- 연결 관리 태스크 ---------- */
+
+static void apply_slot(int slot)
+{
+    wifi_config_t sta = {0};
+    snprintf((char *)sta.sta.ssid, sizeof(sta.sta.ssid), "%s", s_slots[slot].ssid);
+    snprintf((char *)sta.sta.password, sizeof(sta.sta.password), "%s", s_slots[slot].pass);
+    sta.sta.threshold.authmode = (s_slots[slot].pass[0] == '\0') ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+
+    esp_wifi_set_config(WIFI_IF_STA, &sta);
+    if (s_state != WIFI_MGR_CONNECTED) {
+        s_state = WIFI_MGR_CONNECTING;
+    }
+    s_active = slot;
+    ESP_LOGI(TAG, "Wi-Fi 연결 시도: %s (슬롯 %d)", s_slots[slot].ssid, slot + 1);
+}
+
+static bool try_round(void)
+{
+    if (s_cand_num == 0) {
+        return false;
+    }
+    for (int a = 0; a < STA_MAX_RETRY; a++) {
+        const int slot = s_cand[a % s_cand_num];
+        if (!wifi_mgr_slot_present(slot)) {
+            continue;
+        }
+        apply_slot(slot);
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(80));
+        /* 위 disconnect로 생긴 이벤트는 결과가 아니므로 비우고 시작한다 */
+        while (xSemaphoreTake(s_result_sem, 0) == pdTRUE) {
+        }
+        esp_wifi_connect();
+
+        if (xSemaphoreTake(s_result_sem, pdMS_TO_TICKS(CONNECT_WAIT_MS)) == pdTRUE) {
+            if (s_state == WIFI_MGR_CONNECTED) {
+                return true;
+            }
+        } else {
+            ESP_LOGW(TAG, "응답 없음 → 다음 후보");
+            esp_wifi_disconnect();
+        }
+    }
+    return false;
+}
+
+static void wifi_mgr_task(void *arg)
+{
+    (void)arg;
+
+    /* 부팅 직후 Wi-Fi 드라이버가 올라올 때까지 잠깐 */
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    while (true) {
+        if (s_state == WIFI_MGR_CONNECTED) {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            if (s_state == WIFI_MGR_CONNECTED) {
+                continue;
+            }
+        }
+
+        if (!wifi_mgr_have_creds()) {
+            start_setup_ap();
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(SETUP_RETRY_MS));
+            continue;
+        }
+
+        build_candidates();
+        const bool ok = try_round();
+        if (ok) {
+            continue;
+        }
+        if (s_forced >= 0) {
+            continue; /* 방금 지정된 슬롯이 실패 → 다음 루프에서 다시 시도 */
+        }
+        ESP_LOGW(TAG, "Wi-Fi %d회 시도 실패 → 설정 모드로 전환", STA_MAX_RETRY);
+        start_setup_ap();
+
+        /* 설정 모드에서도 30초마다 저장된 슬롯을 다시 찾는다 */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(SETUP_RETRY_MS));
+    }
+}
+
+/* ---------- 공개 API ---------- */
+
 void wifi_mgr_start(void)
 {
-    load_creds();
+    slots_load();
+
+    s_result_sem = xSemaphoreCreateBinary();
+    s_scan_mtx = xSemaphoreCreateMutex();
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -170,23 +456,15 @@ void wifi_mgr_start(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, NULL, NULL));
 
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    s_wifi_started = true;
     s_state = WIFI_MGR_CONNECTING;
 
-    if (s_ssid[0] == '\0') {
-        ESP_LOGW(TAG, "저장된 Wi-Fi 없음 → 설정 모드");
-        start_setup_ap();
-        return;
+    if (xTaskCreate(wifi_mgr_task, "wifi_mgr", 6144, NULL, 4, &s_mgr_task) != pdPASS) {
+        ESP_LOGE(TAG, "Wi-Fi 관리 태스크 생성 실패");
+        s_mgr_task = NULL;
     }
-
-    wifi_config_t sta = {0};
-    snprintf((char *)sta.sta.ssid, sizeof(sta.sta.ssid), "%s", s_ssid);
-    snprintf((char *)sta.sta.password, sizeof(sta.sta.password), "%s", s_pass);
-    sta.sta.threshold.authmode = (s_pass[0] == '\0') ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta));
-    ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_LOGI(TAG, "Wi-Fi 연결 시도: %s", s_ssid);
 }
 
 wifi_mgr_state_t wifi_mgr_state(void)
@@ -211,14 +489,17 @@ const char *wifi_mgr_ip(void)
             snprintf(ap_ip, sizeof(ap_ip), IPSTR, IP2STR(&info.ip));
             return ap_ip;
         }
-        return "192.168.4.1";
+        return AP_IP;
     }
     return s_ip;
 }
 
 const char *wifi_mgr_ssid(void)
 {
-    return s_ssid;
+    if (s_active >= 0 && s_active < WIFI_MAX_SLOTS) {
+        return s_slots[s_active].ssid;
+    }
+    return "";
 }
 
 int wifi_mgr_rssi(void)
@@ -228,8 +509,30 @@ int wifi_mgr_rssi(void)
 
 bool wifi_mgr_have_creds(void)
 {
-    return s_ssid[0] != '\0';
+    for (int i = 0; i < WIFI_MAX_SLOTS; i++) {
+        if (s_slots[i].ssid[0] != '\0') {
+            return true;
+        }
+    }
+    return false;
 }
+
+esp_err_t wifi_mgr_connect_slot(int slot)
+{
+    if (!wifi_mgr_slot_present(slot)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_forced = slot;
+    s_state = (s_state == WIFI_MGR_CONNECTED) ? WIFI_MGR_CONNECTING : s_state;
+    /* 연결 중이면 끊어서 관리 태스크가 새 슬롯을 잡게 한다 */
+    esp_wifi_disconnect();
+    if (s_mgr_task != NULL) {
+        xTaskNotifyGive(s_mgr_task);
+    }
+    return ESP_OK;
+}
+
+/* ---------- 웹용 스캔 JSON ---------- */
 
 static void json_escape(const char *in, char *out, size_t out_len)
 {
@@ -250,36 +553,54 @@ static void json_escape(const char *in, char *out, size_t out_len)
 
 esp_err_t wifi_mgr_scan_json(char *out, size_t out_len)
 {
-    if (out == NULL || out_len < 32) {
+    if (out == NULL || out_len < 64) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (!s_wifi_started) {
+        snprintf(out, out_len, "{\"ok\":false,\"aps\":[],\"err\":\"wifi not started\"}");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_scan_mtx == NULL || xSemaphoreTake(s_scan_mtx, pdMS_TO_TICKS(15000)) != pdTRUE) {
+        snprintf(out, out_len, "{\"ok\":false,\"aps\":[],\"err\":\"busy\"}");
+        return ESP_ERR_TIMEOUT;
+    }
+
+    wifi_ap_record_t *recs = calloc(SCAN_MAX_APS, sizeof(wifi_ap_record_t));
+    if (recs == NULL) {
+        xSemaphoreGive(s_scan_mtx);
+        return ESP_ERR_NO_MEM;
+    }
+
     wifi_scan_config_t sc = {.show_hidden = false};
     esp_err_t err = esp_wifi_scan_start(&sc, true);
     if (err != ESP_OK) {
         snprintf(out, out_len, "{\"ok\":false,\"aps\":[],\"err\":\"%s\"}", esp_err_to_name(err));
+        free(recs);
+        xSemaphoreGive(s_scan_mtx);
         return err;
     }
 
-    uint16_t num = 24;
-    wifi_ap_record_t *recs = calloc(num, sizeof(wifi_ap_record_t));
-    if (recs == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
+    uint16_t num = SCAN_MAX_APS;
     esp_wifi_scan_get_ap_records(&num, recs);
 
     size_t o = (size_t)snprintf(out, out_len, "{\"ok\":true,\"aps\":[");
     int written = 0;
-    for (int i = 0; i < num && written < 12; i++) {
+    for (int i = 0; i < num && written < 20; i++) {
         if (recs[i].ssid[0] == '\0') {
             continue;
         }
         char ssid[100];
         json_escape((const char *)recs[i].ssid, ssid, sizeof(ssid));
-        o += (size_t)snprintf(out + o, out_len - o, "%s{\"ssid\":\"%s\",\"rssi\":%d}",
-                              written ? "," : "", ssid, recs[i].rssi);
+        const int n = snprintf(out + o, out_len - o, "%s{\"ssid\":\"%s\",\"rssi\":%d}",
+                               written ? "," : "", ssid, recs[i].rssi);
+        if (n <= 0 || (size_t)n >= out_len - o) {
+            break;
+        }
+        o += (size_t)n;
         written++;
     }
     snprintf(out + o, out_len - o, "]}");
     free(recs);
+    xSemaphoreGive(s_scan_mtx);
     return ESP_OK;
 }

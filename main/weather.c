@@ -1,0 +1,203 @@
+/*
+ * 공릉동 현재 날씨 — Open-Meteo (https://open-meteo.com, 키 불필요)
+ *
+ *   GET https://api.open-meteo.com/v1/forecast
+ *       ?latitude=37.6234&longitude=127.0770
+ *       &current=temperature_2m,weather_code&timezone=Asia%2FSeoul
+ *
+ * 응답 예: {"current":{"time":"2026-12-17T08:45","temperature_2m":5.2,"weather_code":61}}
+ *
+ * 부팅 후 Wi-Fi가 붙으면 1회, 그 뒤 20분마다 갱신한다.
+ */
+#include "weather.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "wifi_mgr.h"
+
+static const char *TAG = "weather";
+
+#define WEATHER_URL \
+    "https://api.open-meteo.com/v1/forecast" \
+    "?latitude=37.6234&longitude=127.0770" \
+    "&current=temperature_2m,weather_code&timezone=Asia%2FSeoul"
+
+#define REFRESH_OK_S   (20 * 60)
+#define REFRESH_ERR_S  (60)
+#define WAIT_WIFI_MS   2000
+
+static volatile int s_temp_x10 = 0;
+static volatile int s_code = -1; /* -1 = 아직 값 없음 */
+
+static bool s_task_started = false;
+
+static const struct {
+    int code;
+    const char *kr;
+} s_wmo[] = {
+    {0, "맑음"},
+    {1, "대체로 맑음"},
+    {2, "구름 조금"},
+    {3, "흐림"},
+    {45, "안개"},
+    {48, "안개"},
+    {51, "이슬비"},
+    {53, "이슬비"},
+    {55, "이슬비"},
+    {56, "어는 이슬비"},
+    {57, "어는 이슬비"},
+    {61, "약한 비"},
+    {63, "비"},
+    {65, "강한 비"},
+    {66, "어는 비"},
+    {67, "어는 비"},
+    {71, "약한 눈"},
+    {73, "눈"},
+    {75, "강한 눈"},
+    {77, "눈날림"},
+    {80, "약한 소나기"},
+    {81, "소나기"},
+    {82, "강한 소나기"},
+    {85, "눈 소나기"},
+    {86, "눈 소나기"},
+    {95, "천둥번개"},
+    {96, "우박 동반 천둥"},
+    {99, "우박 동반 천둥"},
+};
+
+const char *weather_code_kr(int code)
+{
+    for (size_t i = 0; i < sizeof(s_wmo) / sizeof(s_wmo[0]); i++) {
+        if (s_wmo[i].code == code) {
+            return s_wmo[i].kr;
+        }
+    }
+    return "날씨";
+}
+
+bool weather_get(int *temp_c, int *code)
+{
+    const int c = s_code;
+    if (c < 0) {
+        return false;
+    }
+    if (temp_c != NULL) {
+        const int x10 = s_temp_x10;
+        /* 0.5℃ 반올림 (음수도 자연스럽게) */
+        *temp_c = (x10 >= 0) ? (x10 + 5) / 10 : -((-x10 + 5) / 10);
+    }
+    if (code != NULL) {
+        *code = c;
+    }
+    return true;
+}
+
+static bool fetch_once(void)
+{
+    char body[1024];
+    int len = 0;
+
+    esp_http_client_config_t cfg = {
+        .url = WEATHER_URL,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 8000,
+        .buffer_size = 512,
+        .user_agent = "gonibot/0.2",
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (cli == NULL) {
+        ESP_LOGW(TAG, "HTTP 클라이언트 생성 실패");
+        return false;
+    }
+
+    bool ok = false;
+    int code = 0;
+    float temp = 0.0f;
+    bool have_temp = false, have_code = false;
+
+    if (esp_http_client_open(cli, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(cli);
+        const int status = esp_http_client_get_status_code(cli);
+        while (len < (int)sizeof(body) - 1) {
+            const int r = esp_http_client_read(cli, body + len, (int)sizeof(body) - 1 - len);
+            if (r <= 0) {
+                break;
+            }
+            len += r;
+        }
+        body[len] = '\0';
+
+        if (status == 200 && len > 0) {
+            cJSON *root = cJSON_Parse(body);
+            if (root != NULL) {
+                const cJSON *cur = cJSON_GetObjectItemCaseSensitive(root, "current");
+                const cJSON *jt = cJSON_GetObjectItemCaseSensitive(cur, "temperature_2m");
+                const cJSON *jc = cJSON_GetObjectItemCaseSensitive(cur, "weather_code");
+                if (cJSON_IsNumber(jt)) {
+                    temp = (float)jt->valuedouble;
+                    have_temp = true;
+                }
+                if (cJSON_IsNumber(jc)) {
+                    code = jc->valueint;
+                    have_code = true;
+                }
+                cJSON_Delete(root);
+            }
+        } else {
+            ESP_LOGW(TAG, "날씨 응답 status=%d len=%d", status, len);
+        }
+        esp_http_client_close(cli);
+    } else {
+        ESP_LOGW(TAG, "날씨 요청 실패 (연결)");
+    }
+    esp_http_client_cleanup(cli);
+
+    if (have_temp && have_code) {
+        s_temp_x10 = (int)lroundf(temp * 10.0f);
+        s_code = code;
+        ok = true;
+        ESP_LOGI(TAG, "공릉동 %.1f℃ · %s (code %d)", (double)temp, weather_code_kr(code), code);
+    }
+    return ok;
+}
+
+static void weather_task(void *arg)
+{
+    (void)arg;
+    bool first = true;
+
+    while (true) {
+        if (wifi_mgr_state() != WIFI_MGR_CONNECTED) {
+            vTaskDelay(pdMS_TO_TICKS(WAIT_WIFI_MS));
+            continue;
+        }
+        if (first) {
+            /* IP를 받은 직후에는 DNS가 아직일 수 있어 조금 기다린다 */
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            first = false;
+        }
+        const bool ok = fetch_once();
+        vTaskDelay(pdMS_TO_TICKS((ok ? REFRESH_OK_S : REFRESH_ERR_S) * 1000));
+    }
+}
+
+void weather_start(void)
+{
+    if (s_task_started) {
+        return;
+    }
+    s_task_started = true;
+    if (xTaskCreate(weather_task, "weather", 8192, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "날씨 태스크 생성 실패");
+        s_task_started = false;
+    }
+}

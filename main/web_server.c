@@ -182,6 +182,17 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "ap_ssid", AP_SSID);
     cJSON_AddStringToObject(o, "expr", eye_expr_key(eye_get_expression()));
     cJSON_AddStringToObject(o, "color", eye_color_key(eye_get_color()));
+    cJSON_AddStringToObject(o, "screen", (ui_get_mode() == UI_MODE_FACE) ? "face" : "clock");
+    cJSON_AddNumberToObject(o, "slot", wifi_mgr_active_slot() + 1); /* 0 = 없음 */
+
+    cJSON *slots = cJSON_AddArrayToObject(o, "slots");
+    for (int i = 0; i < wifi_mgr_slot_count(); i++) {
+        cJSON *it = cJSON_CreateObject();
+        cJSON_AddNumberToObject(it, "n", i + 1);
+        cJSON_AddStringToObject(it, "ssid", wifi_mgr_slot_ssid(i));
+        cJSON_AddBoolToObject(it, "active", wifi_mgr_active_slot() == i);
+        cJSON_AddItemToArray(slots, it);
+    }
 
     cJSON *ota = cJSON_AddObjectToObject(o, "ota");
     cJSON_AddNumberToObject(ota, "state", (int)ota_github_state());
@@ -237,43 +248,72 @@ static esp_err_t api_face_post(httpd_req_t *req)
         return send_err(req, "expr or color required");
     }
 
-    if (bsp_display_lock(1000)) {
-        if (color >= 0) {
-            eye_set_color(color);
-        }
-        if (expr >= 0) {
-            eye_set_expression((eye_expr_t)expr, 6000);
-        }
-        bsp_display_unlock();
-    }
+    /* LVGL 락을 잡고 즉시 반영, 못 잡으면 LVGL 태스크로 예약.
+       (예전 코드는 bsp_display_lock()의 반환값을 반대로 읽어 화면이 먹통이 됐다) */
+    const bool applied = ui_apply_face(expr, color);
 
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "ok", applied);
     cJSON_AddStringToObject(o, "expr", eye_expr_key(eye_get_expression()));
     cJSON_AddStringToObject(o, "color", eye_color_key(eye_get_color()));
+    cJSON_AddStringToObject(o, "screen", (ui_get_mode() == UI_MODE_FACE) ? "face" : "clock");
+    if (!applied) {
+        cJSON_AddStringToObject(o, "error", "display busy");
+    }
     const esp_err_t err = send_json(req, o);
     cJSON_Delete(o);
+    ESP_LOGI(TAG, "표정 요청 expr=%d color=%d → %s", expr, color, applied ? "ok" : "busy");
     return err;
 }
 
-/* ---------- Wi-Fi 변경 ---------- */
-static esp_err_t api_wifi_post(httpd_req_t *req)
+/* ---------- Wi-Fi 슬롯(최대 3개) ---------- */
+
+static int query_int(httpd_req_t *req, const char **keys, int nkeys, int def)
 {
-    char body[600];
+    char query[128];
+    char val[16];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
+        return def;
+    }
+    for (int i = 0; i < nkeys; i++) {
+        if (httpd_query_key_value(query, keys[i], val, sizeof(val)) == ESP_OK) {
+            return atoi(val);
+        }
+    }
+    return def;
+}
+
+static esp_err_t read_json_body(httpd_req_t *req, char *body, size_t body_len)
+{
     const int len = (int)req->content_len;
-    if (len <= 0 || len >= (int)sizeof(body)) {
-        return send_err(req, "bad length");
+    if (len <= 0 || len >= (int)body_len) {
+        return ESP_ERR_INVALID_SIZE;
     }
     int got = 0;
     while (got < len) {
         const int r = httpd_req_recv(req, body + got, (size_t)(len - got));
         if (r <= 0) {
-            return send_err(req, "recv failed");
+            return ESP_FAIL;
         }
         got += r;
     }
     body[got] = '\0';
+    return ESP_OK;
+}
 
+/* POST /api/wifi/slot?slot=1  {"ssid":"...","pass":"..."} */
+static esp_err_t api_wifi_slot_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"slot", "i"};
+    const int slot = query_int(req, keys, 2, 0);
+    if (slot < 0 || slot >= wifi_mgr_slot_count()) {
+        return send_err(req, "bad slot");
+    }
+
+    char body[600];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
     cJSON *root = cJSON_Parse(body);
     if (root == NULL) {
         return send_err(req, "bad json");
@@ -285,23 +325,96 @@ static esp_err_t api_wifi_post(httpd_req_t *req)
         return send_err(req, "ssid required");
     }
     const char *p = cJSON_IsString(pass) ? pass->valuestring : "";
-    const esp_err_t err = wifi_mgr_save_creds(ssid->valuestring, p);
+    const esp_err_t err = wifi_mgr_slot_set(slot, ssid->valuestring, p);
     cJSON_Delete(root);
     if (err != ESP_OK) {
         return send_err(req, "nvs save failed");
     }
 
+    /* 설정 모드였다면 재부팅해서 저장된 슬롯으로 다시 붙는다.
+       이미 연결돼 있으면 저장만 하고 연결은 사용자가 고른다. */
+    const bool reboot = (wifi_mgr_state() != WIFI_MGR_CONNECTED);
+
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
-    cJSON_AddBoolToObject(o, "reboot", true);
+    cJSON_AddBoolToObject(o, "reboot", reboot);
+    cJSON_AddNumberToObject(o, "slot", slot + 1);
     const esp_err_t send = send_json(req, o);
     cJSON_Delete(o);
 
-    if (bsp_display_lock(500)) {
-        ui_set_note("Wi-Fi saved. rebooting..");
-        bsp_display_unlock();
+    if (reboot) {
+        ui_post_note("Wi-Fi saved. rebooting..");
+        xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
     }
-    xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
+    return send;
+}
+
+/* POST /api/wifi/slot/delete?slot=1 */
+static esp_err_t api_wifi_slot_delete_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"slot", "i"};
+    const int slot = query_int(req, keys, 2, 0);
+    if (slot < 0 || slot >= wifi_mgr_slot_count()) {
+        return send_err(req, "bad slot");
+    }
+    const esp_err_t err = wifi_mgr_slot_clear(slot);
+    if (err != ESP_OK) {
+        return send_err(req, "nvs erase failed");
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/wifi/connect?slot=1 (재부팅 없이 그 슬롯으로 전환) */
+static esp_err_t api_wifi_connect_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"slot", "i"};
+    const int slot = query_int(req, keys, 2, 0);
+    if (slot < 0 || slot >= wifi_mgr_slot_count()) {
+        return send_err(req, "bad slot");
+    }
+    const esp_err_t err = wifi_mgr_connect_slot(slot);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", err == ESP_OK);
+    cJSON_AddNumberToObject(o, "slot", slot + 1);
+    if (err != ESP_OK) {
+        cJSON_AddStringToObject(o, "error", "empty slot");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* ---------- 화면 모드 (시계 / 큰 눈) ---------- */
+static esp_err_t api_mode_post(httpd_req_t *req)
+{
+    char query[64];
+    char val[16];
+    int mode = -1;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "m", val, sizeof(val)) == ESP_OK) {
+        if (strcmp(val, "face") == 0 || strcmp(val, "eyes") == 0) {
+            mode = UI_MODE_FACE;
+        } else if (strcmp(val, "clock") == 0) {
+            mode = UI_MODE_CLOCK;
+        }
+    }
+    if (mode < 0) {
+        return send_err(req, "m=clock|face required");
+    }
+    const bool applied = ui_apply_mode(mode);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", applied);
+    cJSON_AddStringToObject(o, "screen", (mode == UI_MODE_FACE) ? "face" : "clock");
+    if (!applied) {
+        cJSON_AddStringToObject(o, "error", "display busy");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
     return send;
 }
 
@@ -353,12 +466,9 @@ static esp_err_t api_ota_post(httpd_req_t *req)
         if (pct / 10 != last_pct / 10) {
             last_pct = pct;
             ESP_LOGI(TAG, "OTA 업로드 %d%%", pct);
-            if (bsp_display_lock(200)) {
-                char note[32];
-                snprintf(note, sizeof(note), "OTA %d%%", pct);
-                ui_set_note(note);
-                bsp_display_unlock();
-            }
+            char note[32];
+            snprintf(note, sizeof(note), "OTA %d%%", pct);
+            ui_post_note(note);
         }
     }
 
@@ -380,10 +490,7 @@ static esp_err_t api_ota_post(httpd_req_t *req)
     const esp_err_t send = send_json(req, o);
     cJSON_Delete(o);
 
-    if (bsp_display_lock(500)) {
-        ui_set_note("OTA done. rebooting..");
-        bsp_display_unlock();
-    }
+    ui_post_note("OTA done. rebooting..");
     xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
     return send;
 }
@@ -420,7 +527,7 @@ void web_server_start(void)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 24;
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 15;
@@ -439,7 +546,11 @@ void web_server_start(void)
         {.uri = "/api/info", .method = HTTP_GET, .handler = api_info_get},
         {.uri = "/api/scan", .method = HTTP_GET, .handler = api_scan_get},
         {.uri = "/api/face", .method = HTTP_POST, .handler = api_face_post},
-        {.uri = "/api/wifi", .method = HTTP_POST, .handler = api_wifi_post},
+        {.uri = "/api/wifi", .method = HTTP_POST, .handler = api_wifi_slot_post},
+        {.uri = "/api/wifi/slot", .method = HTTP_POST, .handler = api_wifi_slot_post},
+        {.uri = "/api/wifi/slot/delete", .method = HTTP_POST, .handler = api_wifi_slot_delete_post},
+        {.uri = "/api/wifi/connect", .method = HTTP_POST, .handler = api_wifi_connect_post},
+        {.uri = "/api/mode", .method = HTTP_POST, .handler = api_mode_post},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = api_ota_post},
         {.uri = "/api/ota/github", .method = HTTP_POST, .handler = api_ota_github_post},
         {.uri = "/api/reboot", .method = HTTP_POST, .handler = api_reboot_post},
@@ -449,9 +560,16 @@ void web_server_start(void)
         {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = portal_redirect},
         {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = portal_redirect},
     };
+    int registered = 0;
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
-        httpd_register_uri_handler(s_server, &uris[i]);
+        const esp_err_t e = httpd_register_uri_handler(s_server, &uris[i]);
+        if (e == ESP_OK) {
+            registered++;
+        } else {
+            ESP_LOGE(TAG, "핸들러 등록 실패 %s (%s)", uris[i].uri, esp_err_to_name(e));
+        }
     }
+    ESP_LOGI(TAG, "핸들러 %d/%d개 등록", registered, (int)(sizeof(uris) / sizeof(uris[0])));
 
     xTaskCreate(dns_task, "dns", 4096, NULL, 3, NULL);
     ESP_LOGI(TAG, "웹 서버 시작 (http://%s/)", wifi_mgr_ip());

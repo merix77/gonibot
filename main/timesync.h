@@ -1,0 +1,17 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+/* SNTP(KST) 시각 동기화 + NVS에 마지막 시각 저장/복원
+ * 모든 함수는 LVGL과 무관하게 어디서든 호출할 수 있다. */
+
+void timesync_start(void);          /* SNTP 시작 (여러 번 호출해도 안전) */
+bool timesync_synced(void);         /* 이번 부팅에서 SNTP 동기화가 됐는지 */
+
+void timesync_restore(void);        /* 부팅 직후: NVS에 저장된 마지막 시각으로 시계 세팅 */
+void timesync_save_throttled(void); /* 5분에 한 번만 NVS에 현재 시각 저장 */
+
+time_t timesync_epoch(void);        /* 현재 UTC epoch */
+void timesync_kst_tm(struct tm *out); /* KST(UTC+9) 기준 연/월/일/시/분/초/요일 */

@@ -10,6 +10,13 @@ idf_component_register(
         "wifi_mgr.c"
         "web_server.c"
         "ota_github.c"
+        "deskclock.c"
+        "timesync.c"
+        "weather.c"
+        "fonts/gonibot_font_clock96.c"
+        "fonts/gonibot_font_date24.c"
+        "fonts/gonibot_font_weather22.c"
+        "fonts/gonibot_font_hint16.c"
     INCLUDE_DIRS "."
     EMBED_FILES "web/index.html"
     REQUIRES

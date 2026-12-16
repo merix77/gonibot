@@ -1,0 +1,11 @@
+#pragma once
+
+/* 고니봇 화면에 쓰는 한글 폰트 (tools/gen_fonts.sh 로 생성)
+ * LVGL 기본 Montserrat 폰트에는 한글이 없어 네모로 깨지므로 직접 넣는다. */
+
+#include "lvgl.h"
+
+LV_FONT_DECLARE(gonibot_font_clock96);   /* 큰 시계 숫자 HH:MM */
+LV_FONT_DECLARE(gonibot_font_date24);    /* 12월 17일 목요일 */
+LV_FONT_DECLARE(gonibot_font_weather22); /* 공릉동 5°C · 비 */
+LV_FONT_DECLARE(gonibot_font_hint16);    /* 하단 안내 한 줄 (한글+ASCII) */

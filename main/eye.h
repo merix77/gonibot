@@ -12,7 +12,14 @@ typedef enum {
     EYE_EXPR_SLEEPY,
 } eye_expr_t;
 
+/* 큰 눈 (전체 화면 모드)을 parent 안에 만든다 */
 bool eye_init(lv_obj_t *parent);
+
+/* 작은 눈 (탁상시계 모드, 반지름 15px 안팎)을 parent 안에 만든다 */
+bool eye_mini_init(lv_obj_t *parent);
+
+/* 큰 눈을 다시 뜨는 애니메이션부터 시작한다 (시계 → 큰 눈 전환 시) */
+void eye_wake(void);
 
 void eye_set_expression(eye_expr_t expr, uint32_t hold_ms);
 eye_expr_t eye_get_expression(void);

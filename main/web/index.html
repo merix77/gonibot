@@ -41,6 +41,8 @@
   button.primary{background:linear-gradient(180deg,#ff9c33,#f07700);border-color:#ff9c33;color:#1a0d00}
   button.primary:hover{background:linear-gradient(180deg,#ffab52,#ff8308)}
   button.mini{padding:7px 11px;font-size:13px;border-radius:10px}
+  button.danger{color:#ff8b7d;border-color:#4a2a28}
+  button.danger:hover{background:#2a1a18;border-color:#6a3a34}
   .colors{display:flex;gap:8px;flex-wrap:wrap}
   .sw{width:34px;height:34px;border-radius:50%;border:2px solid transparent;cursor:pointer}
   .sw.on{border-color:#fff}
@@ -61,7 +63,14 @@
   .dot.ok{background:var(--ok);box-shadow:0 0 8px rgba(61,220,132,.8)}
   .dot.warn{background:var(--warn);box-shadow:0 0 8px rgba(255,176,32,.7)}
   .dot.err{background:var(--err)}
-  .tl{display:flex;gap:8px;align-items:center;margin-top:6px}
+  .slot{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .slot:last-child{border-bottom:0}
+  .slot .num{width:26px;height:26px;border-radius:8px;background:var(--card2);border:1px solid var(--line);
+    display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--dim);flex:none}
+  .slot .name{flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .slot .name small{display:block;font-size:11.5px;color:var(--dim)}
+  .tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(61,220,132,.14);
+    color:var(--ok);border:1px solid rgba(61,220,132,.4);margin-left:4px}
 </style>
 </head>
 <body>
@@ -77,16 +86,28 @@
 
   <div class="banner" id="setupBanner" style="display:none">
     <b>Wi-Fi 설정이 필요합니다.</b><br>
-    아래 <b>Wi-Fi 설정</b>에서 집 공유기를 골라 비밀번호를 넣고 저장하면 고니봇이 재부팅됩니다.
+    휴대폰을 <b>GoniBot-Setup</b>(비밀번호 <code>gonibot1234</code>)에 연결한 뒤, 아래 슬롯에 집·가게·핫스팟 Wi-Fi를 저장하세요.
   </div>
 
   <div class="card">
     <h2>상태</h2>
+    <div class="row"><span>화면</span><b id="stScreen">-</b></div>
     <div class="row"><span>Wi-Fi</span><b id="stWifi"><span class="dot"></span>-</b></div>
     <div class="row"><span>IP 주소</span><b id="stIp">-</b></div>
     <div class="row"><span>배터리</span><b id="stBat">-</b></div>
     <div class="row"><span>펌웨어 슬롯</span><b id="stSlot">-</b></div>
     <div class="row"><span>빌드</span><b id="stBuilt" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
+  </div>
+
+  <div class="card">
+    <h2>화면 모드</h2>
+    <div class="btns">
+      <button id="btnClock">🕐 시계 모드</button>
+      <button id="btnFace">👀 큰 눈 모드</button>
+    </div>
+    <div class="muted" id="modeMsg" style="margin-top:10px">
+      기기 화면을 눌러도 큰 눈으로 바뀝니다. 큰 눈 모드에서 10초 동안 터치가 없으면 시계로 돌아옵니다.
+    </div>
   </div>
 
   <div class="card">
@@ -105,7 +126,30 @@
       <div class="sw" data-color="red" style="background:radial-gradient(circle at 40% 35%,#fff0ec,#ff8a6c 45%,#e2220a)"></div>
       <div class="sw" data-color="ice" style="background:radial-gradient(circle at 40% 35%,#f2fcff,#96e0ff 45%,#148cff)"></div>
     </div>
-    <div class="muted" style="margin-top:10px">화면을 직접 터치해도 표정이 바뀝니다.</div>
+    <div class="muted" id="faceMsg" style="margin-top:10px">표정 버튼을 누르면 큰 눈 모드로 바뀌어 표정이 보입니다.</div>
+  </div>
+
+  <div class="card">
+    <h2>Wi-Fi (집 · 가게 · 핫스팟)</h2>
+    <div class="muted" style="margin-bottom:10px">
+      부팅할 때 주변 AP를 훑어, 신호가 잡히는 저장 슬롯에 자동으로 붙습니다. 3개까지 저장됩니다.
+    </div>
+    <div id="slotList"></div>
+
+    <div style="height:14px"></div>
+    <div class="btns" style="margin-bottom:8px;align-items:center">
+      <select id="slotSel" style="width:auto;margin-bottom:0">
+        <option value="0">1번 슬롯</option>
+        <option value="1">2번 슬롯</option>
+        <option value="2">3번 슬롯</option>
+      </select>
+      <button class="mini" id="btnScan">주변 Wi-Fi 찾기</button>
+    </div>
+    <select id="ssidSel"><option value="">— 공유기를 선택하세요 —</option></select>
+    <input type="text" id="ssidText" placeholder="또는 SSID 직접 입력">
+    <input type="password" id="passText" placeholder="비밀번호">
+    <button class="primary" id="btnSaveWifi" style="width:100%">이 슬롯에 저장</button>
+    <div class="muted" id="wifiMsg" style="margin-top:8px">고니봇은 2.4GHz Wi-Fi만 연결됩니다.</div>
   </div>
 
   <div class="card">
@@ -125,18 +169,6 @@
   </div>
 
   <div class="card">
-    <h2>Wi-Fi 설정</h2>
-    <div class="btns" style="margin-bottom:10px">
-      <button class="mini" id="btnScan">주변 Wi-Fi 찾기</button>
-    </div>
-    <select id="ssidSel"><option value="">— 공유기를 선택하세요 —</option></select>
-    <input type="text" id="ssidText" placeholder="또는 SSID 직접 입력">
-    <input type="password" id="passText" placeholder="비밀번호">
-    <button class="primary" id="btnSaveWifi" style="width:100%">저장하고 재부팅</button>
-    <div class="muted" id="wifiMsg" style="margin-top:8px">고니봇은 2.4GHz Wi-Fi만 연결됩니다.</div>
-  </div>
-
-  <div class="card">
     <h2>기기</h2>
     <div class="row"><span>보드</span><b>Waveshare ESP32-S3-Touch-AMOLED-2.16</b></div>
     <div class="row"><span>화면</span><b>480×480 QSPI AMOLED</b></div>
@@ -147,8 +179,8 @@
   </div>
 
   <div class="foot">
-    고니봇 1차 펌웨어 · 이 페이지는 고니봇이 직접 제공합니다.<br>
-    같은 Wi-Fi에서 <b>http://gonibot.local</b> 또는 표시된 IP로 접속할 수 있습니다.
+    고니봇 v0.2.0 · 이 페이지는 고니봇이 직접 제공합니다.<br>
+    같은 Wi-Fi에서 표시된 IP로 접속할 수 있습니다.
   </div>
 </div>
 
@@ -158,6 +190,44 @@ let info = {};
 let pollTimer = null;
 
 function setText(el, t){ if(el.textContent !== t) el.textContent = t; }
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderSlots(list){
+  const box = $('#slotList');
+  box.innerHTML = '';
+  if (!list || !list.length) return;
+  list.forEach(s => {
+    const el = document.createElement('div');
+    el.className = 'slot';
+    el.innerHTML =
+      '<div class="num">' + s.n + '</div>' +
+      '<div class="name">' + (s.ssid ? esc(s.ssid) : '<span class="muted">비어 있음</span>') +
+        (s.active ? '<span class="tag">사용 중</span>' : '') +
+      '</div>';
+    if (s.ssid) {
+      const b1 = document.createElement('button');
+      b1.className = 'mini';
+      b1.textContent = '연결';
+      b1.onclick = () => connectSlot(s.n - 1);
+      const b2 = document.createElement('button');
+      b2.className = 'mini danger';
+      b2.textContent = '삭제';
+      b2.onclick = () => deleteSlot(s.n - 1, s.ssid);
+      el.appendChild(b1);
+      el.appendChild(b2);
+    } else {
+      const b = document.createElement('button');
+      b.className = 'mini';
+      b.textContent = '추가';
+      b.onclick = () => { $('#slotSel').value = String(s.n - 1); $('#ssidText').focus(); };
+      el.appendChild(b);
+    }
+    box.appendChild(el);
+  });
+}
 
 function renderInfo(i){
   info = i;
@@ -167,8 +237,11 @@ function renderInfo(i){
   $('#sub').textContent = connected
       ? (i.ssid ? i.ssid + ' 에 연결됨' : '연결됨')
       : 'Wi-Fi 설정 모드';
+  setText($('#stScreen'), i.screen === 'face' ? '큰 눈 모드' : '탁상시계 모드');
   $('#stWifi').innerHTML = connected
-      ? '<span class="dot ok"></span>' + (i.ssid || '연결됨') + (i.rssi ? ' (' + i.rssi + 'dBm)' : '')
+      ? '<span class="dot ok"></span>' + esc(i.ssid || '연결됨') +
+        (i.slot ? ' <small class="muted">(' + i.slot + '번 슬롯)</small>' : '') +
+        (i.rssi ? ' ' + i.rssi + 'dBm' : '')
       : '<span class="dot warn"></span>설정 필요';
   setText($('#stIp'), i.ip || '-');
   setText($('#stBat'), (i.bat >= 0 ? i.bat + '%' : '측정 없음') + (i.charging ? ' ⚡충전 중' : '') +
@@ -176,6 +249,8 @@ function renderInfo(i){
   setText($('#stSlot'), i.ota && i.ota.slot ? i.ota.slot : '-');
   setText($('#stBuilt'), i.built || '-');
   $('#setupBanner').style.display = connected ? 'none' : 'block';
+
+  renderSlots(i.slots);
 
   if (i.color) {
     document.querySelectorAll('.sw').forEach(el => el.classList.toggle('on', el.dataset.color === i.color));
@@ -208,16 +283,48 @@ async function refresh(){
 function startPoll(){ if(!pollTimer) pollTimer = setInterval(refresh, 800); }
 function stopPoll(){ if(pollTimer){ clearInterval(pollTimer); pollTimer = null; } }
 
+// POST 요청을 보내고 {ok,error}를 확인해 화면에 결과를 남긴다 (디버깅용)
+async function postJson(url, msgEl, okText){
+  try{
+    const r = await fetch(url, {method:'POST', cache:'no-store'});
+    let j = {};
+    try { j = await r.json(); } catch(e) {}
+    if (!r.ok || !j.ok){
+      setText(msgEl, '실패: ' + (j.error || ('HTTP ' + r.status)) + ' — 기기 로그를 확인하세요.');
+      return false;
+    }
+    setText(msgEl, okText);
+    return true;
+  }catch(e){
+    setText(msgEl, '요청 실패: ' + (e && e.message ? e.message : '연결을 확인하세요'));
+    return false;
+  }
+}
+
 document.querySelectorAll('#exprBtns button').forEach(b => {
-  b.onclick = async () => { await fetch('/api/face?expr=' + b.dataset.expr, {method:'POST'}); };
+  b.onclick = async () => {
+    await postJson('/api/face?expr=' + b.dataset.expr, $('#faceMsg'),
+      '표정 "' + b.textContent + '" 적용 — 기기 화면을 보세요.');
+    refresh();
+  };
 });
 document.querySelectorAll('.sw').forEach(s => {
   s.onclick = async () => {
     document.querySelectorAll('.sw').forEach(x => x.classList.remove('on'));
     s.classList.add('on');
-    await fetch('/api/face?color=' + s.dataset.color, {method:'POST'});
+    await postJson('/api/face?color=' + s.dataset.color, $('#faceMsg'),
+      '눈 색상을 바꿨습니다.');
   };
 });
+
+$('#btnClock').onclick = async () => {
+  await postJson('/api/mode?m=clock', $('#modeMsg'), '시계 모드로 바꿨습니다.');
+  refresh();
+};
+$('#btnFace').onclick = async () => {
+  await postJson('/api/mode?m=face', $('#modeMsg'), '큰 눈 모드로 바꿨습니다. 10초 뒤 시계로 돌아옵니다.');
+  refresh();
+};
 
 $('#btnGh').onclick = async () => {
   $('#ghMsg').textContent = '요청 보냄…';
@@ -271,17 +378,41 @@ $('#btnScan').onclick = async () => {
 $('#ssidSel').onchange = e => { if (e.target.value) $('#ssidText').value = e.target.value; };
 
 $('#btnSaveWifi').onclick = async () => {
+  const slot = parseInt($('#slotSel').value, 10) || 0;
   const ssid = ($('#ssidText').value || $('#ssidSel').value || '').trim();
   const pass = $('#passText').value;
   if (!ssid){ $('#wifiMsg').textContent = 'SSID를 선택하거나 입력하세요.'; return; }
   $('#wifiMsg').textContent = '저장 중…';
-  const r = await fetch('/api/wifi', {
+  const r = await fetch('/api/wifi/slot?slot=' + slot, {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({ssid, pass})
   });
   const j = await r.json().catch(()=>({}));
-  $('#wifiMsg').textContent = j.ok ? '저장했습니다. 재부팅 후 연결됩니다…' : '실패: ' + (j.error || '');
+  if (j.ok){
+    $('#wifiMsg').textContent = j.reboot
+      ? '저장했습니다. 재부팅 후 연결을 시도합니다…'
+      : '저장했습니다. 위 목록의 [연결]을 누르면 그 슬롯으로 바꿉니다.';
+    $('#passText').value = '';
+    refresh();
+  } else {
+    $('#wifiMsg').textContent = '실패: ' + (j.error || '');
+  }
 };
+
+async function connectSlot(slot){
+  const r = await fetch('/api/wifi/connect?slot=' + slot, {method:'POST'});
+  const j = await r.json().catch(()=>({}));
+  $('#wifiMsg').textContent = j.ok ? (slot + 1) + '번 슬롯으로 연결을 시도합니다…' : '연결 실패';
+  setTimeout(refresh, 1200);
+}
+
+async function deleteSlot(slot, ssid){
+  if (!confirm('"' + ssid + '" 설정을 ' + (slot + 1) + '번 슬롯에서 지울까요?')) return;
+  const r = await fetch('/api/wifi/slot/delete?slot=' + slot, {method:'POST'});
+  const j = await r.json().catch(()=>({}));
+  $('#wifiMsg').textContent = j.ok ? '슬롯을 비웠습니다.' : '실패: ' + (j.error || '');
+  refresh();
+}
 
 $('#btnReboot').onclick = async () => {
   if (!confirm('고니봇을 재부팅할까요?')) return;
