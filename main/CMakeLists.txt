@@ -1,0 +1,33 @@
+file(READ "${CMAKE_CURRENT_LIST_DIR}/../VERSION" GONIBOT_VERSION_RAW)
+string(STRIP "${GONIBOT_VERSION_RAW}" GONIBOT_VERSION)
+
+idf_component_register(
+    SRCS
+        "main.c"
+        "eye.c"
+        "ui.c"
+        "power.c"
+        "wifi_mgr.c"
+        "web_server.c"
+        "ota_github.c"
+    INCLUDE_DIRS "."
+    EMBED_FILES "web/index.html"
+    REQUIRES
+        nvs_flash
+        esp_wifi
+        esp_event
+        esp_netif
+        esp_http_server
+        esp_http_client
+        esp_https_ota
+        app_update
+        json
+        mbedtls
+        lwip
+        esp_timer
+        esp_driver_i2c
+        esp_lcd
+)
+
+target_compile_definitions(${COMPONENT_LIB} PRIVATE FW_VERSION="${GONIBOT_VERSION}")
+message(STATUS "고니봇 펌웨어 버전: ${GONIBOT_VERSION}")

@@ -1,0 +1,457 @@
+/*
+ * 고니봇 로컬 웹 (http://<IP>/)
+ *  - 눈 표정/색상 테스트
+ *  - .bin 파일 업로드 OTA
+ *  - GitHub Releases 최신 릴리스 원클릭 OTA
+ *  - Wi-Fi(SSID/비밀번호) 변경
+ * SoftAP 설정 모드에서는 캡티브 포털(DNS)로 자동 안내한다.
+ */
+#include "web_server.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "esp_app_desc.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
+#include "esp_system.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lwip/sockets.h"
+
+#include "bsp/esp-bsp.h"
+#include "esp_http_server.h"
+
+#include "app_config.h"
+#include "eye.h"
+#include "ota_github.h"
+#include "power.h"
+#include "ui.h"
+#include "wifi_mgr.h"
+
+static const char *TAG = "web";
+
+extern const uint8_t web_index_html_start[] asm("_binary_web_index_html_start");
+extern const uint8_t web_index_html_end[] asm("_binary_web_index_html_end");
+
+static httpd_handle_t s_server = NULL;
+
+/* ---------- 캡티브 포털용 DNS ---------- */
+static void dns_task(void *arg)
+{
+    (void)arg;
+    const int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock < 0) {
+        ESP_LOGE(TAG, "DNS 소켓 생성 실패");
+        vTaskDelete(NULL);
+        return;
+    }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(53);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        ESP_LOGE(TAG, "DNS 바인드 실패");
+        close(sock);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    uint8_t buf[512];
+    uint8_t resp[512];
+    while (true) {
+        struct sockaddr_in from;
+        socklen_t from_len = sizeof(from);
+        const int n = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&from, &from_len);
+        if (n < 12) {
+            continue;
+        }
+        /* 질의 이름 끝 찾기 */
+        int q = 12;
+        while (q < n && buf[q] != 0) {
+            q += buf[q] + 1;
+        }
+        q += 1 + 4;
+        if (q + 16 > (int)sizeof(resp)) {
+            continue;
+        }
+        memcpy(resp, buf, (size_t)q);
+        resp[2] = 0x81; /* QR=1, RD 유지 */
+        resp[3] = 0x80; /* RA=1, RCODE=0 */
+        resp[6] = 0x00;
+        resp[7] = 0x01; /* ANCOUNT=1 */
+        resp[8] = 0x00;
+        resp[9] = 0x00;
+        resp[10] = 0x00;
+        resp[11] = 0x00;
+        int o = q;
+        resp[o++] = 0xC0; /* 이름 포인터 */
+        resp[o++] = 0x0C;
+        resp[o++] = 0x00;
+        resp[o++] = 0x01; /* A */
+        resp[o++] = 0x00;
+        resp[o++] = 0x01; /* IN */
+        resp[o++] = 0x00;
+        resp[o++] = 0x00;
+        resp[o++] = 0x00;
+        resp[o++] = 0x3C; /* TTL 60 */
+        resp[o++] = 0x00;
+        resp[o++] = 0x04;
+        resp[o++] = 192;
+        resp[o++] = 168;
+        resp[o++] = 4;
+        resp[o++] = 1;
+        sendto(sock, resp, (size_t)o, 0, (struct sockaddr *)&from, from_len);
+    }
+}
+
+/* ---------- 유틸 ---------- */
+static void reboot_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    esp_restart();
+}
+
+static esp_err_t send_json(httpd_req_t *req, cJSON *root)
+{
+    char *s = cJSON_PrintUnformatted(root);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_sendstr(req, (s != NULL) ? s : "{}");
+    if (s != NULL) {
+        cJSON_free(s);
+    }
+    return err;
+}
+
+static esp_err_t send_err(httpd_req_t *req, const char *msg)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", false);
+    cJSON_AddStringToObject(o, "error", msg);
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
+/* ---------- 파일 제공 ---------- */
+static esp_err_t index_get(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    const size_t len = (size_t)(web_index_html_end - web_index_html_start);
+    return httpd_resp_send(req, (const char *)web_index_html_start, len);
+}
+
+static esp_err_t portal_redirect(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static esp_err_t favicon_get(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+/* ---------- 상태 ---------- */
+static esp_err_t api_info_get(httpd_req_t *req)
+{
+    power_info_t p;
+    power_read(&p);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "ver", FW_VERSION);
+    cJSON_AddStringToObject(o, "mode", (wifi_mgr_state() == WIFI_MGR_CONNECTED) ? "sta" : "setup");
+    cJSON_AddStringToObject(o, "ssid", wifi_mgr_ssid());
+    cJSON_AddStringToObject(o, "ip", wifi_mgr_ip());
+    cJSON_AddNumberToObject(o, "rssi", wifi_mgr_rssi());
+    cJSON_AddNumberToObject(o, "bat", p.percent);
+    cJSON_AddNumberToObject(o, "mvolt", p.millivolt);
+    cJSON_AddBoolToObject(o, "charging", p.charging);
+    cJSON_AddBoolToObject(o, "present", p.present);
+    cJSON_AddStringToObject(o, "ap_ssid", AP_SSID);
+    cJSON_AddStringToObject(o, "expr", eye_expr_key(eye_get_expression()));
+    cJSON_AddStringToObject(o, "color", eye_color_key(eye_get_color()));
+
+    cJSON *ota = cJSON_AddObjectToObject(o, "ota");
+    cJSON_AddNumberToObject(ota, "state", (int)ota_github_state());
+    cJSON_AddNumberToObject(ota, "pct", ota_github_percent());
+    cJSON_AddStringToObject(ota, "msg", ota_github_message());
+    cJSON_AddStringToObject(ota, "latest", ota_github_latest());
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    cJSON_AddStringToObject(ota, "slot", (run != NULL) ? run->label : "-");
+
+    const esp_app_desc_t *app = esp_app_get_description();
+    if (app != NULL) {
+        cJSON_AddStringToObject(o, "built", app->date);
+        cJSON_AddStringToObject(o, "idf", app->idf_ver);
+    }
+
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
+static esp_err_t api_scan_get(httpd_req_t *req)
+{
+    char *buf = malloc(3072);
+    if (buf == NULL) {
+        return send_err(req, "no memory");
+    }
+    wifi_mgr_scan_json(buf, 3072);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    const esp_err_t err = httpd_resp_sendstr(req, buf);
+    free(buf);
+    return err;
+}
+
+/* ---------- 눈 표정/색상 ---------- */
+static esp_err_t api_face_post(httpd_req_t *req)
+{
+    char query[96];
+    char val[24];
+    int expr = -1;
+    int color = -1;
+
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        if (httpd_query_key_value(query, "expr", val, sizeof(val)) == ESP_OK) {
+            expr = eye_expr_from_key(val);
+        }
+        if (httpd_query_key_value(query, "color", val, sizeof(val)) == ESP_OK) {
+            color = eye_color_from_key(val);
+        }
+    }
+
+    if (expr < 0 && color < 0) {
+        return send_err(req, "expr or color required");
+    }
+
+    if (bsp_display_lock(1000)) {
+        if (color >= 0) {
+            eye_set_color(color);
+        }
+        if (expr >= 0) {
+            eye_set_expression((eye_expr_t)expr, 6000);
+        }
+        bsp_display_unlock();
+    }
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddStringToObject(o, "expr", eye_expr_key(eye_get_expression()));
+    cJSON_AddStringToObject(o, "color", eye_color_key(eye_get_color()));
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
+/* ---------- Wi-Fi 변경 ---------- */
+static esp_err_t api_wifi_post(httpd_req_t *req)
+{
+    char body[600];
+    const int len = (int)req->content_len;
+    if (len <= 0 || len >= (int)sizeof(body)) {
+        return send_err(req, "bad length");
+    }
+    int got = 0;
+    while (got < len) {
+        const int r = httpd_req_recv(req, body + got, (size_t)(len - got));
+        if (r <= 0) {
+            return send_err(req, "recv failed");
+        }
+        got += r;
+    }
+    body[got] = '\0';
+
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(root, "ssid");
+    const cJSON *pass = cJSON_GetObjectItemCaseSensitive(root, "pass");
+    if (!cJSON_IsString(ssid) || ssid->valuestring[0] == '\0') {
+        cJSON_Delete(root);
+        return send_err(req, "ssid required");
+    }
+    const char *p = cJSON_IsString(pass) ? pass->valuestring : "";
+    const esp_err_t err = wifi_mgr_save_creds(ssid->valuestring, p);
+    cJSON_Delete(root);
+    if (err != ESP_OK) {
+        return send_err(req, "nvs save failed");
+    }
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "reboot", true);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+
+    if (bsp_display_lock(500)) {
+        ui_set_note("Wi-Fi saved. rebooting..");
+        bsp_display_unlock();
+    }
+    xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
+    return send;
+}
+
+/* ---------- .bin 업로드 OTA ---------- */
+static esp_err_t api_ota_post(httpd_req_t *req)
+{
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    if (part == NULL) {
+        return send_err(req, "no ota partition");
+    }
+    const int total_len = (int)req->content_len;
+    if (total_len <= 0) {
+        return send_err(req, "content-length required");
+    }
+    if ((uint32_t)total_len > part->size) {
+        return send_err(req, "file too large");
+    }
+
+    esp_ota_handle_t handle = 0;
+    esp_err_t err = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_begin: %s", esp_err_to_name(err));
+        return send_err(req, "ota begin failed");
+    }
+
+    char buf[1024];
+    int remaining = total_len;
+    int written = 0;
+    int last_pct = -1;
+    while (remaining > 0) {
+        const int want = (remaining < (int)sizeof(buf)) ? remaining : (int)sizeof(buf);
+        const int r = httpd_req_recv(req, buf, (size_t)want);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            esp_ota_abort(handle);
+            return send_err(req, "upload interrupted");
+        }
+        err = esp_ota_write(handle, buf, (size_t)r);
+        if (err != ESP_OK) {
+            esp_ota_abort(handle);
+            ESP_LOGE(TAG, "esp_ota_write: %s", esp_err_to_name(err));
+            return send_err(req, "flash write failed");
+        }
+        written += r;
+        remaining -= r;
+        const int pct = written * 100 / total_len;
+        if (pct / 10 != last_pct / 10) {
+            last_pct = pct;
+            ESP_LOGI(TAG, "OTA 업로드 %d%%", pct);
+            if (bsp_display_lock(200)) {
+                char note[32];
+                snprintf(note, sizeof(note), "OTA %d%%", pct);
+                ui_set_note(note);
+                bsp_display_unlock();
+            }
+        }
+    }
+
+    err = esp_ota_end(handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_end: %s", esp_err_to_name(err));
+        return send_err(req, "image invalid");
+    }
+    err = esp_ota_set_boot_partition(part);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "set boot: %s", esp_err_to_name(err));
+        return send_err(req, "set boot failed");
+    }
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "reboot", true);
+    cJSON_AddNumberToObject(o, "bytes", written);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+
+    if (bsp_display_lock(500)) {
+        ui_set_note("OTA done. rebooting..");
+        bsp_display_unlock();
+    }
+    xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
+    return send;
+}
+
+/* ---------- GitHub 원클릭 OTA ---------- */
+static esp_err_t api_ota_github_post(httpd_req_t *req)
+{
+    const esp_err_t err = ota_github_start();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", err == ESP_OK);
+    cJSON_AddNumberToObject(o, "state", (int)ota_github_state());
+    if (err != ESP_OK) {
+        cJSON_AddStringToObject(o, "error", esp_err_to_name(err));
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+static esp_err_t api_reboot_post(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
+    return send;
+}
+
+void web_server_start(void)
+{
+    if (s_server != NULL) {
+        return;
+    }
+
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.max_uri_handlers = 16;
+    cfg.stack_size = 8192;
+    cfg.lru_purge_enable = true;
+    cfg.recv_wait_timeout = 15;
+    cfg.send_wait_timeout = 15;
+
+    if (httpd_start(&s_server, &cfg) != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP 서버 시작 실패");
+        s_server = NULL;
+        return;
+    }
+
+    const httpd_uri_t uris[] = {
+        {.uri = "/", .method = HTTP_GET, .handler = index_get},
+        {.uri = "/index.html", .method = HTTP_GET, .handler = index_get},
+        {.uri = "/favicon.ico", .method = HTTP_GET, .handler = favicon_get},
+        {.uri = "/api/info", .method = HTTP_GET, .handler = api_info_get},
+        {.uri = "/api/scan", .method = HTTP_GET, .handler = api_scan_get},
+        {.uri = "/api/face", .method = HTTP_POST, .handler = api_face_post},
+        {.uri = "/api/wifi", .method = HTTP_POST, .handler = api_wifi_post},
+        {.uri = "/api/ota", .method = HTTP_POST, .handler = api_ota_post},
+        {.uri = "/api/ota/github", .method = HTTP_POST, .handler = api_ota_github_post},
+        {.uri = "/api/reboot", .method = HTTP_POST, .handler = api_reboot_post},
+        {.uri = "/generate_204", .method = HTTP_GET, .handler = portal_redirect},
+        {.uri = "/gen_204", .method = HTTP_GET, .handler = portal_redirect},
+        {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = portal_redirect},
+        {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = portal_redirect},
+        {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = portal_redirect},
+    };
+    for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
+        httpd_register_uri_handler(s_server, &uris[i]);
+    }
+
+    xTaskCreate(dns_task, "dns", 4096, NULL, 3, NULL);
+    ESP_LOGI(TAG, "웹 서버 시작 (http://%s/)", wifi_mgr_ip());
+}

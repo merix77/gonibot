@@ -1,0 +1,14 @@
+# 빌드 산출물
+build/
+dist/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+*.bin
+!docs/**/*.bin
+
+# 편집기 / OS
+.DS_Store
+.vscode/
+.idea/

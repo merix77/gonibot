@@ -1,0 +1,7 @@
+## ESP-IDF Component Manager manifest
+## 보드 패키지: Waveshare 공식 BSP (CO5300 QSPI AMOLED / CST9217 터치 / 480x480)
+dependencies:
+  idf: ">=5.5.5"
+  waveshare/esp32_s3_touch_amoled_2_16: "2.0.2"
+  lvgl/lvgl: "9.6.1"
+  espressif/esp_lvgl_adapter: "0.8.0"
