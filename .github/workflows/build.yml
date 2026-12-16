@@ -16,13 +16,10 @@ concurrency:
 
 jobs:
   build:
-    name: 펌웨어 빌드 · 릴리스 · 웹 플래셔 배포
+    name: 펌웨어 빌드 · 릴리스
     runs-on: ubuntu-latest
     container:
       image: espressif/idf:v5.5.5
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - name: 소스 체크아웃
         uses: actions/checkout@v5
@@ -49,8 +46,7 @@ jobs:
           python tools/merge_bin.py
           mkdir -p dist/firmware dist/site/firmware
           cp gonibot-merged.bin gonibot-app.bin dist/
-          cp gonibot-merged.bin dist/firmware/
-          cp gonibot-app.bin dist/firmware/
+          cp gonibot-merged.bin gonibot-app.bin dist/firmware/
           cp gonibot-merged.bin dist/site/firmware/
           cp -r docs/. dist/site/
           python tools/make_manifest.py \
@@ -77,6 +73,14 @@ jobs:
         with:
           path: dist/site
 
+  deploy:
+    name: 웹 플래셔 배포 (GitHub Pages)
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - name: Pages 배포
         id: deploy
         uses: actions/deploy-pages@v5
