@@ -6,7 +6,16 @@
 #include "lvgl.h"
 
 /*
- * 화면 방향 0° / 90° / 180° / 270°  (v0.4.5: 모든 방향 draw_bitmap 훅 + 캐시 writeback + 전체 폭 밴드)
+ * 화면 방향 0° / 90° / 180° / 270°  (v0.4.6: 내부 DMA RAM 전송 버퍼로 ESP_ERR_NO_MEM 257 제거)
+ *
+ * v0.4.6:
+ *   - screen_rot_init()에서 Wi-Fi·음성 시작 전에 내부 DMA RAM에 480×50×2 = 48,000B 버퍼를
+ *     64B 정렬로 미리 잡는다(heap_caps_aligned_alloc(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)).
+ *   - draw_bitmap 훅에서 0°는 그 버퍼로 memcpy, 90/180/270°는 직접 회전해 그 버퍼로 전송한다.
+ *     TX 버퍼가 내부 DMA 가능 주소이면 spi_master(esp_lcd_panel_io_spi, psram_dma_direct=0)가
+ *     청크(최대 32,768B)마다 내부 DMA 임시 버퍼를 잡지 않아 ESP_ERR_NO_MEM(257)이 사라진다.
+ *     LVGL은 flush_ready 전까지 다음 flush를 부르지 않으므로 버퍼 하나로 충분하다.
+ *   - 내부 버퍼가 없거나 조각이 48,000B를 넘을 때만 v0.4.5의 PSRAM 경로로 폴백한다.
  *
  * v0.4.5:
  *   - 0°에서도 esp_lv_adapter draw_bitmap 훅을 유지한다. 0° 분기는 color_map(LVGL 드로우 버퍼,
@@ -78,3 +87,8 @@ uint32_t screen_rot_errors(void);      /* esp_lcd_panel_draw_bitmap 실패 횟�
 int screen_rot_last_error(void);       /* 마지막 실패 esp_err_t (0 = 없음) */
 uint32_t screen_rot_tile_max(void);    /* 지금까지 본 가장 큰 조각 (bytes) */
 uint32_t screen_rot_csync_errors(void); /* v0.4.5: esp_cache_msync 실패 횟수 */
+
+/* v0.4.6: 내부 DMA 전송 버퍼 진단 */
+bool screen_rot_dma_ok(void);          /* 내부 DMA 버퍼 확보 여부 */
+uint32_t screen_rot_dma_bytes(void);   /* 버퍼 크기 (48,000) */
+uint32_t screen_rot_dma_tiles(void);   /* 내부 DMA 버퍼로 내보낸 조각 수 */

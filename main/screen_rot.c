@@ -7,6 +7,18 @@
  *  프레임의 마지막 조각에서 패널에 (0,0)-(479,479) 한 창으로 460,800 bytes를 한 번에
  *  내려보냈다. 실기기(v0.4.2)에서는 상태줄 아래가 연분홍 단색으로 덮였다.
  *
+ *  v0.4.6: 내부 DMA RAM 전송 버퍼
+ *    - BSP의 CO5300 panel io는 psram_dma_direct = 0이라, PSRAM color_map을 넘기면
+ *      spi_master가 청크(최대 32,768B)마다 내부 DMA RAM에 임시 버퍼를 heap_caps_aligned_alloc
+ *      한다(trans_queue_depth = 3 → 최대 96KB). 호출어 ON(마이크 I2S 상시) + Wi-Fi/TLS +
+ *      태스크 스택이 내부 SRAM을 차지하면 32KB 블록이 남지 않아 esp_lcd_panel_draw_bitmap이
+ *      ESP_ERR_NO_MEM(257)을 돌려주고 조각을 버린다(실물 v0.4.5: rot_errors 476).
+ *    - 그래서 부팅 직후(Wi-Fi·음성 시작 전) 내부 DMA RAM에 64B 정렬 480×50×2 = 48,000B
+ *      버퍼를 하나 영구 확보하고, draw_bitmap 훅에서 0°는 memcpy, 90/180/270°는 직접 회전해
+ *      이 버퍼로 넘긴다. TX 버퍼가 내부 DMA 가능 주소면 spi_master는 임시 버퍼를 잡지 않는다.
+ *      LVGL은 flush_ready 전까지 다음 flush를 부르지 않으므로 버퍼 하나로 충분하다.
+ *      조각이 48,000B보다 크거나 버퍼 확보에 실패했을 때만 아래의 PSRAM 경로로 폴백한다.
+ *
  *  v0.4.3은 전체 프레임 버퍼를 버리고, LVGL 조각 하나를 그대로 한 번에 내려보낸다.
  *  어댑터의 flush 완료 규약(전송 1회 : trans_done ISR 1회 : flush_ready 1회)이
  *  정확히 맞아떨어지는, 어댑터가 원래 쓰는 경로와 같은 모양이다.
@@ -65,6 +77,8 @@ static const char *TAG = "rot";
 #define ROT_SLOTS      3                        /* 동시에 비행 중인 전송은 최대 2개(더블 버퍼) */
 #define ROT_SLOT_ROWS  80                       /* 조각 최대 높이 (BSP 드로우 버퍼는 50행) */
 #define ROT_SLOT_BYTES (ROT_N * ROT_SLOT_ROWS * 2) /* 76,800 bytes */
+#define ROT_DMA_ROWS   50                       /* LVGL 드로우 버퍼 높이 = 최대 조각 높이 */
+#define ROT_DMA_BYTES  (ROT_N * ROT_DMA_ROWS * 2) /* 480×50×2 = 48,000 bytes */
 #define ROT_CACHE_LINE 64                       /* CONFIG_ESP32S3_DATA_CACHE_LINE_64B */
 
 static lv_display_t *s_disp = NULL;
@@ -86,6 +100,10 @@ static uint32_t s_skips = 0;    /* 슬롯에 안 들어가 건너뛴 조각 수 
 static uint32_t s_errors = 0;   /* 전송 실패 횟수 */
 static int s_last_err = 0;      /* 마지막 실패 esp_err_t */
 static uint32_t s_tile_max = 0; /* 지금까지 본 가장 큰 조각 (bytes) */
+
+/* v0.4.6: 내부 DMA RAM 전송 버퍼 (spi_master 임시 DMA 버퍼 할당 제거) */
+static uint16_t *s_dma_buf = NULL;
+static uint32_t s_dma_tiles = 0; /* 내부 DMA 버퍼로 내보낸 조각 수 */
 
 static bool rot_valid(int deg)
 {
@@ -218,7 +236,30 @@ static void area_rounder_cb(lv_event_t *e)
     }
 }
 
-/* ---------------- 회전 슬롯 ---------------- */
+/* ---------------- v0.4.6 내부 DMA 전송 버퍼 ---------------- */
+
+/* 부팅 직후(Wi-Fi·음성 시작 전) 한 번 잡는다. MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL로 요청하면
+   CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL로 떼어 둔 내부 DMA 풀에서 나온다. */
+static bool ensure_dma_buf(void)
+{
+    if (s_dma_buf != NULL) {
+        return true;
+    }
+    s_dma_buf = (uint16_t *)heap_caps_aligned_alloc(ROT_CACHE_LINE, ROT_DMA_BYTES,
+                                                    MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (s_dma_buf == NULL) {
+        ESP_LOGE(TAG, "내부 DMA 전송 버퍼(%d bytes) 할당 실패 — 내부 여유 %u, DMA 최대 블록 %u",
+                 ROT_DMA_BYTES, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+        return false;
+    }
+    ESP_LOGI(TAG, "내부 DMA 전송 버퍼 확보: %d bytes @%p (내부 여유 %u, DMA 최대 블록 %u)", ROT_DMA_BYTES,
+             (void *)s_dma_buf, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+    return true;
+}
+
+/* ---------------- 회전 슬롯 (폴백) ---------------- */
 
 static bool ensure_slots(void)
 {
@@ -361,6 +402,39 @@ static esp_err_t draw_bitmap_cb(lv_display_t *disp, esp_lcd_panel_handle_t panel
         s_tile_max = (uint32_t)bytes;
     }
 
+    int px1 = x_start, py1 = y_start, px2 = x_end, py2 = y_end;
+    if (rot != 0) {
+        rotated_area(rot, x_start, y_start, x_end, y_end, &px1, &py1, &px2, &py2);
+    }
+
+    /* v0.4.6: 내부 DMA RAM 버퍼로 복사(0°) 또는 회전(90/180/270°)해서 넘긴다.
+       TX 버퍼가 내부 DMA 가능 주소면 spi_master는 청크(최대 32,768B)마다 임시 내부 DMA 버퍼를
+       heap_caps_aligned_alloc 하지 않으므로 ESP_ERR_NO_MEM(257)이 나지 않는다. */
+    if (s_dma_buf != NULL && bytes <= ROT_DMA_BYTES) {
+        if (rot == 0) {
+            memcpy(s_dma_buf, color_map, bytes);
+        } else {
+            rotate_tile(rot, (const uint16_t *)color_map, w, h, s_dma_buf);
+        }
+        const esp_err_t err = esp_lcd_panel_draw_bitmap(panel, px1, py1, px2, py2, s_dma_buf);
+        if (err != ESP_OK) {
+            s_errors++;
+            s_last_err = (int)err;
+            if (s_errors == 1 || (s_errors % 100) == 0) {
+                ESP_LOGE(TAG, "화면 조각 전송 실패(DMA 버퍼, %d°): %s (누적 %u회)", rot,
+                         esp_err_to_name(err), (unsigned)s_errors);
+            }
+            return err;
+        }
+        s_tiles++;
+        s_dma_tiles++;
+        return ESP_OK;
+    }
+
+    /* 폴백 (v0.4.5 이전 PSRAM 경로): 내부 DMA 버퍼가 없거나 조각이 48,000B보다 클 때만 쓴다.
+       PSRAM color_map을 넘기므로 spi_master 임시 DMA 버퍼 할당이 필요해 내부 DMA RAM이
+       부족하면 ESP_ERR_NO_MEM이 날 수 있다. */
+
     /* 0°: 조각을 그대로 넘긴다. 단, 어댑터 기본 flush 와 달리 PSRAM 드로우 버퍼(color_map)의
        캐시부터 PSRAM으로 내려보낸 뒤 전송한다 (v0.4.5: 청크 경계 꼬리 줄 잔상 제거). */
     if (rot == 0) {
@@ -371,7 +445,7 @@ static esp_err_t draw_bitmap_cb(lv_display_t *disp, esp_lcd_panel_handle_t panel
             s_errors++;
             s_last_err = (int)err;
             if (s_errors == 1 || (s_errors % 100) == 0) {
-                ESP_LOGE(TAG, "화면 조각 전송 실패(0°): %s (누적 %u회)", esp_err_to_name(err),
+                ESP_LOGE(TAG, "화면 조각 전송 실패(0° 폴백): %s (누적 %u회)", esp_err_to_name(err),
                          (unsigned)s_errors);
             }
             return err;
@@ -398,9 +472,6 @@ static esp_err_t draw_bitmap_cb(lv_display_t *disp, esp_lcd_panel_handle_t panel
 
     rotate_tile(rot, (const uint16_t *)color_map, w, h, slot);
     slot_cache_writeback(slot, bytes);
-
-    int px1 = 0, py1 = 0, px2 = 0, py2 = 0;
-    rotated_area(rot, x_start, y_start, x_end, y_end, &px1, &py1, &px2, &py2);
 
     const esp_err_t err = esp_lcd_panel_draw_bitmap(panel, px1, py1, px2, py2, slot);
     if (err != ESP_OK) {
@@ -508,11 +579,16 @@ void screen_rot_init(lv_display_t *disp)
     }
 
     if (s_rgb565) {
-        /* v0.4.5: 0°도 훅을 건다 (color_map 캐시 writeback 후 전송) */
+        /* v0.4.6: Wi-Fi·음성 시작 전인 지금 내부 DMA RAM에 화면 전송 버퍼(48,000B)를 먼저 잡는다 */
+        if (!ensure_dma_buf()) {
+            ESP_LOGW(TAG, "내부 DMA 전송 버퍼 없음 — PSRAM 조각 경로로 폴백 (ESP_ERR_NO_MEM 가능)");
+        }
+        /* v0.4.5: 0°도 훅을 건다 (내부 DMA 버퍼 전송 / 캐시 writeback 후 전송) */
         rot_set_hook(true);
         if (s_rot != 0) {
-            if (!ensure_slots()) {
-                ESP_LOGW(TAG, "회전 슬롯이 없어 0°로 시작합니다");
+            const bool can_rot = (s_dma_buf != NULL) || ensure_slots();
+            if (!can_rot) {
+                ESP_LOGW(TAG, "회전 전송 버퍼가 없어 0°로 시작합니다");
                 s_rot = 0;
             } else if (!s_hook_on) {
                 s_rot = 0; /* 훅을 못 걸면 회전을 끄고 0°으로 */
@@ -523,9 +599,9 @@ void screen_rot_init(lv_display_t *disp)
         }
     }
 
-    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (v0.4.5: 전체 폭 밴드 + 모든 방향 draw_bitmap 훅·캐시 writeback, 터치 래퍼 %s)",
+    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (v0.4.6: 내부 DMA 전송 버퍼 %s, 전체 폭 밴드 + 모든 방향 draw_bitmap 훅, 터치 래퍼 %s)",
              s_rot, s_auto_rot ? "ON" : "OFF", s_rot_swap ? " · 좌우 반전" : "",
-             s_orig_read != NULL ? "설치" : "없음");
+             (s_dma_buf != NULL) ? "준비" : "없음", s_orig_read != NULL ? "설치" : "없음");
 }
 
 bool screen_rot_set(int deg)
@@ -537,8 +613,8 @@ bool screen_rot_set(int deg)
         return false;
     }
     if (deg != 0) {
-        if (!ensure_slots()) {
-            ESP_LOGW(TAG, "회전 슬롯이 없어 화면 방향을 바꾸지 않습니다");
+        if (s_dma_buf == NULL && !ensure_slots()) {
+            ESP_LOGW(TAG, "회전 전송 버퍼가 없어 화면 방향을 바꾸지 않습니다");
             return false;
         }
     }
@@ -621,7 +697,7 @@ bool screen_rot_set_auto(int deg)
         return true;
     }
     if (deg != 0) {
-        if (!ensure_slots()) {
+        if (s_dma_buf == NULL && !ensure_slots()) {
             return false;
         }
     }
@@ -663,4 +739,19 @@ uint32_t screen_rot_csync_errors(void)
 uint32_t screen_rot_tile_max(void)
 {
     return s_tile_max;
+}
+
+bool screen_rot_dma_ok(void)
+{
+    return s_dma_buf != NULL;
+}
+
+uint32_t screen_rot_dma_bytes(void)
+{
+    return ROT_DMA_BYTES;
+}
+
+uint32_t screen_rot_dma_tiles(void)
+{
+    return s_dma_tiles;
 }

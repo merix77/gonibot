@@ -1,20 +1,30 @@
 # 고니봇 (GoniBot) 펌웨어
 
 공릉동 정육점 「제일축산」 카운터에서 쓰는 ESP32-S3 데스크 로봇 **고니봇**의 펌웨어입니다.
-**v0.4.5**는 ① v0.4.4 실물 사진에서 `--:--` 바로 아래(날짜 자리)에 남은 흰 줄(이전 날짜 글씨의 아랫줄 잔상)의
-원인인 0° flush 경로의 PSRAM 캐시 동기화 누락을 고치고, ② 외부 인터넷이 늦게 열리는 망에서
-날씨·알림·시계가 빨리 돌아오도록 재시도 간격과 진단 필드를 보강한 버전입니다.
+**v0.4.6**은 v0.4.5 실물에서 화면 조각 전송이 `ESP_ERR_NO_MEM`(257)으로 476번 실패해 시계(`--:--`)·배지가
+갱신되지 않던 문제를 고친 버전입니다. BSP CO5300 panel io(`psram_dma_direct = 0`)가 PSRAM 버퍼를 보낼 때마다
+내부 DMA RAM에 최대 32KB 임시 버퍼를 잡던 구조를, 부팅 때 내부 DMA RAM에 미리 잡아 둔 48,000B 전송 버퍼
+(`screen_rot.c`)로 대체하고, 오디오 정적 버퍼(약 16.5KB)와 태스크 스택 5개(약 27KB)를 PSRAM으로 옮겨
+내부 SRAM을 넓혔습니다. v0.4.5의 날짜 잔상(흰 줄) 수정과 빠른 재시도·진단 필드도 그대로입니다.
 
 - **화면**: 모든 무효화 영역을 **가로 전체 폭 밴드(480px)** 로 펼쳐 갱신합니다(`LV_EVENT_INVALIDATE_AREA`).
   flush 창은 항상 `x=0, w=480`, LVGL 이 50행 이하 밴드(480×50×2 = 48,000B = 드로우 버퍼 크기)로 나눕니다.
-  **모든 방향(0° 포함)에서 어댑터 draw_bitmap 훅을 유지**하며, 0°는 `color_map`(PSRAM 드로우 버퍼)을
-  `esp_cache_msync(C2M)` 로 PSRAM에 내려보낸 뒤 그대로 전송합니다(어댑터 0.8.0 기본 flush는 이 동기화를 하지 않음).
-  90/180/270°는 조각 회전 훅(`esp_lv_adapter_set_draw_bitmap_callbacks`)으로 회전 슬롯에 옮겨 담고 캐시 writeback 후 전송합니다.
+  **모든 방향(0° 포함)에서 어댑터 draw_bitmap 훅을 유지**하며, v0.4.6부터는 부팅 직후 내부 DMA RAM에 확보한
+  64B 정렬 48,000B 버퍼로 복사(0°는 `memcpy`, 90/180/270°는 그 버퍼로 바로 회전)해 전송합니다.
+  TX 버퍼가 내부 DMA 가능 주소이면 SPI 마스터가 PSRAM→내부 DMA 임시 버퍼(청크 최대 32,768B)를
+  `heap_caps_aligned_alloc`으로 잡지 않으므로 `ESP_ERR_NO_MEM`(257)이 나지 않습니다.
+  LVGL은 `flush_ready` 전까지 다음 flush를 부르지 않으므로 버퍼 하나로 충분하며, 내부 버퍼가 없거나 조각이
+  48,000B를 넘을 때만 v0.4.5의 PSRAM 경로(0° `esp_cache_msync(C2M)` 후 그대로 전송 / 회전 슬롯 3개)로 폴백합니다.
 - **시각**: `weather.c`(open-meteo)·`status_client.c`(GitHub Gist)의 HTTPS 응답 `Date` 헤더를 파싱해
   아직 시각이 없으면 즉시 `settimeofday()`로 맞춥니다(SNTP가 막힌 망에서도 날씨가 뜨면 시계가 뜸).
   SNTP 재요청 최소 간격은 30초입니다. 시각 출처는 `/api/status`·`/api/info`의 `time_src`(none/nvs/sntp/http)로 보입니다.
 - **재시도·진단 (v0.4.5)**: 날씨는 실패하면 15초 뒤 재시도(연결 직후 3회) 뒤 30초 간격, 알림 폴링은 연결 직후 15초 간격
   3회 빠른 재시도 뒤 1분 간격. `/api/status`·`/api/info`에 `weather_err`, `time_src`, `time_valid`, `rot_csync_err` 추가.
+- **메모리·진단 (v0.4.6)**: 내부 SRAM 절약 — `audio.c` 정적 버퍼 6개(약 16.5KB)를 PSRAM에, `weather`·`status`·
+  `autorot`·`dns`·`KEY3` 태스크 스택(약 27KB)을 PSRAM에 배치(플래시 작업을 하는 태스크는 내부 RAM 유지).
+  `sdkconfig.defaults`: `SPIRAM_MALLOC_ALWAYSINTERNAL=2048`, `SPIRAM_MALLOC_RESERVE_INTERNAL=65536`(DMA·내부 전용 풀),
+  `FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y`, Wi-Fi 버퍼 수 축소(`STATIC_RX 6`·`DYNAMIC_RX/TX 16`·`MGMT_SBUF 16`). `/api/info`에 `heap_int`, `heap_int_max`,
+  `heap_dma`, `heap_psram`, `rot_dma_ok`, `rot_dma_bytes`, `rot_dma_tiles` 추가.
 - v0.4.3의 연분홍 화면 수정(조각 회전), v0.4.2의 시계 보강·날씨 줄 겹침 방지, v0.4.1의 축 보정·날씨 수신 수정,
   v0.4.0의 QMI8658 자동 회전·ES8311/ES7210 스피커/마이크·아침 브리핑 낭독·음성메모(Whisper STT)·"고니야" 호출어·
   원클릭 OTA 리다이렉트 수정을 그대로 담았습니다.
@@ -31,7 +41,7 @@
 | 프레임워크 | ESP-IDF **v5.5.5** + LVGL **9.6.1** |
 | 보드 패키지 | `waveshare/esp32_s3_touch_amoled_2_16` **2.0.2** (공식 BSP) |
 
-## 기능 (v0.4.5)
+## 기능 (v0.4.6)
 
 - **탁상시계 모드(기본)**: 작은 루나 눈 2개(깜빡임·시선 이동) + **140px 큰 디지털 시계(KST)** + `12월 17일 목요일` + `공릉동 5°C · 비` + 하단 안내 + **[녹음] 버튼**.
 - **마감·납품 알림 배지**: 상태줄 아래·작은 눈 위에 알약 배지(`마감 미입력 N`, `내일 납품 N건`, `오늘 일정 OK`). 배지를 누르면 상세 화면.
@@ -51,7 +61,8 @@
     `esp_cache_msync(C2M)` 후 **회전된 창 하나**로 전송합니다. 조각 하나는 LVGL 드로우 버퍼
     (480×50×2 = 48,000 bytes)를 넘지 않아 `max_transfer_sz`(460,800)에 걸리지 않고,
     전송 1회 : `trans_done` ISR 1회 : `flush_ready` 1회라는 어댑터 규약과도 정확히 맞습니다.
-    진단: `/api/status`·`/api/info`의 `rot_frames`(내보낸 조각 수)·`rot_skips`·`rot_errors`·`rot_last_err`·`rot_tile_max`·`rot_csync_err`.
+    진단: `/api/status`·`/api/info`의 `rot_frames`(내보낸 조각 수)·`rot_skips`·`rot_errors`·`rot_last_err`·`rot_tile_max`·`rot_csync_err`·
+    `rot_dma_ok`·`rot_dma_bytes`·`rot_dma_tiles`, 그리고 `heap_int`·`heap_int_max`·`heap_dma`·`heap_psram`.
 - **스피커(ES8311) · 마이크(ES7210) (v0.4.0)**:
   - `bsp_audio_codec_speaker_init()` / `bsp_audio_codec_microphone_init()`로 초기화(PA GPIO46은 BSP가 제어).
   - 볼륨 0~100%(NVS `vol`, 기본 70), [스피커 테스트 딩동], 16kHz/8bit~48kHz PCM WAV 스트리밍 재생(스테레오는 mono 다운믹스).

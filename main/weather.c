@@ -18,6 +18,7 @@
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -261,7 +262,15 @@ void weather_start(void)
         return;
     }
     s_task_started = true;
-    if (xTaskCreate(weather_task, "weather", 8192, NULL, 3, NULL) != pdPASS) {
+    /* v0.4.6: 내부 SRAM 절약 — 날씨 태스크는 플래시(NVS/SPIFFS)를 쓰지 않으므로 스택 8KB를 PSRAM에 둔다.
+       PSRAM 스택 생성이 실패하면 내부 RAM으로 폴백한다. */
+    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(weather_task, "weather", 8192, NULL, 3, NULL,
+                                                    tskNO_AFFINITY,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (tr != pdPASS) {
+        tr = xTaskCreate(weather_task, "weather", 8192, NULL, 3, NULL);
+    }
+    if (tr != pdPASS) {
         ESP_LOGE(TAG, "날씨 태스크 생성 실패");
         s_task_started = false;
     }

@@ -738,7 +738,10 @@ void voice_init(void)
     }
     s_hotword = (hw != 0) && oai_key_is_set();
 
-    if (xTaskCreate(key_task, "key", 2560, NULL, 4, &s_key_task) != pdPASS) {
+    /* v0.4.6: KEY3 폴링 태스크는 GPIO 읽기·큐 전송만 하므로 스택 2.5KB를 PSRAM에 둔다 (실패 시 내부 RAM). */
+    if (xTaskCreatePinnedToCoreWithCaps(key_task, "key", 2560, NULL, 4, &s_key_task, tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS &&
+        xTaskCreate(key_task, "key", 2560, NULL, 4, &s_key_task) != pdPASS) {
         ESP_LOGW(TAG, "KEY3 태스크 생성 실패");
         s_key_task = NULL;
     }

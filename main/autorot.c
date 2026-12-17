@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "bsp/esp-bsp.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -130,7 +131,14 @@ void autorot_start(void)
     if (!s_imu_ok) {
         ESP_LOGW(TAG, "QMI8658 초기화 실패(%s) — 자동 회전은 동작하지 않습니다", esp_err_to_name(err));
     }
-    if (xTaskCreate(autorot_task, "autorot", 4096, NULL, 2, &s_task) != pdPASS) {
+    /* v0.4.6: 내부 SRAM 절약 — 자동 회전 태스크는 I2C·LVGL 무효화만 하므로 스택 4KB를 PSRAM에 둔다. */
+    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(autorot_task, "autorot", 4096, NULL, 2, &s_task,
+                                                    tskNO_AFFINITY,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (tr != pdPASS) {
+        tr = xTaskCreate(autorot_task, "autorot", 4096, NULL, 2, &s_task);
+    }
+    if (tr != pdPASS) {
         ESP_LOGE(TAG, "자동 회전 태스크 생성 실패");
         s_task = NULL;
     } else {

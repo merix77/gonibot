@@ -14,6 +14,7 @@
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -422,7 +423,15 @@ void status_client_start(void)
     memset(&s_snap, 0, sizeof(s_snap));
     ESP_LOGI(TAG, "알림 폴링 시작 (5분마다): %.80s", s_url);
 
-    if (xTaskCreate(status_task, "status", 8192, NULL, 3, &s_task) != pdPASS) {
+    /* v0.4.6: 내부 SRAM 절약 — 알림 폴링 태스크는 플래시(NVS/SPIFFS)를 쓰지 않으므로 스택 8KB를 PSRAM에 둔다.
+       (NVS 읽기 url_load()는 여기 메인 태스크에서 이미 끝난다.) 실패하면 내부 RAM으로 폴백한다. */
+    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(status_task, "status", 8192, NULL, 3, &s_task,
+                                                    tskNO_AFFINITY,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (tr != pdPASS) {
+        tr = xTaskCreate(status_task, "status", 8192, NULL, 3, &s_task);
+    }
+    if (tr != pdPASS) {
         ESP_LOGE(TAG, "알림 태스크 생성 실패");
         s_task = NULL;
         s_started = false;

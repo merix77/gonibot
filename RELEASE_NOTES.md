@@ -1,3 +1,61 @@
+## 고니봇 v0.4.6 — 시계·배지 화면 갱신 실패(`ESP_ERR_NO_MEM` 257) 해결: 내부 DMA RAM 전송 버퍼
+
+v0.4.5 실물에서 Wi-Fi·시각·날씨·알림 데이터는 모두 정상(`time_src: sntp`, `time_valid: true`, `weather_ok: true`,
+`status.valid: true`)인데도 시계가 `--:--`에 머물고 배지·날짜가 갱신되지 않았습니다. `/api/info`에는
+`rot_errors: 476`, `rot_last_err: 257`(`ESP_ERR_NO_MEM`)이 찍혀 있었습니다. 이번 버전은 그 원인을 없앱니다.
+
+### 1. 무엇이었나 — 화면 조각 전송이 내부 DMA RAM 부족으로 476번 실패
+
+- `esp_lcd_panel_draw_bitmap()`(CO5300 QSPI)에 v0.4.5부터 LVGL 드로우 버퍼(color_map, PSRAM 48,000B)를 그대로
+  넘겼습니다. BSP의 panel io 설정은 `psram_dma_direct = 0`이라, IDF SPI 마스터는 PSRAM 버퍼를 보낼 때마다
+  청크(최대 32,768B)를 내부 DMA RAM에 `heap_caps_aligned_alloc`으로 임시 복사합니다.
+  `trans_queue_depth = 3`이라 최대 3개(96KB)가 동시에 잡힐 수 있습니다.
+- 실물은 `hotword: true`(마이크 I2S 상시 열림) + Wi-Fi/TLS + 앱 태스크 스택(voice 10KB, OTA 10KB,
+  status/weather 8KB×2, Wi-Fi mgr 등)으로 내부 SRAM이 빠듯한 상태였고, 화면을 갱신할 때 32KB짜리 내부 DMA
+  블록이 남지 않아 할당이 실패했습니다. `esp_lcd_panel_draw_bitmap()`이 `ESP_ERR_NO_MEM(257)`을 돌려주면서
+  그 조각을 버렸고, 1초마다 바뀌는 시계·배지 조각이 476번 유실됐습니다.
+  (시각·날씨·알림 자체는 정상이었는데 화면만 갱신이 씹힌 이유입니다.)
+
+### 2. 고친 방법
+
+- **내부 DMA 전송 버퍼를 부팅 때 미리 확보 (`main/screen_rot.c`)**
+  - `screen_rot_init()`에서 Wi-Fi·음성 시작 전에 내부 DMA RAM에 64B 정렬 `480×50×2 = 48,000B` 버퍼 하나를
+    `heap_caps_aligned_alloc(64, 48000, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)`로 잡아 둡니다.
+  - `draw_bitmap` 훅에서 0°는 그 버퍼로 `memcpy`, 90/180/270°는 그 버퍼로 바로 회전합니다.
+    TX 버퍼가 내부 DMA 가능 주소이면 SPI 마스터는 임시 DMA 버퍼를 할당하지 않으므로 `ESP_ERR_NO_MEM`이
+    날 여지가 없습니다. LVGL은 `flush_ready` 전까지 다음 flush를 부르지 않으므로 버퍼 하나로 충분합니다
+    (전송 완료 ISR → `flush_ready` → 그제야 다음 조각).
+  - 내부 버퍼가 없거나 조각이 48,000B보다 클 때만 v0.4.5의 PSRAM 경로로 폴백합니다.
+- **내부 SRAM을 비워 내부 DMA RAM 여유를 넓힘**
+  - `audio.c`: 내부 BSS에 있던 큰 정적 버퍼 6개(`s_in` 4KB, `s_mono` 4KB, `s_tone_buf` 4KB, TTS JSON 1.8KB,
+    STT 머리말 384B, STT 응답 2KB → 약 16.5KB)를 처음 쓸 때 PSRAM에 잡습니다(실패 시 내부 RAM 폴백).
+  - 태스크 스택을 PSRAM으로 이동(합계 약 27KB): `weather` 8KB, `status` 8KB, `autorot` 4KB,
+    캡티브 `dns` 4KB, `KEY3` 2.5KB (`xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)`).
+    NVS·SPIFFS 같은 플래시 작업을 하는 태스크(LVGL, voice, httpd, OTA, Wi-Fi mgr, main)는 내부 RAM 스택 그대로입니다.
+  - `sdkconfig.defaults`: `CONFIG_SPIRAM_USE_MALLOC=y`, `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048`
+    (2KB 넘는 일반 malloc은 PSRAM으로), `CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536`
+    (DMA·내부 전용 풀 64KB — 화면 DMA 버퍼 48,000B가 여기서 나옴), `CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y`,
+    Wi-Fi 버퍼 수 `STATIC_RX 10→6`, `DYNAMIC_RX 32→16`, `DYNAMIC_TX 32→16`, `MGMT_SBUF 32→16`
+    (`RX_BA_WIN`은 기본 6 유지 — `STATIC_RX_BUFFER_NUM ≥ RX_BA_WIN` 권장 그대로).
+- **진단 (`/api/info`)**: `heap_int`(내부 여유), `heap_int_max`(내부 최대 블록), `heap_dma`(DMA 최대 블록),
+  `heap_psram`, `rot_dma_ok`, `rot_dma_bytes`, `rot_dma_tiles`(내부 DMA 버퍼로 보낸 조각 수) 추가.
+  부팅 로그에도 `rot: 내부 DMA 전송 버퍼 확보: 48000 bytes @... (내부 여유 ..., DMA 최대 블록 ...)`가 찍힙니다.
+  확인: 업데이트 후 `/api/info`에서 `rot_errors`가 0에서 늘지 않고, 시계가 현재 시각으로 바뀌고 배지가 갱신되면 정상입니다.
+
+### 업데이트 방법
+
+- v0.4.0~v0.4.5 보드는 웹페이지의 **[GitHub 최신 버전으로 업데이트]** 버튼 한 번이면 됩니다.
+  (Wi-Fi·방향·볼륨·키 설정 유지)
+
+### 파일
+
+| 파일 | 용도 |
+| --- | --- |
+| `gonibot-merged.bin` | **USB 1회 설치용** (0x0부터 bootloader+partition+otadata+app 전체) |
+| `gonibot-app.bin` | Wi-Fi OTA 업로드용 앱 이미지 |
+
+---
+
 ## 고니봇 v0.4.5 — `--:--` 아래 날짜 잔상(흰 줄) 원인 해결 + 0° 캐시 동기화 + 외부 연결 빠른 재시도·진단
 
 v0.4.4 실물 사진에서 `[녹음]` 버튼·하단 안내줄 깨짐은 100% 사라졌고, `--:--` 바로 아래 날짜 자리(y≈316)에

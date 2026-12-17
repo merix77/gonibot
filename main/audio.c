@@ -11,6 +11,7 @@
 #include "cJSON.h"
 #include "esp_codec_dev.h"
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "nvs.h"
@@ -23,6 +24,10 @@ static const char *TAG = "audio";
 #define AUDIO_PI 3.14159265358979323846f
 #define HTTP_BUF 4096
 #define WAV_DATA_UNKNOWN 0xFFFFFFFFu
+#define TONE_BUF_SAMPLES 2048
+#define TTS_BODY_MAX     1800
+#define STT_PREFIX_MAX   384
+#define STT_RESP_MAX     2048
 
 static char s_err[128];
 
@@ -38,6 +43,48 @@ static void set_err(const char *fmt, ...)
 const char *audio_last_error(void)
 {
     return s_err;
+}
+
+/* v0.4.6: 내부 SRAM(BSS)을 아끼려고 오디오의 큰 정적 버퍼 6개(약 16.5KB)를 PSRAM에 잡는다.
+   PSRAM이 모자라면 내부 RAM으로 폴백한다. 예전에는 static 배열(내부 BSS)이라 항상 내부 SRAM을 차지했다. */
+static uint8_t *s_in = NULL;        /* WAV 읽기 버퍼 (HTTP_BUF = 4,096B) */
+static int16_t *s_mono = NULL;      /* 스테레오/8bit → mono 변환 버퍼 (4,096B) */
+static int16_t *s_tone_buf = NULL;  /* 효과음 PCM 버퍼 (4,096B) */
+static char *s_tts_body = NULL;     /* TTS 요청 JSON (1,800B) */
+static char *s_stt_prefix = NULL;   /* STT multipart 머리말 (384B) */
+static char *s_stt_resp = NULL;     /* STT 응답 JSON (2,048B) */
+
+static void *audio_big_alloc(size_t n)
+{
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p == NULL) {
+        p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    return p;
+}
+
+static bool audio_bufs_ensure(void)
+{
+    if (s_in == NULL) {
+        s_in = (uint8_t *)audio_big_alloc(HTTP_BUF);
+    }
+    if (s_mono == NULL) {
+        s_mono = (int16_t *)audio_big_alloc((HTTP_BUF / 2) * sizeof(int16_t));
+    }
+    if (s_tone_buf == NULL) {
+        s_tone_buf = (int16_t *)audio_big_alloc(TONE_BUF_SAMPLES * sizeof(int16_t));
+    }
+    if (s_tts_body == NULL) {
+        s_tts_body = (char *)audio_big_alloc(TTS_BODY_MAX);
+    }
+    if (s_stt_prefix == NULL) {
+        s_stt_prefix = (char *)audio_big_alloc(STT_PREFIX_MAX);
+    }
+    if (s_stt_resp == NULL) {
+        s_stt_resp = (char *)audio_big_alloc(STT_RESP_MAX);
+    }
+    return s_in != NULL && s_mono != NULL && s_tone_buf != NULL && s_tts_body != NULL &&
+           s_stt_prefix != NULL && s_stt_resp != NULL;
 }
 
 /* ---------- 볼륨 (NVS "vol", 기본 70) ---------- */
@@ -152,10 +199,12 @@ static void spk_close(void)
 
 /* ---------- 효과음 (16kHz 16bit mono PCM 직접 생성) ---------- */
 
-static int16_t s_tone_buf[2048];
-
 static bool play_tone(int freq_hz, int ms, float amp)
 {
+    if (!audio_bufs_ensure()) {
+        set_err("오디오 버퍼 메모리 없음");
+        return false;
+    }
     esp_codec_dev_handle_t spk = get_spk();
     if (spk == NULL || !spk_open(AUDIO_REC_RATE)) {
         return false;
@@ -166,8 +215,8 @@ static bool play_tone(int freq_hz, int ms, float amp)
     bool ok = true;
     while (pos < total) {
         int chunk = total - pos;
-        if (chunk > (int)(sizeof(s_tone_buf) / sizeof(s_tone_buf[0]))) {
-            chunk = (int)(sizeof(s_tone_buf) / sizeof(s_tone_buf[0]));
+        if (chunk > TONE_BUF_SAMPLES) {
+            chunk = TONE_BUF_SAMPLES;
         }
         for (int i = 0; i < chunk; i++) {
             const int k = pos + i;
@@ -227,9 +276,6 @@ typedef struct {
     uint32_t rate;
     uint32_t data_remaining;
 } wav_info_t;
-
-static uint8_t s_in[HTTP_BUF] __attribute__((aligned(4)));
-static int16_t s_mono[HTTP_BUF / 2];
 
 static int src_read(wav_src_t *s, uint8_t *dst, int n)
 {
@@ -333,6 +379,10 @@ static bool parse_wav_header(wav_src_t *s, wav_info_t *info)
 
 static bool wav_stream_play(wav_src_t *src)
 {
+    if (!audio_bufs_ensure()) {
+        set_err("오디오 버퍼 메모리 없음");
+        return false;
+    }
     wav_info_t w;
     memset(&w, 0, sizeof(w));
     if (!parse_wav_header(src, &w)) {
@@ -592,23 +642,27 @@ bool audio_tts_speak(const char *text)
         set_err("읽을 브리핑 글이 없습니다");
         return false;
     }
+    if (!audio_bufs_ensure()) {
+        set_err("오디오 버퍼 메모리 없음");
+        return false;
+    }
     char key[OAI_KEY_MAX + 1];
     if (!oai_key_get(key, sizeof(key))) {
         set_err("OpenAI 키가 없어 브리핑 글을 읽을 수 없습니다");
         return false;
     }
 
-    static char body[1800];
-    int n = snprintf(body, sizeof(body),
+    char *body = s_tts_body;
+    int n = snprintf(body, TTS_BODY_MAX,
                      "{\"model\":\"%s\",\"voice\":\"%s\",\"response_format\":\"wav\",\"input\":\"",
                      OAI_TTS_MODEL, OAI_TTS_VOICE);
-    if (n <= 0 || n >= (int)sizeof(body)) {
+    if (n <= 0 || n >= TTS_BODY_MAX) {
         memset(key, 0, sizeof(key));
         return false;
     }
-    const size_t esc = json_escape(body + n, sizeof(body) - (size_t)n - 4, text);
+    const size_t esc = json_escape(body + n, TTS_BODY_MAX - (size_t)n - 4, text);
     n += (int)esc;
-    n += snprintf(body + n, sizeof(body) - (size_t)n, "\"}");
+    n += snprintf(body + n, TTS_BODY_MAX - (size_t)n, "\"}");
     const int body_len = n;
 
     esp_http_client_config_t cfg;
@@ -690,6 +744,12 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
         }
         return false;
     }
+    if (!audio_bufs_ensure()) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "오디오 버퍼 메모리 없음");
+        }
+        return false;
+    }
     char key[OAI_KEY_MAX + 1];
     if (!oai_key_get(key, sizeof(key))) {
         if (err_out != NULL) {
@@ -698,9 +758,9 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
         return false;
     }
 
-    static char prefix[384];
+    char *prefix = s_stt_prefix;
     const int prefix_len =
-        snprintf(prefix, sizeof(prefix),
+        snprintf(prefix, STT_PREFIX_MAX,
                  "--" STT_BOUNDARY "\r\n"
                  "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
                  OAI_STT_MODEL "\r\n"
@@ -741,7 +801,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
     esp_http_client_set_header(cli, "Content-Type", "multipart/form-data; boundary=" STT_BOUNDARY);
 
     bool ok = false;
-    static char resp[2048];
+    char *resp = s_stt_resp;
     int got = 0;
     resp[0] = '\0';
 
@@ -772,8 +832,8 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
 
     esp_http_client_fetch_headers(cli);
     const int status = esp_http_client_get_status_code(cli);
-    while (got < (int)sizeof(resp) - 1) {
-        const int r = esp_http_client_read(cli, resp + got, (int)sizeof(resp) - 1 - got);
+    while (got < STT_RESP_MAX - 1) {
+        const int r = esp_http_client_read(cli, resp + got, STT_RESP_MAX - 1 - got);
         if (r <= 0) {
             break;
         }

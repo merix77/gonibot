@@ -330,6 +330,14 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "rot_last_err", screen_rot_last_error());   /* v0.4.3: 마지막 실패 esp_err_t */
     cJSON_AddNumberToObject(o, "rot_tile_max", (double)screen_rot_tile_max()); /* v0.4.3: 가장 큰 조각(bytes) */
     cJSON_AddNumberToObject(o, "rot_csync_err", (double)screen_rot_csync_errors()); /* v0.4.5: PSRAM 캐시 동기화 실패 횟수 */
+    /* v0.4.6 진단: 내부 SRAM·DMA 여유와 화면 내부 DMA 전송 버퍼 상태 */
+    cJSON_AddNumberToObject(o, "heap_int", (double)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(o, "heap_int_max", (double)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(o, "heap_dma", (double)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+    cJSON_AddNumberToObject(o, "heap_psram", (double)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddBoolToObject(o, "rot_dma_ok", screen_rot_dma_ok());
+    cJSON_AddNumberToObject(o, "rot_dma_bytes", (double)screen_rot_dma_bytes());
+    cJSON_AddNumberToObject(o, "rot_dma_tiles", (double)screen_rot_dma_tiles());
     cJSON_AddBoolToObject(o, "imu", autorot_available());
     {
         /* v0.4.1: 실기기에서 센서 축을 확인할 수 있게 마지막 가속도를 같이 내린다 */
@@ -1073,6 +1081,10 @@ void web_server_start(void)
     }
     ESP_LOGI(TAG, "핸들러 %d/%d개 등록", registered, (int)(sizeof(uris) / sizeof(uris[0])));
 
-    xTaskCreate(dns_task, "dns", 4096, NULL, 3, NULL);
+    /* v0.4.6: 캡티브 DNS 태스크는 소켓/스택 버퍼만 쓰므로 스택 4KB를 PSRAM에 둔다 (실패 시 내부 RAM). */
+    if (xTaskCreatePinnedToCoreWithCaps(dns_task, "dns", 4096, NULL, 3, NULL, tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        xTaskCreate(dns_task, "dns", 4096, NULL, 3, NULL);
+    }
     ESP_LOGI(TAG, "웹 서버 시작 (http://%s/)", wifi_mgr_ip());
 }
