@@ -103,6 +103,14 @@ static void slots_load(void)
                 (void)e2;
                 if (wifi_mgr_slot_set(0, ssid, pass) == ESP_OK) {
                     ESP_LOGW(TAG, "v0.1.0 Wi-Fi 설정을 슬롯 1(0번)으로 이전: %s", ssid);
+                    /* 옛 키를 지워야 나중에 슬롯 1을 삭제해도 다시 살아나지 않는다 */
+                    nvs_handle_t hw;
+                    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &hw) == ESP_OK) {
+                        nvs_erase_key(hw, NVS_KEY_SSID);
+                        nvs_erase_key(hw, NVS_KEY_PASS);
+                        nvs_commit(hw);
+                        nvs_close(hw);
+                    }
                 }
             }
         }
