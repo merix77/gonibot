@@ -23,6 +23,8 @@
 #include "app_config.h"
 #include "deskclock.h"
 #include "eye.h"
+#include "fonts/gonibot_fonts.h"
+#include "voice.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "ui";
@@ -37,12 +39,16 @@ static lv_obj_t *s_alert;
 static lv_obj_t *s_lbl_link;
 static lv_obj_t *s_lbl_bat;
 static lv_obj_t *s_lbl_ver;
+static lv_obj_t *s_listen_lbl; /* 큰 눈 모드 아래 음성 상태 문구 (v0.4.0) */
+static lv_obj_t *s_rec_btn;    /* 시계 화면 [녹음] 버튼 (v0.4.0) */
 
 static char s_last_link[40];
 static char s_last_bat[24];
 
 static ui_mode_t s_mode = UI_MODE_CLOCK;
 static uint32_t s_last_touch;
+static bool s_listening = false;
+static uint32_t s_note_until = 0; /* ui_post_note 임시 문구 만료 시각 (0=없음) */
 
 static void apply_mode(void)
 {
@@ -102,11 +108,14 @@ static void badge_pressed_cb(lv_event_t *e)
 
 static void screen_pressed_cb(lv_event_t *e)
 {
-    /* 배지(알약) 등 자식 위젯에서 올라온 이벤트는 무시하고 화면 자체 터치만 처리 */
+    /* 배지(알약)·녹음 버튼 등 자식 위젯에서 올라온 이벤트는 무시하고 화면 자체 터치만 처리 */
     if (lv_event_get_target(e) != lv_screen_active()) {
         return;
     }
     s_last_touch = lv_tick_get();
+    if (s_listening) {
+        return; /* 음성 듣기 중에는 표정/모드를 바꾸지 않는다 */
+    }
     if (s_mode == UI_MODE_CLOCK) {
         ui_set_mode(UI_MODE_FACE);
     } else if (s_mode == UI_MODE_FACE) {
@@ -117,10 +126,23 @@ static void screen_pressed_cb(lv_event_t *e)
     }
 }
 
+/* 시계 화면 [녹음] 버튼 — 누를 때마다 녹음 시작/중지 */
+static void rec_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    s_last_touch = lv_tick_get();
+    voice_record_toggle();
+    ESP_LOGI(TAG, "화면 녹음 버튼 → 음성 태스크에 요청");
+}
+
 static void idle_timer_cb(lv_timer_t *t)
 {
     (void)t;
-    if ((s_mode == UI_MODE_FACE || s_mode == UI_MODE_ALERT) &&
+    if (s_note_until != 0 && (int32_t)(lv_tick_get() - s_note_until) >= 0) {
+        s_note_until = 0;
+        deskclock_set_note(""); /* 임시 안내 문구는 8초 뒤 지우고 기본 안내로 돌아간다 */
+    }
+    if (!s_listening && (s_mode == UI_MODE_FACE || s_mode == UI_MODE_ALERT) &&
         (lv_tick_get() - s_last_touch) >= IDLE_BACK_MS) {
         ui_set_mode(UI_MODE_CLOCK);
     }
@@ -152,6 +174,29 @@ void ui_init(void)
     deskclock_init(s_clock);
     eye_mini_init(s_clock);
 
+    /* 시계 화면 오른쪽 아래 [녹음] 버튼 (v0.4.0) */
+    s_rec_btn = lv_obj_create(s_clock);
+    lv_obj_set_scrollable(s_rec_btn, false);
+    lv_obj_set_clickable(s_rec_btn, true);
+    lv_obj_set_style_radius(s_rec_btn, 14, 0);
+    lv_obj_set_style_bg_color(s_rec_btn, lv_color_hex(0x2A1606), 0);
+    lv_obj_set_style_bg_opa(s_rec_btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_rec_btn, 1, 0);
+    lv_obj_set_style_border_color(s_rec_btn, lv_color_hex(0xFF9C33), 0);
+    lv_obj_set_style_pad_all(s_rec_btn, 0, 0);
+    lv_obj_set_style_shadow_width(s_rec_btn, 0, 0);
+    lv_obj_set_size(s_rec_btn, 64, 40);
+    lv_obj_set_pos(s_rec_btn, 398, 348);
+    lv_obj_add_event_cb(s_rec_btn, rec_btn_cb, LV_EVENT_CLICKED, NULL);
+    {
+        lv_obj_t *lbl = lv_label_create(s_rec_btn);
+        lv_obj_set_style_text_font(lbl, &gonibot_font_hint16, 0);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFC247), 0);
+        lv_obj_set_clickable(lbl, false);
+        lv_label_set_text(lbl, "녹음");
+        lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
+    }
+
     /* 알림 상세 레이어 (처음에는 숨김) */
     s_alert = make_layer(scr);
     lv_obj_set_hidden(s_alert, true);
@@ -163,6 +208,15 @@ void ui_init(void)
     s_face = make_layer(scr);
     eye_init(s_face);
     lv_obj_set_hidden(s_face, true);
+
+    /* 큰 눈 아래 음성 상태 문구 (v0.4.0: "듣고 있어요" 등) */
+    s_listen_lbl = lv_label_create(s_face);
+    lv_obj_set_style_text_font(s_listen_lbl, &gonibot_font_alert22, 0);
+    lv_obj_set_style_text_color(s_listen_lbl, lv_color_hex(0xFFC247), 0);
+    lv_obj_set_clickable(s_listen_lbl, false);
+    lv_label_set_text(s_listen_lbl, "");
+    lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, -26);
+    lv_obj_set_hidden(s_listen_lbl, true);
 
     /* 상단 왼쪽: Wi-Fi 상태 */
     s_lbl_link = lv_label_create(scr);
@@ -299,6 +353,7 @@ static void cmd_apply(ui_cmd_t *c)
     }
     if (c->note != NULL) {
         deskclock_set_note(c->note);
+        s_note_until = (c->note[0] != '\0') ? (lv_tick_get() + 8000) : 0;
         free(c->note);
         c->note = NULL;
     }
@@ -391,12 +446,56 @@ bool ui_redraw_all(void)
 
 void ui_post_note(const char *note)
 {
+    const char *n = (note == NULL) ? "" : note;
     if (ui_lock(100)) {
-        deskclock_set_note(note);
+        deskclock_set_note(n);
+        s_note_until = (n[0] != '\0') ? (lv_tick_get() + 8000) : 0;
         ui_unlock();
         return;
     }
-    if (!post_cmd(-1, -1, -1, (note == NULL) ? "" : note)) {
+    if (!post_cmd(-1, -1, -1, n)) {
         ESP_LOGW(TAG, "화면 안내 문구 예약 실패");
     }
+}
+
+/* ---------- 음성 상태 표시 (v0.4.0) ---------- */
+
+static void ui_voice_listen_apply(bool on, const char *label)
+{
+    s_listening = on;
+    if (on) {
+        if (s_mode != UI_MODE_FACE) {
+            ui_set_mode(UI_MODE_FACE);
+        } else {
+            s_last_touch = lv_tick_get();
+        }
+        eye_set_expression(EYE_EXPR_SURPRISED, 15000);
+        if (label != NULL && label[0] != '\0' && s_listen_lbl != NULL) {
+            lv_label_set_text(s_listen_lbl, label);
+            lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, -26);
+            lv_obj_set_hidden(s_listen_lbl, false);
+            lv_obj_move_foreground(s_listen_lbl);
+        } else if (s_listen_lbl != NULL) {
+            lv_obj_set_hidden(s_listen_lbl, true);
+        }
+    } else {
+        if (s_listen_lbl != NULL) {
+            lv_obj_set_hidden(s_listen_lbl, true);
+        }
+        if (s_mode == UI_MODE_FACE) {
+            eye_set_expression(EYE_EXPR_HAPPY, 2500);
+        }
+        s_last_touch = lv_tick_get();
+    }
+}
+
+bool ui_voice_listen(bool on, const char *label)
+{
+    if (ui_lock(500)) {
+        ui_voice_listen_apply(on, label);
+        ui_unlock();
+        return true;
+    }
+    ESP_LOGW(TAG, "음성 상태 표시: LVGL 락 시간 초과");
+    return false;
 }

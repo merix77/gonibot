@@ -35,8 +35,9 @@ python3 tools/gen_font.py --ttf "$TTF" --size 22 --name gonibot_font_weather22 \
 
 # 4) 작은 안내줄 (터치하면 눈이 크게 깨어나요 / Wi-Fi SETUP · 192.168.4.1) — 16px
 #    v0.3.0: 알림 상세 화면의 작은 글씨(기준·없음·화면을 누르면 시계로 돌아갑니다)도 담는다.
+#    v0.4.0: 시계 화면 [녹음] 버튼과 음성 안내줄(녹음 중·메모 저장됨·브리핑 재생 중 등)의 글자도 담는다.
 python3 tools/gen_font.py --ttf "$TTF" --size 16 --name gonibot_font_hint16 \
-    --chars "range:0x20-0x7E,터치하면눈이크게깨어나요연결중°·기준없음화면을누르면시계로돌아갑니다" \
+    --chars "range:0x20-0x7E,터치하면눈이크게깨어나요연결중°·기준없음화면을누르면시계로돌아갑니다녹음중지메모저장됨짧음실패변환성생각브리핑재생취소됨너무" \
     --out "$OUT/gonibot_font_hint16.c"
 
 # 5) 알림 배지·상세 화면 — 22px, ASCII + KS X 1001 한글 2,350자(상용 음절 전체) + ·°

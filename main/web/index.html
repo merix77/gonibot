@@ -78,6 +78,14 @@
   .seg{display:flex;gap:8px;flex-wrap:wrap}
   .seg button{flex:1 1 80px;text-align:center}
   .seg button.on{background:linear-gradient(180deg,#ff9c33,#f07700);border-color:#ff9c33;color:#1a0d00}
+  input[type=range]{width:100%;accent-color:var(--orange)}
+  .memo{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--card2)}
+  .memo-head{font-size:13px;margin-bottom:4px}
+  .memo-text{font-size:14px;margin:4px 0 8px;white-space:pre-wrap;word-break:break-word}
+  .memo audio{width:100%;height:34px;margin-top:4px}
+  .btnlink{display:inline-block;font-size:13px;font-weight:600;color:var(--fg);background:var(--card2);
+    border:1px solid var(--line);border-radius:10px;padding:7px 11px;text-decoration:none}
+  .btnlink:hover{border-color:#3d3d49;background:#22222b}
 </style>
 </head>
 <body>
@@ -127,7 +135,10 @@
   </div>
 
   <div class="card">
-    <h2>화면 방향</h2>
+    <h2>화면 방향 · 자동 회전</h2>
+    <div class="btns" style="margin-bottom:10px">
+      <button id="btnAutoRot">자동 회전: -</button>
+    </div>
     <div class="seg" id="rotBtns">
       <button data-deg="0">0°</button>
       <button data-deg="90">90°</button>
@@ -135,7 +146,66 @@
       <button data-deg="270">270°</button>
     </div>
     <div class="muted" id="rotMsg" style="margin-top:10px">
-      충전잭이 아래에 있어 어느 방향으로 세워도 정면이 맞도록 화면과 터치 좌표를 함께 돌립니다. 값은 기기에 저장됩니다.
+      자동 회전이 켜져 있으면 기기를 돌리는 대로 중력 방향을 읽어 0°/90°/180°/270°가 0.6초 유지 후 바뀝니다.
+      수동 버튼을 누르면 자동 회전은 꺼집니다. 값은 기기에 저장됩니다.
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>소리 · 아침 브리핑</h2>
+    <div class="row"><span>볼륨</span><b id="volVal">-</b></div>
+    <input type="range" id="volRange" min="0" max="100" step="5" value="70">
+    <div class="btns" style="margin-top:10px">
+      <button class="mini primary" id="btnVolSave">볼륨 저장</button>
+      <button class="mini" id="btnBriefing">브리핑 듣기</button>
+      <button class="mini" id="btnDing">스피커 테스트 딩동</button>
+    </div>
+    <div class="muted" id="audioMsg" style="margin-top:10px">
+      ES8311 스피커로 브리핑(gonibot-status.json의 briefing_text / briefing_audio_url)을 읽어 줍니다.
+      briefing_text는 OpenAI 키가 있을 때 TTS로 읽습니다.
+    </div>
+    <div class="row" style="margin-top:10px"><span>브리핑 글</span></div>
+    <div class="muted" id="briefText" style="margin-top:-2px">-</div>
+  </div>
+
+  <div class="card">
+    <h2>음성메모 · "고니야" 호출어</h2>
+    <div class="row"><span>상태</span><b id="voiceState">-</b></div>
+    <div class="row"><span>최근 변환 글</span><b id="voiceText" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="muted" id="voiceErr" style="color:#ff8b7d;margin-top:4px"></div>
+    <div class="btns" style="margin-top:10px">
+      <button class="primary" id="btnRec">음성 녹음</button>
+      <button class="mini" id="btnRecStop" style="display:none">저장하고 멈추기</button>
+      <button class="mini danger" id="btnRecCancel" style="display:none">취소</button>
+    </div>
+    <div class="muted" style="margin-top:8px">
+      보드 위쪽 KEY3 버튼, 시계 화면의 [녹음] 버튼, 또는 이 버튼으로 16kHz WAV를 10초까지 녹음해 기기에 저장합니다.
+      OpenAI 키가 저장돼 있으면 Whisper로 글자로 바꿔 메모에 붙입니다.
+    </div>
+
+    <div style="height:14px"></div>
+    <div class="btns" style="align-items:center">
+      <button class="mini" id="btnHotword">상시 호출어 "고니야": -</button>
+    </div>
+    <div class="muted" id="hotMsg" style="margin-top:8px">
+      켜면 짧은 발화(약 1.5초)를 Whisper로 확인해 "고니야"가 들어 있을 때만 딩동 소리와 큰 눈("듣고 있어요")으로 깨어나
+      8초 동안 명령을 녹음·저장합니다. OpenAI 키가 필요하고 호출어 확인마다 API 사용료가 발생합니다.
+    </div>
+
+    <div style="height:14px"></div>
+    <div class="muted" style="margin-bottom:6px">OpenAI API Key — 이 기기의 NVS에만 저장하며 저장소·화면에는 다시 보여 주지 않습니다.</div>
+    <input type="password" id="oaiKey" placeholder="sk-... (비워 두고 저장하면 삭제)" autocomplete="off">
+    <div class="btns">
+      <button class="mini primary" id="btnKeySave">키 저장</button>
+      <button class="mini danger" id="btnKeyClear">키 삭제</button>
+    </div>
+    <div class="muted" id="keyMsg" style="margin-top:8px">-</div>
+
+    <div style="height:16px"></div>
+    <div class="muted" style="margin-bottom:6px">최근 음성메모 (최신순)</div>
+    <div id="memoList"><div class="muted">불러오는 중…</div></div>
+    <div class="btns" style="margin-top:8px">
+      <button class="mini" id="btnMemoRefresh">목록 새로고침</button>
     </div>
   </div>
 
@@ -219,7 +289,7 @@
   </div>
 
   <div class="foot">
-    고니봇 v0.3.0 · 이 페이지는 고니봇이 직접 제공합니다.<br>
+    고니봇 v0.4.0 · 이 페이지는 고니봇이 직접 제공합니다.<br>
     같은 Wi-Fi에서 표시된 IP로 접속할 수 있습니다.
   </div>
 </div>
@@ -294,6 +364,7 @@ function renderInfo(i){
 
   renderStatus(i.status, i.rotate);
   renderRotate(i.rotate);
+  renderVoice(i);
 
   if (i.color) {
     document.querySelectorAll('.sw').forEach(el => el.classList.toggle('on', el.dataset.color === i.color));
@@ -313,8 +384,93 @@ function renderInfo(i){
     setText($('#otaInfo'), '현재 v' + (i.ver || '-') +
         (i.ota.latest ? ' · 최신 ' + i.ota.latest : ' · 최신 확인 전'));
     $('#btnGh').disabled = (st === 1 || st === 2 || st === 5);
-    if (st === 1 || st === 2) { startPoll(); } else { stopPoll(); }
   }
+  updatePolling();
+}
+
+function updatePolling(){
+  const otaBusy = info.ota && (info.ota.state === 1 || info.ota.state === 2 || info.ota.state === 5);
+  const vBusy = info.voice && (info.voice.state === 'recording' || info.voice.state === 'transcribing' || info.voice.state === 'playing');
+  if (otaBusy || vBusy) startPoll(); else stopPoll();
+}
+
+let lastVoiceState = '';
+function renderVoice(i){
+  const v = i.voice || {};
+  const stNames = {idle:'대기', recording:'녹음 중', transcribing:'음성 변환 중', playing:'재생 중', hotword:'호출어 대기 중'};
+  let st = stNames[v.state] || v.state || '-';
+  if (v.state === 'recording') st += ' (' + (v.record_sec || 0) + '초)';
+  setText($('#voiceState'), st);
+  setText($('#voiceText'), v.last_text || '-');
+  setText($('#voiceErr'), v.last_error || '');
+  const rec = (v.state === 'recording');
+  $('#btnRec').style.display = rec ? 'none' : '';
+  $('#btnRec').disabled = (v.state === 'transcribing');
+  $('#btnRecStop').style.display = rec ? '' : 'none';
+  $('#btnRecCancel').style.display = rec ? '' : 'none';
+
+  const hb = $('#btnHotword');
+  hb.textContent = '상시 호출어 "고니야": ' + (i.hotword ? 'ON' : 'OFF');
+  hb.classList.toggle('primary', !!i.hotword);
+  setText($('#keyMsg'), i.oai_key_set
+      ? '키 저장됨 — 음성 변환(STT)·브리핑 TTS·상시 호출어를 쓸 수 있습니다.'
+      : '키 없음 — 녹음/재생은 되고, 글자 변환·TTS·호출어는 OpenAI 키가 필요합니다.');
+
+  if (document.activeElement !== $('#volRange')) $('#volRange').value = i.vol || 0;
+  setText($('#volVal'), (i.vol != null ? i.vol : '-') + '%');
+
+  const btxt = (i.status && i.status.briefing_text) || '';
+  setText($('#briefText'), btxt || '-');
+
+  const ab = $('#btnAutoRot');
+  ab.textContent = '자동 회전: ' + (i.auto_rot ? 'ON' : 'OFF') + (i.imu ? '' : ' (IMU 없음)');
+  ab.classList.toggle('primary', !!i.auto_rot);
+
+  if ((lastVoiceState === 'recording' || lastVoiceState === 'transcribing') && v.state === 'idle') {
+    memosSig = '';
+    loadMemos();
+  }
+  lastVoiceState = v.state || '';
+  if (v.state === 'idle') $('#btnRec').textContent = '음성 녹음';
+  else if (v.state === 'transcribing') $('#btnRec').textContent = '변환 중…';
+}
+
+let memosSig = '';
+async function loadMemos(){
+  try{
+    const r = await fetch('/api/memos', {cache:'no-store'});
+    const j = await r.json();
+    const arr = j.memos || [];
+    const sig = JSON.stringify(arr.map(m => [m.id, m.text, m.size]));
+    if (sig === memosSig) return;
+    memosSig = sig;
+    const box = $('#memoList');
+    box.innerHTML = '';
+    if (!arr.length){
+      box.innerHTML = '<div class="muted">저장된 음성메모가 없습니다.</div>';
+      return;
+    }
+    arr.forEach(m => {
+      const el = document.createElement('div');
+      el.className = 'memo';
+      el.innerHTML =
+        '<div class="memo-head"><b>memo_' + String(m.id).padStart(4, '0') + '</b> <span class="muted">' +
+          Math.round((m.size || 0) / 1024) + 'KB</span></div>' +
+        (m.text ? '<div class="memo-text">' + esc(m.text) + '</div>'
+                : '<div class="muted">(변환된 글 없음)</div>') +
+        '<audio controls preload="none" src="/api/memo?id=' + m.id + '"></audio>' +
+        '<div class="btns" style="margin-top:8px">' +
+          '<button class="mini" data-play="' + m.index + '">기기 스피커로 듣기</button>' +
+          '<a class="btnlink" href="/api/memo?id=' + m.id + '&dl=1">다운로드</a>' +
+        '</div>';
+      box.appendChild(el);
+    });
+    box.querySelectorAll('button[data-play]').forEach(b => {
+      b.onclick = async () => {
+        await postJson('/api/voice/play?i=' + b.dataset.play, $('#audioMsg'), '기기 스피커로 재생을 시작합니다.');
+      };
+    });
+  }catch(e){}
 }
 
 function fmtKst(epoch){
@@ -552,8 +708,85 @@ document.querySelectorAll('#rotBtns button').forEach(b => {
   };
 });
 
+$('#btnAutoRot').onclick = async () => {
+  const want = info.auto_rot ? 0 : 1;
+  try{
+    const r = await fetch('/api/autorot?on=' + want, {method:'POST'});
+    const j = await r.json();
+    if (j.ok){
+      setText($('#rotMsg'), '자동 회전을 ' + (j.auto_rot ? '켰습니다.' : '껐습니다.') +
+        (j.imu ? '' : ' (QMI8658 IMU를 찾지 못해 자동 회전은 동작하지 않습니다)'));
+      refresh();
+    } else setText($('#rotMsg'), '실패: ' + (j.error || ''));
+  }catch(e){ setText($('#rotMsg'), '요청 실패'); }
+};
+
+$('#volRange').oninput = () => { setText($('#volVal'), $('#volRange').value + '%'); };
+$('#btnVolSave').onclick = async () => {
+  const vol = parseInt($('#volRange').value, 10);
+  try{
+    const r = await fetch('/api/volume?vol=' + vol, {method:'POST'});
+    const j = await r.json();
+    if (j.ok){ setText($('#audioMsg'), '볼륨을 ' + j.vol + '%로 저장했습니다.'); refresh(); }
+    else setText($('#audioMsg'), '실패: ' + (j.error || ''));
+  }catch(e){ setText($('#audioMsg'), '요청 실패'); }
+};
+$('#btnBriefing').onclick = async () => {
+  $('#audioMsg').textContent = '브리핑 재생 요청 중…';
+  await postJson('/api/voice/briefing', $('#audioMsg'), '브리핑 재생을 요청했습니다. 기기 스피커를 들어 보세요.');
+  setTimeout(refresh, 500);
+};
+$('#btnDing').onclick = async () => {
+  await postJson('/api/voice/dingdong', $('#audioMsg'), '딩동 소리를 재생합니다.');
+};
+
+$('#btnRec').onclick = async () => {
+  $('#voiceErr').textContent = '';
+  await postJson('/api/voice/record', $('#voiceErr'), '');
+  setTimeout(refresh, 300);
+};
+$('#btnRecStop').onclick = async () => {
+  await postJson('/api/voice/stop', $('#voiceErr'), '');
+  setTimeout(refresh, 300);
+};
+$('#btnRecCancel').onclick = async () => {
+  await postJson('/api/voice/cancel', $('#voiceErr'), '');
+  setTimeout(refresh, 300);
+};
+$('#btnHotword').onclick = async () => {
+  const want = info.hotword ? 0 : 1;
+  try{
+    const r = await fetch('/api/voice/hotword?on=' + want, {method:'POST'});
+    const j = await r.json();
+    if (j.ok){ setText($('#hotMsg'), '상시 호출어를 ' + (j.hotword ? '켰습니다. "고니야"라고 말해 보세요.' : '껐습니다.')); refresh(); }
+    else setText($('#hotMsg'), '실패: ' + (j.error || ''));
+  }catch(e){ setText($('#hotMsg'), '요청 실패'); }
+};
+$('#btnKeySave').onclick = async () => {
+  const key = ($('#oaiKey').value || '').trim();
+  if (!key){ setText($('#keyMsg'), '키를 입력하세요. (키를 지우려면 [키 삭제])'); return; }
+  try{
+    const r = await fetch('/api/oai_key', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({key})});
+    const j = await r.json();
+    if (j.ok){ $('#oaiKey').value = ''; setText($('#keyMsg'), '키를 기기에 저장했습니다.'); refresh(); }
+    else setText($('#keyMsg'), '저장 실패: ' + (j.error || ''));
+  }catch(e){ setText($('#keyMsg'), '요청 실패'); }
+};
+$('#btnKeyClear').onclick = async () => {
+  if (!confirm('기기에 저장된 OpenAI API 키를 지울까요? 상시 호출어도 함께 꺼집니다.')) return;
+  try{
+    const r = await fetch('/api/oai_key', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({key:''})});
+    const j = await r.json();
+    if (j.ok){ setText($('#keyMsg'), '키를 삭제했습니다.'); refresh(); }
+    else setText($('#keyMsg'), '실패: ' + (j.error || ''));
+  }catch(e){ setText($('#keyMsg'), '요청 실패'); }
+};
+$('#btnMemoRefresh').onclick = () => { memosSig = ''; loadMemos(); };
+
 refresh();
+loadMemos();
 setInterval(() => { if (!pollTimer) refresh(); }, 3000);
+setInterval(loadMemos, 5000);
 </script>
 </body>
 </html>

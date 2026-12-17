@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.4.0"
 #endif
 
 #define FW_NAME "고니봇"
@@ -20,6 +20,7 @@
 
 /* 마감·납품 알림 상태 (비공개 Gist RAW, 5분마다 폴링)
  *  - 저장소가 공개라 최소 요약(매장명·날짜·거래처·건수·중량)만 담는다. 금액·원가 없음.
+ *  - 선택 필드: "briefing_text" (아침 브리핑 글), "briefing_audio_url" (브리핑 WAV 주소)
  *  - 웹 페이지에서 다른 주소로 바꾸면 NVS "st_url"에 저장되고 그 주소를 쓴다. */
 #define STATUS_URL_DEFAULT \
     "https://gist.githubusercontent.com/merix77/d2eea9080c5b8b17ae58efa64f22921d/raw/gonibot-status.json"
@@ -31,6 +32,39 @@
 #define NVS_KEY_TIME      "epoch"  /* 마지막 시각 (전원 재투입 시 복원) */
 #define NVS_KEY_STATUS_URL "st_url" /* v0.3.0: 알림 JSON 주소 (없으면 STATUS_URL_DEFAULT) */
 #define NVS_KEY_ROT       "rot"    /* v0.3.0: 화면 방향 0/90/180/270 (없으면 0) */
+#define NVS_KEY_AUTO_ROT  "auto_rot" /* v0.4.0: 자동 회전 (없으면 ON) */
+#define NVS_KEY_VOL       "vol"    /* v0.4.0: 스피커 볼륨 0~100 (없으면 70) */
+#define NVS_KEY_OAI_KEY   "oai_key" /* v0.4.0: OpenAI API 키 (없으면 비활성) */
+#define NVS_KEY_HOTWORD   "hotword" /* v0.4.0: 상시 호출어 "고니야" (없으면 OFF) */
+#define NVS_KEY_BRIEF_HASH "brief_hash" /* v0.4.0: 마지막으로 읽어 준 브리핑 해시 */
+
+/* v0.4.0 — 자동 회전 (QMI8658 6축 IMU, 주소 0x6B, 공유 I2C GPIO14/15) */
+#define IMU_I2C_ADDR      0x6B
+#define IMU_WHO_AM_I      0x05
+#define AUTOROT_PERIOD_MS 200   /* 가속도 읽기 주기 */
+#define AUTOROT_HOLD_MS   600   /* 새 방향이 이만큼 유지되면 전환 */
+#define AUTOROT_ENTER_G   0.60f /* 전환 판단 임계값 (중력 성분, g) */
+#define AUTOROT_RELEASE_G 0.35f /* 이 아래(거의 평평)면 현재 방향 유지 */
+
+/* v0.4.0 — ES8311 스피커 + ES7210 마이크 */
+#define AUDIO_VOL_DEFAULT 70
+#define AUDIO_REC_RATE    16000 /* 16kHz 16bit mono WAV */
+#define AUDIO_REC_MAX_SEC 10    /* 최대 녹음 길이 (약 10초, PSRAM 320KB) */
+#define VOICE_WAKE_REC_SEC 8    /* "고니야" 호출 후 명령 녹음 최대 길이 */
+
+/* v0.4.0 — OpenAI (키는 웹에서 입력해 NVS "oai_key"에만 저장. 저장소·코드에 절대 넣지 않는다) */
+#define OAI_STT_URL   "https://api.openai.com/v1/audio/transcriptions"
+#define OAI_TTS_URL   "https://api.openai.com/v1/audio/speech"
+#define OAI_STT_MODEL "whisper-1"
+#define OAI_TTS_MODEL "tts-1"
+#define OAI_TTS_VOICE "alloy"
+#define OAI_KEY_MAX   200
+
+/* v0.4.0 — 음성메모 저장 (SPIFFS 파티션 "storage", /storage/memos) */
+#define MEMO_MOUNT_POINT "/storage"
+#define MEMO_DIR         "/storage/memos"
+#define MEMO_MAX_FILES   4
+#define MEMO_TEXT_MAX    512
 
 /* 표시 문자열 */
 #define TEXT_WIFI_OK    "Wi-Fi"

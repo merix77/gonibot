@@ -1,6 +1,7 @@
 /* GitHub Releases 최신 릴리스 확인 + 원클릭 OTA (HTTPS, 인증서 번들) */
 #include "ota_github.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -23,7 +24,7 @@ static const char *TAG = "ota-gh";
 
 static volatile ota_gh_state_t s_state = OTA_GH_IDLE;
 static volatile int s_pct = 0;
-static char s_msg[64] = "";
+static char s_msg[112] = "";
 static char s_latest[40] = "";
 static TaskHandle_t s_task = NULL;
 
@@ -34,17 +35,38 @@ static void set_error(const char *m)
     ESP_LOGE(TAG, "오류: %s", m);
 }
 
-static esp_err_t fetch_latest_release(char *tag_out, size_t tag_len, char *url_out, size_t url_len)
+static void set_error_fmt(const char *fmt, ...)
 {
+    char buf[112];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    set_error(buf);
+}
+
+/* 최신 릴리스 확인. 실패하면 err_out에 esp_err_to_name/HTTP 코드를 남긴다. */
+static esp_err_t fetch_latest_release(char *tag_out, size_t tag_len, char *url_out, size_t url_len,
+                                      char *err_out, size_t err_len)
+{
+    if (err_out != NULL && err_len > 0) {
+        err_out[0] = '\0';
+    }
+    /* v0.4.0: GitHub API·자산 다운로드 모두 4096바이트 버퍼로 리다이렉트(302) 긴 URL을 처리 */
     esp_http_client_config_t cfg = {
         .url = GH_LATEST_API,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = 20000,
-        .buffer_size = 2048,
+        .buffer_size = 4096,
+        .buffer_size_tx = 4096,
+        .max_redirection_count = 5,
         .user_agent = "gonibot-firmware/" FW_VERSION,
     };
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (client == NULL) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "client init failed");
+        }
         return ESP_FAIL;
     }
     esp_http_client_set_header(client, "Accept", "application/vnd.github+json");
@@ -52,13 +74,27 @@ static esp_err_t fetch_latest_release(char *tag_out, size_t tag_len, char *url_o
     esp_err_t err = esp_http_client_open(client, 0);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "GitHub 접속 실패: %s", esp_err_to_name(err));
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "open: %s", esp_err_to_name(err));
+        }
         esp_http_client_cleanup(client);
         return err;
     }
-    esp_http_client_fetch_headers(client);
+    if (esp_http_client_fetch_headers(client) < 0) {
+        ESP_LOGE(TAG, "GitHub 헤더 실패");
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "headers failed");
+        }
+        esp_http_client_close(client);
+        esp_http_client_cleanup(client);
+        return ESP_FAIL;
+    }
     const int status = esp_http_client_get_status_code(client);
     if (status != 200) {
         ESP_LOGE(TAG, "GitHub API 응답 %d", status);
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "HTTP %d", status);
+        }
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
         return ESP_FAIL;
@@ -124,9 +160,10 @@ static void gh_task(void *arg)
 
     char tag[40] = {0};
     char url[256] = {0};
-    esp_err_t err = fetch_latest_release(tag, sizeof(tag), url, sizeof(url));
+    char ferr[48] = "";
+    esp_err_t err = fetch_latest_release(tag, sizeof(tag), url, sizeof(url), ferr, sizeof(ferr));
     if (err != ESP_OK) {
-        set_error("github unreachable");
+        set_error_fmt("github unreachable: %s", ferr[0] ? ferr : esp_err_to_name(err));
         goto done;
     }
     snprintf(s_latest, sizeof(s_latest), "%s", tag);
@@ -143,11 +180,18 @@ static void gh_task(void *arg)
         s_pct = 0;
         snprintf(s_msg, sizeof(s_msg), "downloading %s", tag);
 
+        /* v0.4.0: GitHub Release 자산은 302로 objects.githubusercontent.com의 긴 서명 URL로
+           리다이렉트된다. 기본 버퍼가 작으면 esp_https_ota_begin 단계에서 실패하므로
+           수신/송신 버퍼를 4096으로 키우고 리다이렉트 횟수도 5로 둔다. */
         esp_http_client_config_t http = {
             .url = (url[0] != '\0') ? url : GH_OTA_URL,
             .crt_bundle_attach = esp_crt_bundle_attach,
             .timeout_ms = 30000,
+            .buffer_size = 4096,
+            .buffer_size_tx = 4096,
+            .max_redirection_count = 5,
             .keep_alive_enable = true,
+            .user_agent = "gonibot-firmware/" FW_VERSION,
         };
         esp_https_ota_config_t ota_cfg = {
             .http_config = &http,
@@ -156,7 +200,8 @@ static void gh_task(void *arg)
         esp_https_ota_handle_t handle = NULL;
         err = esp_https_ota_begin(&ota_cfg, &handle);
         if (err != ESP_OK) {
-            set_error("ota begin failed");
+            ESP_LOGE(TAG, "esp_https_ota_begin: %s", esp_err_to_name(err));
+            set_error_fmt("ota begin failed: %s", esp_err_to_name(err));
             goto done;
         }
         while (true) {
@@ -177,7 +222,7 @@ static void gh_task(void *arg)
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "다운로드 실패: %s", esp_err_to_name(err));
             esp_https_ota_abort(handle);
-            set_error("download failed");
+            set_error_fmt("download failed: %s", esp_err_to_name(err));
             goto done;
         }
         if (!esp_https_ota_is_complete_data_received(handle)) {
@@ -187,7 +232,8 @@ static void gh_task(void *arg)
         }
         err = esp_https_ota_finish(handle);
         if (err != ESP_OK) {
-            set_error("flash failed");
+            ESP_LOGE(TAG, "플래시 실패: %s", esp_err_to_name(err));
+            set_error_fmt("flash failed: %s", esp_err_to_name(err));
             goto done;
         }
         s_pct = 100;

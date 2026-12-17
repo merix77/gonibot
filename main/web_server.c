@@ -2,7 +2,9 @@
  * 고니봇 로컬 웹 (http://<IP>/)
  *  - 눈 표정/색상 테스트
  *  - 마감·납품 알림 상태 확인 / 지금 새로고침 / 알림 주소 변경 (v0.3.0)
- *  - 화면 방향 0°/90°/180°/270° 설정 (v0.3.0)
+ *  - 화면 방향 0°/90°/180°/270° 설정 + 자동 회전 ON/OFF (v0.4.0)
+ *  - 스피커 볼륨 · 브리핑 듣기 · 딩동 테스트 · 음성메모 녹음/목록/재생/다운로드 (v0.4.0)
+ *  - OpenAI API 키 설정(NVS에만 저장) · 상시 호출어 "고니야" ON/OFF (v0.4.0)
  *  - .bin 파일 업로드 OTA
  *  - GitHub Releases 최신 릴리스 원클릭 OTA
  *  - Wi-Fi(SSID/비밀번호) 변경
@@ -16,6 +18,7 @@
 
 #include "cJSON.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
@@ -29,13 +32,18 @@
 #include "esp_http_server.h"
 
 #include "app_config.h"
+#include "audio.h"
+#include "autorot.h"
 #include "eye.h"
+#include "memo_store.h"
+#include "oai_key.h"
 #include "ota_github.h"
 #include "power.h"
 #include "screen_rot.h"
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
+#include "voice.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "web";
@@ -190,6 +198,8 @@ static cJSON *status_to_json(void)
     cJSON_AddStringToObject(s, "url", url);
     cJSON_AddNumberToObject(s, "missing_total", st.missing_total);
     cJSON_AddNumberToObject(s, "delivery_total", st.delivery_total);
+    cJSON_AddStringToObject(s, "briefing_text", st.briefing_text);
+    cJSON_AddStringToObject(s, "briefing_audio_url", st.briefing_audio_url);
 
     cJSON *miss = cJSON_AddArrayToObject(s, "missing");
     for (int i = 0; i < st.missing_count; i++) {
@@ -307,7 +317,26 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "screen", ui_mode_key());
     cJSON_AddNumberToObject(o, "slot", wifi_mgr_active_slot() + 1); /* 0 = 없음 */
     cJSON_AddNumberToObject(o, "rotate", screen_rot_get());
+    cJSON_AddBoolToObject(o, "auto_rot", screen_rot_auto_get());
+    cJSON_AddBoolToObject(o, "imu", autorot_available());
+    cJSON_AddNumberToObject(o, "vol", audio_volume_get());
+    cJSON_AddBoolToObject(o, "oai_key_set", oai_key_is_set());
+    cJSON_AddBoolToObject(o, "hotword", voice_hotword_get());
     cJSON_AddItemToObject(o, "status", status_to_json());
+
+    {
+        voice_status_t vs;
+        voice_get_status(&vs);
+        cJSON *v = cJSON_AddObjectToObject(o, "voice");
+        cJSON_AddStringToObject(v, "state", vs.state);
+        cJSON_AddBoolToObject(v, "recording", vs.recording);
+        cJSON_AddNumberToObject(v, "record_sec", vs.record_sec);
+        cJSON_AddNumberToObject(v, "last_memo_id", vs.last_memo_id);
+        cJSON_AddStringToObject(v, "last_text", vs.last_text);
+        cJSON_AddStringToObject(v, "last_error", vs.last_error);
+        cJSON_AddBoolToObject(v, "oai_key_set", vs.oai_key_set);
+        cJSON_AddBoolToObject(v, "hotword", vs.hotword);
+    }
 
     cJSON *slots = cJSON_AddArrayToObject(o, "slots");
     for (int i = 0; i < wifi_mgr_slot_count(); i++) {
@@ -542,6 +571,294 @@ static esp_err_t api_mode_post(httpd_req_t *req)
     return send;
 }
 
+/* ---------- v0.4.0: 자동 회전 · 볼륨 · 음성 · 메모 · OpenAI 키 ---------- */
+
+/* POST /api/autorot?on=1|0 */
+static esp_err_t api_autorot_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"on", "v"};
+    const int on = query_int(req, keys, 2, -1);
+    if (on != 0 && on != 1) {
+        return send_err(req, "on=0|1 required");
+    }
+    const bool ok = screen_rot_auto_set(on != 0);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddBoolToObject(o, "auto_rot", screen_rot_auto_get());
+    cJSON_AddBoolToObject(o, "imu", autorot_available());
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "nvs save failed");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/volume?vol=0..100  또는 JSON {"vol":70} */
+static esp_err_t api_volume_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"vol", "v"};
+    int vol = query_int(req, keys, 2, -1);
+    if (vol < 0) {
+        char body[128];
+        if (read_json_body(req, body, sizeof(body)) == ESP_OK) {
+            cJSON *root = cJSON_Parse(body);
+            if (root != NULL) {
+                const cJSON *jv = cJSON_GetObjectItemCaseSensitive(root, "vol");
+                if (cJSON_IsNumber(jv)) {
+                    vol = jv->valueint;
+                }
+                cJSON_Delete(root);
+            }
+        }
+    }
+    if (vol < 0 || vol > 100) {
+        return send_err(req, "vol=0..100 required");
+    }
+    const bool ok = audio_volume_set(vol);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddNumberToObject(o, "vol", audio_volume_get());
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "nvs save failed");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/oai_key  {"key":"sk-..."}  (빈 키면 삭제). 키 값은 응답·로그에 남기지 않는다. */
+static esp_err_t api_oai_key_post(httpd_req_t *req)
+{
+    char body[512];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    const cJSON *jk = cJSON_GetObjectItemCaseSensitive(root, "key");
+    const char *key = (cJSON_IsString(jk) && jk->valuestring != NULL) ? jk->valuestring : "";
+    const bool clearing = (key[0] == '\0');
+    const bool ok = oai_key_set(key);
+    cJSON_Delete(root);
+
+    if (!ok) {
+        return send_err(req, clearing ? "key erase failed" : "invalid key (20~200 chars)");
+    }
+    if (clearing && voice_hotword_get()) {
+        voice_hotword_set(false); /* 키를 지우면 상시 호출어도 끈다 */
+    }
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "oai_key_set", oai_key_is_set());
+    cJSON_AddBoolToObject(o, "hotword", voice_hotword_get());
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* GET /api/voice/status */
+static esp_err_t api_voice_status_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "oai_key_set", oai_key_is_set());
+    cJSON_AddBoolToObject(o, "hotword", voice_hotword_get());
+    cJSON_AddNumberToObject(o, "vol", audio_volume_get());
+    voice_status_t vs;
+    voice_get_status(&vs);
+    cJSON *v = cJSON_AddObjectToObject(o, "voice");
+    cJSON_AddStringToObject(v, "state", vs.state);
+    cJSON_AddBoolToObject(v, "recording", vs.recording);
+    cJSON_AddNumberToObject(v, "record_sec", vs.record_sec);
+    cJSON_AddNumberToObject(v, "last_memo_id", vs.last_memo_id);
+    cJSON_AddStringToObject(v, "last_text", vs.last_text);
+    cJSON_AddStringToObject(v, "last_error", vs.last_error);
+    cJSON_AddBoolToObject(v, "oai_key_set", vs.oai_key_set);
+    cJSON_AddBoolToObject(v, "hotword", vs.hotword);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/voice/record?sec=10 — 녹음 시작 */
+static esp_err_t api_voice_record_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"sec", "s"};
+    int sec = query_int(req, keys, 2, 0);
+    if (sec <= 0 || sec > AUDIO_REC_MAX_SEC) {
+        sec = AUDIO_REC_MAX_SEC;
+    }
+    const bool ok = voice_record_start(sec);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddNumberToObject(o, "sec", sec);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "voice busy");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/voice/stop — 녹음 일찍 끝내고 저장 */
+static esp_err_t api_voice_stop_post(httpd_req_t *req)
+{
+    const bool ok = voice_record_stop();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/voice/cancel — 녹음 취소 (저장 안 함) */
+static esp_err_t api_voice_cancel_post(httpd_req_t *req)
+{
+    const bool ok = voice_record_cancel();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/voice/hotword?on=1|0 — 상시 호출어 "고니야" ON/OFF */
+static esp_err_t api_voice_hotword_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"on", "v"};
+    const int on = query_int(req, keys, 2, -1);
+    if (on != 0 && on != 1) {
+        return send_err(req, "on=0|1 required");
+    }
+    if (on == 1 && !oai_key_is_set()) {
+        return send_err(req, "OpenAI 키를 먼저 저장하세요");
+    }
+    const bool ok = voice_hotword_set(on != 0);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddBoolToObject(o, "hotword", voice_hotword_get());
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "nvs save failed");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/voice/dingdong — 스피커 테스트 */
+static esp_err_t api_voice_dingdong_post(httpd_req_t *req)
+{
+    const bool ok = voice_play_dingdong();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "audio queue full");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/voice/briefing — 지금 브리핑 듣기 */
+static esp_err_t api_voice_briefing_post(httpd_req_t *req)
+{
+    const bool ok = voice_play_briefing();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddStringToObject(o, "note", "브리핑 재생을 요청했습니다");
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "audio queue full");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/voice/play?i=0 — 기기 스피커로 메모 재생 (0 = 가장 최근) */
+static esp_err_t api_voice_play_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"i", "index"};
+    const int index = query_int(req, keys, 2, 0);
+    memo_info_t info;
+    if (!memo_store_get(index, &info)) {
+        return send_err(req, "memo not found");
+    }
+    const bool ok = voice_play_memo_index(index);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddNumberToObject(o, "id", info.id);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "audio queue full");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* GET /api/memos — 음성메모 목록 (최신순) */
+static esp_err_t api_memos_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "mounted", memo_store_mounted());
+    cJSON *arr = cJSON_AddArrayToObject(o, "memos");
+    const int n = memo_store_count();
+    for (int i = 0; i < n; i++) {
+        memo_info_t info;
+        if (!memo_store_get(i, &info)) {
+            continue;
+        }
+        cJSON *m = cJSON_CreateObject();
+        cJSON_AddNumberToObject(m, "index", i);
+        cJSON_AddNumberToObject(m, "id", info.id);
+        cJSON_AddNumberToObject(m, "size", (double)info.size);
+        cJSON_AddStringToObject(m, "text", info.text);
+        char name[32];
+        snprintf(name, sizeof(name), "memo_%04d.wav", info.id);
+        cJSON_AddStringToObject(m, "name", name);
+        cJSON_AddItemToArray(arr, m);
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* GET /api/memo?id=3[&dl=1] — WAV 재생/다운로드 */
+static esp_err_t api_memo_get(httpd_req_t *req)
+{
+    static const char *keys[] = {"id"};
+    const int id = query_int(req, keys, 1, 0);
+    if (id <= 0) {
+        return send_err(req, "id required");
+    }
+    int dl = 0;
+    char query[64];
+    char val[8];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "dl", val, sizeof(val)) == ESP_OK) {
+        dl = atoi(val);
+    }
+
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (!memo_store_read(id, &buf, &len)) {
+        return send_err(req, "memo not found");
+    }
+    httpd_resp_set_type(req, "audio/wav");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char disp[64];
+    snprintf(disp, sizeof(disp), "%s; filename=\"memo_%04d.wav\"", dl ? "attachment" : "inline", id);
+    httpd_resp_set_hdr(req, "Content-Disposition", disp);
+    const esp_err_t err = httpd_resp_send(req, (const char *)buf, (ssize_t)len);
+    heap_caps_free(buf);
+    return err;
+}
+
 /* ---------- .bin 업로드 OTA ---------- */
 static esp_err_t api_ota_post(httpd_req_t *req)
 {
@@ -651,7 +968,7 @@ void web_server_start(void)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 40;
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 15;
@@ -679,6 +996,19 @@ void web_server_start(void)
         {.uri = "/api/status/refresh", .method = HTTP_POST, .handler = api_status_refresh_post},
         {.uri = "/api/status/url", .method = HTTP_POST, .handler = api_status_url_post},
         {.uri = "/api/rotate", .method = HTTP_POST, .handler = api_rotate_post},
+        {.uri = "/api/autorot", .method = HTTP_POST, .handler = api_autorot_post},
+        {.uri = "/api/volume", .method = HTTP_POST, .handler = api_volume_post},
+        {.uri = "/api/oai_key", .method = HTTP_POST, .handler = api_oai_key_post},
+        {.uri = "/api/voice/status", .method = HTTP_GET, .handler = api_voice_status_get},
+        {.uri = "/api/voice/record", .method = HTTP_POST, .handler = api_voice_record_post},
+        {.uri = "/api/voice/stop", .method = HTTP_POST, .handler = api_voice_stop_post},
+        {.uri = "/api/voice/cancel", .method = HTTP_POST, .handler = api_voice_cancel_post},
+        {.uri = "/api/voice/hotword", .method = HTTP_POST, .handler = api_voice_hotword_post},
+        {.uri = "/api/voice/dingdong", .method = HTTP_POST, .handler = api_voice_dingdong_post},
+        {.uri = "/api/voice/briefing", .method = HTTP_POST, .handler = api_voice_briefing_post},
+        {.uri = "/api/voice/play", .method = HTTP_POST, .handler = api_voice_play_post},
+        {.uri = "/api/memos", .method = HTTP_GET, .handler = api_memos_get},
+        {.uri = "/api/memo", .method = HTTP_GET, .handler = api_memo_get},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = api_ota_post},
         {.uri = "/api/ota/github", .method = HTTP_POST, .handler = api_ota_github_post},
         {.uri = "/api/reboot", .method = HTTP_POST, .handler = api_reboot_post},

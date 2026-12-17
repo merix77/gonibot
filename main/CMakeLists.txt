@@ -16,6 +16,12 @@ idf_component_register(
         "status_client.c"
         "alerts.c"
         "screen_rot.c"
+        "qmi8658.c"
+        "autorot.c"
+        "audio.c"
+        "memo_store.c"
+        "oai_key.c"
+        "voice.c"
         "fonts/gonibot_font_clock140.c"
         "fonts/gonibot_font_date24.c"
         "fonts/gonibot_font_weather22.c"
@@ -37,7 +43,9 @@ idf_component_register(
         lwip
         esp_timer
         esp_driver_i2c
+        esp_driver_gpio
         esp_lcd
+        spiffs
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE FW_VERSION="${GONIBOT_VERSION}")

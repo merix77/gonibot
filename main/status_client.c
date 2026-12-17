@@ -30,7 +30,7 @@ static const char *TAG = "status";
 #define REFRESH_ERR_MS  (60 * 1000)
 #define WAIT_WIFI_MS    1000
 #define WAIT_STEP_MS    500
-#define BODY_MAX        2048
+#define BODY_MAX        3072
 
 static status_snapshot_t s_snap;
 static SemaphoreHandle_t s_mtx = NULL;
@@ -227,6 +227,17 @@ static bool parse_status_json(const char *body, status_snapshot_t *tmp)
     const cJSON *ju = cJSON_GetObjectItemCaseSensitive(root, "updated");
     if (cJSON_IsString(ju) && ju->valuestring != NULL) {
         copy_utf8(tmp->updated, sizeof(tmp->updated), ju->valuestring);
+    }
+
+    /* v0.4.0: 아침 브리핑 글 / 오디오 주소 (선택 필드) */
+    const cJSON *jb = cJSON_GetObjectItemCaseSensitive(root, "briefing_text");
+    if (cJSON_IsString(jb) && jb->valuestring != NULL) {
+        copy_utf8(tmp->briefing_text, sizeof(tmp->briefing_text), jb->valuestring);
+    }
+    const cJSON *jba = cJSON_GetObjectItemCaseSensitive(root, "briefing_audio_url");
+    if (cJSON_IsString(jba) && jba->valuestring != NULL &&
+        (strncmp(jba->valuestring, "https://", 8) == 0 || strncmp(jba->valuestring, "http://", 7) == 0)) {
+        copy_utf8(tmp->briefing_audio_url, sizeof(tmp->briefing_audio_url), jba->valuestring);
     }
 
     cJSON_Delete(root);

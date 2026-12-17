@@ -15,7 +15,9 @@
  *   "deliveries": [
  *     {"date": "12/18", "client": "오늘, 한식뷔페", "count": 4, "kg": 45.0}
  *   ],
- *   "updated": "12-17 11:08"
+ *   "updated": "12-17 11:08",
+ *   "briefing_text": "좋은 아침입니다 ...",           (선택, v0.4.0)
+ *   "briefing_audio_url": "https://.../brief.wav"     (선택, v0.4.0)
  * }
  *
  * - Wi-Fi가 붙은 직후 1회, 그 뒤 5분마다 (실패하면 1분 뒤) 폴링한다.
@@ -49,6 +51,8 @@ typedef struct {
     status_delivery_t deliveries[STATUS_MAX_DELIVERY];
     char updated[24];      /* gist의 updated 문자열 (예: "12-17 11:08") */
     char error[64];        /* 마지막 실패 사유 (성공하면 "") */
+    char briefing_text[512];       /* v0.4.0: 아침 브리핑 글 (선택 필드) */
+    char briefing_audio_url[STATUS_URL_MAX]; /* v0.4.0: 브리핑 WAV 주소 (선택 필드) */
 } status_snapshot_t;
 
 void status_client_start(void);

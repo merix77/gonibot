@@ -1,0 +1,868 @@
+/* 고니봇 오디오 — ES8311 스피커 + ES7210 마이크 (v0.4.0) */
+#include "audio.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bsp/esp-bsp.h"
+#include "cJSON.h"
+#include "esp_codec_dev.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "nvs.h"
+
+#include "app_config.h"
+#include "oai_key.h"
+
+static const char *TAG = "audio";
+
+#define AUDIO_PI 3.14159265358979323846f
+#define HTTP_BUF 4096
+#define WAV_DATA_UNKNOWN 0xFFFFFFFFu
+
+static char s_err[128];
+
+static void set_err(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_err, sizeof(s_err), fmt, ap);
+    va_end(ap);
+    ESP_LOGW(TAG, "%s", s_err);
+}
+
+const char *audio_last_error(void)
+{
+    return s_err;
+}
+
+/* ---------- 볼륨 (NVS "vol", 기본 70) ---------- */
+
+static int s_vol = -1;
+
+int audio_volume_get(void)
+{
+    if (s_vol < 0) {
+        uint8_t v = AUDIO_VOL_DEFAULT;
+        nvs_handle_t h;
+        if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, NVS_KEY_VOL, &v) != ESP_OK) {
+                v = AUDIO_VOL_DEFAULT;
+            }
+            nvs_close(h);
+        }
+        s_vol = (v > 100) ? 100 : (int)v;
+    }
+    return s_vol;
+}
+
+bool audio_volume_set(int vol)
+{
+    if (vol < 0) {
+        vol = 0;
+    }
+    if (vol > 100) {
+        vol = 100;
+    }
+    s_vol = vol;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t e = nvs_set_u8(h, NVS_KEY_VOL, (uint8_t)vol);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+/* ---------- 코덱 핸들 (BSP API, 처음 필요할 때 한 번) ---------- */
+
+static esp_codec_dev_handle_t s_spk = NULL;
+static esp_codec_dev_handle_t s_mic = NULL;
+static bool s_spk_tried = false;
+static bool s_mic_tried = false;
+
+static esp_codec_dev_handle_t get_spk(void)
+{
+    if (!s_spk_tried) {
+        s_spk_tried = true;
+        s_spk = bsp_audio_codec_speaker_init();
+        if (s_spk == NULL) {
+            set_err("스피커(ES8311) 초기화 실패");
+        }
+    }
+    return s_spk;
+}
+
+static esp_codec_dev_handle_t get_mic(void)
+{
+    if (!s_mic_tried) {
+        s_mic_tried = true;
+        s_mic = bsp_audio_codec_microphone_init();
+        if (s_mic == NULL) {
+            set_err("마이크(ES7210) 초기화 실패");
+        }
+    }
+    return s_mic;
+}
+
+bool audio_spk_ready(void)
+{
+    return get_spk() != NULL;
+}
+
+static bool spk_open(uint32_t rate)
+{
+    if (rate < 8000 || rate > 48000) {
+        set_err("지원하지 않는 샘플레이트: %u Hz", (unsigned)rate);
+        return false;
+    }
+    esp_codec_dev_handle_t spk = get_spk();
+    if (spk == NULL) {
+        return false;
+    }
+    esp_codec_dev_sample_info_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.bits_per_sample = 16;
+    fs.channel = 1;
+    fs.channel_mask = 0;
+    fs.sample_rate = rate;
+    fs.mclk_multiple = 0;
+    const int r = esp_codec_dev_open(spk, &fs);
+    if (r != ESP_CODEC_DEV_OK) {
+        set_err("스피커 열기 실패 (%d)", r);
+        return false;
+    }
+    esp_codec_dev_set_out_vol(spk, audio_volume_get());
+    return true;
+}
+
+static void spk_close(void)
+{
+    if (s_spk != NULL) {
+        esp_codec_dev_close(s_spk);
+    }
+}
+
+/* ---------- 효과음 (16kHz 16bit mono PCM 직접 생성) ---------- */
+
+static int16_t s_tone_buf[2048];
+
+static bool play_tone(int freq_hz, int ms, float amp)
+{
+    esp_codec_dev_handle_t spk = get_spk();
+    if (spk == NULL || !spk_open(AUDIO_REC_RATE)) {
+        return false;
+    }
+    const int total = AUDIO_REC_RATE * ms / 1000;
+    const int fade = AUDIO_REC_RATE * 8 / 1000; /* 8ms 페이드 */
+    int pos = 0;
+    bool ok = true;
+    while (pos < total) {
+        int chunk = total - pos;
+        if (chunk > (int)(sizeof(s_tone_buf) / sizeof(s_tone_buf[0]))) {
+            chunk = (int)(sizeof(s_tone_buf) / sizeof(s_tone_buf[0]));
+        }
+        for (int i = 0; i < chunk; i++) {
+            const int k = pos + i;
+            float env = 1.0f;
+            if (k < fade) {
+                env = (float)k / (float)fade;
+            } else if (k > total - fade) {
+                env = (float)(total - k) / (float)fade;
+            }
+            const float v = sinf(2.0f * AUDIO_PI * (float)freq_hz * (float)k / (float)AUDIO_REC_RATE) *
+                            amp * env;
+            s_tone_buf[i] = (int16_t)(v * 32767.0f);
+        }
+        if (esp_codec_dev_write(spk, s_tone_buf, chunk * 2) != ESP_CODEC_DEV_OK) {
+            set_err("스피커 쓰기 실패");
+            ok = false;
+            break;
+        }
+        pos += chunk;
+    }
+    spk_close();
+    return ok;
+}
+
+bool audio_play_beep(int freq_hz, int ms)
+{
+    if (ms <= 0 || ms > 2000) {
+        ms = 80;
+    }
+    return play_tone(freq_hz, ms, 0.30f);
+}
+
+bool audio_play_dingdong(void)
+{
+    if (!play_tone(1318, 170, 0.32f)) {
+        return false;
+    }
+    return play_tone(1046, 260, 0.32f);
+}
+
+/* ---------- WAV 스트리밍 재생 ---------- */
+
+typedef struct {
+    int kind; /* 0 = 메모리, 1 = 파일, 2 = HTTP */
+    const uint8_t *mem;
+    size_t mem_len;
+    size_t mem_pos;
+    FILE *fp;
+    esp_http_client_handle_t http;
+    bool err;
+} wav_src_t;
+
+typedef struct {
+    uint16_t format;
+    uint16_t channels;
+    uint16_t bits;
+    uint32_t rate;
+    uint32_t data_remaining;
+} wav_info_t;
+
+static uint8_t s_in[HTTP_BUF] __attribute__((aligned(4)));
+static int16_t s_mono[HTTP_BUF / 2];
+
+static int src_read(wav_src_t *s, uint8_t *dst, int n)
+{
+    int got = 0;
+    while (got < n) {
+        int r = 0;
+        if (s->kind == 0) {
+            const size_t avail = s->mem_len - s->mem_pos;
+            if (avail == 0) {
+                break;
+            }
+            r = (int)((avail < (size_t)(n - got)) ? avail : (size_t)(n - got));
+            memcpy(dst + got, s->mem + s->mem_pos, (size_t)r);
+            s->mem_pos += (size_t)r;
+        } else if (s->kind == 1) {
+            r = (int)fread(dst + got, 1, (size_t)(n - got), s->fp);
+            if (r <= 0) {
+                break;
+            }
+        } else {
+            r = esp_http_client_read(s->http, (char *)(dst + got), n - got);
+            if (r < 0) {
+                s->err = true;
+                break;
+            }
+            if (r == 0) {
+                break;
+            }
+        }
+        got += r;
+    }
+    return got;
+}
+
+static bool src_read_exact(wav_src_t *s, uint8_t *dst, int n)
+{
+    return src_read(s, dst, n) == n;
+}
+
+static void src_skip(wav_src_t *s, uint32_t n)
+{
+    uint8_t tmp[128];
+    while (n > 0) {
+        int c = (n > sizeof(tmp)) ? (int)sizeof(tmp) : (int)n;
+        const int r = src_read(s, tmp, c);
+        if (r <= 0) {
+            break;
+        }
+        n -= (uint32_t)r;
+    }
+}
+
+static uint32_t rd_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool parse_wav_header(wav_src_t *s, wav_info_t *info)
+{
+    uint8_t hdr[12];
+    if (!src_read_exact(s, hdr, 12) || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
+        return false;
+    }
+    bool have_fmt = false;
+    for (int guard = 0; guard < 16; guard++) {
+        uint8_t ch[8];
+        if (!src_read_exact(s, ch, 8)) {
+            return false;
+        }
+        const uint32_t sz = rd_le32(ch + 4);
+        if (memcmp(ch, "fmt ", 4) == 0) {
+            uint8_t fmt[40];
+            const int take = (sz < sizeof(fmt)) ? (int)sz : (int)sizeof(fmt);
+            if (take < 16 || !src_read_exact(s, fmt, take)) {
+                return false;
+            }
+            if (sz > (uint32_t)take) {
+                src_skip(s, sz - (uint32_t)take);
+            }
+            if ((sz & 1u) != 0) {
+                src_skip(s, 1);
+            }
+            info->format = (uint16_t)(fmt[0] | (fmt[1] << 8));
+            info->channels = (uint16_t)(fmt[2] | (fmt[3] << 8));
+            info->rate = rd_le32(fmt + 4);
+            info->bits = (uint16_t)(fmt[14] | (fmt[15] << 8));
+            have_fmt = true;
+        } else if (memcmp(ch, "data", 4) == 0) {
+            if (!have_fmt) {
+                return false;
+            }
+            /* 0 또는 0xFFFFFFFF는 스트리밍(끝까지 읽기)으로 본다 */
+            info->data_remaining = (sz == 0 || sz == WAV_DATA_UNKNOWN) ? WAV_DATA_UNKNOWN : sz;
+            return true;
+        } else {
+            src_skip(s, sz + (sz & 1u));
+        }
+    }
+    return false;
+}
+
+static bool wav_stream_play(wav_src_t *src)
+{
+    wav_info_t w;
+    memset(&w, 0, sizeof(w));
+    if (!parse_wav_header(src, &w)) {
+        set_err("WAV 헤더를 읽지 못했습니다");
+        return false;
+    }
+    if (w.format != 1) {
+        set_err("PCM WAV만 재생합니다 (format=%u)", (unsigned)w.format);
+        return false;
+    }
+    if (w.bits != 16 && w.bits != 8) {
+        set_err("16bit/8bit PCM만 지원합니다 (%ubit)", (unsigned)w.bits);
+        return false;
+    }
+    if (w.channels != 1 && w.channels != 2) {
+        set_err("1/2채널만 지원합니다 (%uch)", (unsigned)w.channels);
+        return false;
+    }
+    if (w.rate < 8000 || w.rate > 48000) {
+        set_err("샘플레이트 범위 밖: %u Hz", (unsigned)w.rate);
+        return false;
+    }
+    esp_codec_dev_handle_t spk = get_spk();
+    if (spk == NULL || !spk_open(w.rate)) {
+        return false;
+    }
+
+    const int bytes_per_sample = w.bits / 8;
+    const int frame = (int)w.channels * bytes_per_sample;
+    const int want_max = (HTTP_BUF / frame) * frame;
+    uint32_t played_frames = 0;
+    bool ok = true;
+
+    while (true) {
+        int want = want_max;
+        if (w.data_remaining != WAV_DATA_UNKNOWN) {
+            if (w.data_remaining == 0) {
+                break;
+            }
+            if ((uint32_t)want > w.data_remaining) {
+                want = (int)w.data_remaining;
+            }
+        }
+        const int r = src_read(src, s_in, want);
+        if (r < frame) {
+            break;
+        }
+        const int frames = r / frame;
+        const int16_t *out16 = NULL;
+        int out_bytes = 0;
+
+        if (w.bits == 16 && w.channels == 1) {
+            out16 = (const int16_t *)s_in;
+            out_bytes = frames * 2;
+        } else if (w.bits == 16) { /* stereo 16bit → mono */
+            const int16_t *in = (const int16_t *)s_in;
+            for (int i = 0; i < frames; i++) {
+                s_mono[i] = (int16_t)(((int)in[2 * i] + (int)in[2 * i + 1]) / 2);
+            }
+            out16 = s_mono;
+            out_bytes = frames * 2;
+        } else if (w.channels == 1) { /* 8bit mono → 16bit */
+            for (int i = 0; i < frames; i++) {
+                s_mono[i] = (int16_t)(((int)s_in[i] - 128) << 8);
+            }
+            out16 = s_mono;
+            out_bytes = frames * 2;
+        } else { /* 8bit stereo → 16bit mono */
+            for (int i = 0; i < frames; i++) {
+                const int a = (int)s_in[2 * i] - 128;
+                const int b = (int)s_in[2 * i + 1] - 128;
+                s_mono[i] = (int16_t)(((a + b) / 2) << 8);
+            }
+            out16 = s_mono;
+            out_bytes = frames * 2;
+        }
+
+        if (esp_codec_dev_write(spk, (void *)out16, out_bytes) != ESP_CODEC_DEV_OK) {
+            set_err("스피커 쓰기 실패");
+            ok = false;
+            break;
+        }
+        played_frames += (uint32_t)frames;
+        if (w.data_remaining != WAV_DATA_UNKNOWN) {
+            w.data_remaining -= (uint32_t)(frames * frame);
+        }
+    }
+    spk_close();
+
+    if (ok && src->err) {
+        set_err("오디오 수신 중 연결 오류");
+        ok = false;
+    }
+    if (ok && played_frames == 0) {
+        set_err("WAV에 재생할 오디오 데이터가 없습니다");
+        ok = false;
+    }
+    return ok;
+}
+
+bool audio_play_wav_memory(const uint8_t *wav, size_t len)
+{
+    if (wav == NULL || len < 44) {
+        set_err("WAV 데이터가 비어 있습니다");
+        return false;
+    }
+    wav_src_t src;
+    memset(&src, 0, sizeof(src));
+    src.kind = 0;
+    src.mem = wav;
+    src.mem_len = len;
+    return wav_stream_play(&src);
+}
+
+bool audio_play_wav_file(const char *path)
+{
+    if (path == NULL) {
+        return false;
+    }
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        set_err("WAV 파일을 열지 못했습니다: %s", path);
+        return false;
+    }
+    wav_src_t src;
+    memset(&src, 0, sizeof(src));
+    src.kind = 1;
+    src.fp = fp;
+    const bool ok = wav_stream_play(&src);
+    fclose(fp);
+    return ok;
+}
+
+static esp_http_client_handle_t http_get_open(const char *url, int timeout_ms)
+{
+    if (url == NULL ||
+        (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)) {
+        set_err("주소는 http(s)://로 시작해야 합니다");
+        return NULL;
+    }
+    esp_http_client_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = url;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.timeout_ms = timeout_ms;
+    cfg.buffer_size = HTTP_BUF;
+    cfg.buffer_size_tx = HTTP_BUF;
+    cfg.max_redirection_count = 5;
+    cfg.user_agent = "gonibot/" FW_VERSION;
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (cli == NULL) {
+        set_err("HTTP 클라이언트 생성 실패");
+        return NULL;
+    }
+    if (esp_http_client_open(cli, 0) != ESP_OK) {
+        set_err("오디오 주소에 연결하지 못했습니다");
+        esp_http_client_cleanup(cli);
+        return NULL;
+    }
+    esp_http_client_fetch_headers(cli);
+    const int status = esp_http_client_get_status_code(cli);
+    if (status != 200) {
+        set_err("오디오 응답 HTTP %d", status);
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        return NULL;
+    }
+    return cli;
+}
+
+bool audio_play_wav_url(const char *url, int timeout_ms)
+{
+    esp_http_client_handle_t cli = http_get_open(url, timeout_ms);
+    if (cli == NULL) {
+        return false;
+    }
+    wav_src_t src;
+    memset(&src, 0, sizeof(src));
+    src.kind = 2;
+    src.http = cli;
+    const bool ok = wav_stream_play(&src);
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    return ok;
+}
+
+/* ---------- HTTP 본문 쓰기 ---------- */
+
+static bool http_write_all(esp_http_client_handle_t cli, const char *data, int len)
+{
+    int sent = 0;
+    while (sent < len) {
+        const int w = esp_http_client_write(cli, data + sent, len - sent);
+        if (w <= 0) {
+            return false;
+        }
+        sent += w;
+    }
+    return true;
+}
+
+/* UTF-8 문자열을 cap 바이트 안에 안전하게 복사 */
+static void copy_utf8(char *dst, size_t cap, const char *src)
+{
+    if (dst == NULL || cap == 0) {
+        return;
+    }
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    const size_t n = strlen(src);
+    if (n < cap) {
+        memcpy(dst, src, n + 1);
+        return;
+    }
+    size_t k = cap - 1;
+    while (k > 0 && ((unsigned char)src[k] & 0xC0) == 0x80) {
+        k--;
+    }
+    memcpy(dst, src, k);
+    dst[k] = '\0';
+}
+
+static size_t json_escape(char *dst, size_t cap, const char *src)
+{
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)src; *p != '\0' && o + 7 < cap; p++) {
+        const unsigned char c = *p;
+        if (c == '"' || c == '\\') {
+            dst[o++] = '\\';
+            dst[o++] = (char)c;
+        } else if (c == '\n') {
+            dst[o++] = '\\';
+            dst[o++] = 'n';
+        } else if (c == '\r') {
+            dst[o++] = '\\';
+            dst[o++] = 'r';
+        } else if (c == '\t') {
+            dst[o++] = '\\';
+            dst[o++] = 't';
+        } else if (c < 0x20) {
+            o += (size_t)snprintf(dst + o, cap - o, "\\u%04x", c);
+        } else {
+            dst[o++] = (char)c;
+        }
+    }
+    dst[o] = '\0';
+    return o;
+}
+
+/* ---------- OpenAI TTS (브리핑 글 → WAV 스트림 → 스피커) ---------- */
+
+bool audio_tts_speak(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        set_err("읽을 브리핑 글이 없습니다");
+        return false;
+    }
+    char key[OAI_KEY_MAX + 1];
+    if (!oai_key_get(key, sizeof(key))) {
+        set_err("OpenAI 키가 없어 브리핑 글을 읽을 수 없습니다");
+        return false;
+    }
+
+    static char body[1800];
+    int n = snprintf(body, sizeof(body),
+                     "{\"model\":\"%s\",\"voice\":\"%s\",\"response_format\":\"wav\",\"input\":\"",
+                     OAI_TTS_MODEL, OAI_TTS_VOICE);
+    if (n <= 0 || n >= (int)sizeof(body)) {
+        memset(key, 0, sizeof(key));
+        return false;
+    }
+    const size_t esc = json_escape(body + n, sizeof(body) - (size_t)n - 4, text);
+    n += (int)esc;
+    n += snprintf(body + n, sizeof(body) - (size_t)n, "\"}");
+    const int body_len = n;
+
+    esp_http_client_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = OAI_TTS_URL;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.timeout_ms = 45000;
+    cfg.buffer_size = HTTP_BUF;
+    cfg.buffer_size_tx = HTTP_BUF;
+    cfg.max_redirection_count = 5;
+    cfg.user_agent = "gonibot/" FW_VERSION;
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (cli == NULL) {
+        set_err("HTTP 클라이언트 생성 실패");
+        memset(key, 0, sizeof(key));
+        return false;
+    }
+
+    char auth[OAI_KEY_MAX + 16];
+    snprintf(auth, sizeof(auth), "Bearer %s", key);
+    memset(key, 0, sizeof(key));
+    esp_http_client_set_header(cli, "Authorization", auth);
+    memset(auth, 0, sizeof(auth));
+    esp_http_client_set_header(cli, "Content-Type", "application/json");
+
+    bool ok = false;
+    if (esp_http_client_open(cli, body_len) != ESP_OK) {
+        set_err("OpenAI TTS 연결 실패");
+        goto done;
+    }
+    if (!http_write_all(cli, body, body_len)) {
+        set_err("OpenAI TTS 요청 전송 실패");
+        goto done;
+    }
+    esp_http_client_fetch_headers(cli);
+    const int status = esp_http_client_get_status_code(cli);
+    if (status != 200) {
+        char ebuf[256] = {0};
+        const int r = esp_http_client_read(cli, ebuf, (int)sizeof(ebuf) - 1);
+        if (r > 0) {
+            ebuf[r] = '\0';
+            ESP_LOGW(TAG, "TTS 오류 응답: %.200s", ebuf);
+        }
+        set_err("OpenAI TTS 실패: HTTP %d", status);
+        goto done;
+    }
+
+    {
+        wav_src_t src;
+        memset(&src, 0, sizeof(src));
+        src.kind = 2;
+        src.http = cli;
+        ok = wav_stream_play(&src);
+    }
+
+done:
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    return ok;
+}
+
+/* ---------- OpenAI Whisper STT (WAV → 텍스트) ---------- */
+
+#define STT_BOUNDARY "----gonibotBoundary7MA4YWxkTrZu0gW"
+
+bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_len, char *err_out,
+                   size_t err_len)
+{
+    if (text_out != NULL && text_len > 0) {
+        text_out[0] = '\0';
+    }
+    if (err_out != NULL && err_len > 0) {
+        err_out[0] = '\0';
+    }
+    if (wav == NULL || len < 44) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "녹음 데이터 없음");
+        }
+        return false;
+    }
+    char key[OAI_KEY_MAX + 1];
+    if (!oai_key_get(key, sizeof(key))) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "OpenAI 키 없음");
+        }
+        return false;
+    }
+
+    static char prefix[384];
+    const int prefix_len =
+        snprintf(prefix, sizeof(prefix),
+                 "--" STT_BOUNDARY "\r\n"
+                 "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
+                 OAI_STT_MODEL "\r\n"
+                 "--" STT_BOUNDARY "\r\n"
+                 "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
+                 "ko\r\n"
+                 "--" STT_BOUNDARY "\r\n"
+                 "Content-Disposition: form-data; name=\"file\"; filename=\"memo.wav\"\r\n"
+                 "Content-Type: audio/wav\r\n\r\n");
+    static const char suffix[] = "\r\n--" STT_BOUNDARY "--\r\n";
+    const int suffix_len = (int)(sizeof(suffix) - 1);
+    const long total = (long)prefix_len + (long)len + (long)suffix_len;
+
+    esp_http_client_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = OAI_STT_URL;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.timeout_ms = 60000;
+    cfg.buffer_size = HTTP_BUF;
+    cfg.buffer_size_tx = HTTP_BUF;
+    cfg.max_redirection_count = 5;
+    cfg.user_agent = "gonibot/" FW_VERSION;
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (cli == NULL) {
+        memset(key, 0, sizeof(key));
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "HTTP 클라이언트 생성 실패");
+        }
+        return false;
+    }
+
+    char auth[OAI_KEY_MAX + 16];
+    snprintf(auth, sizeof(auth), "Bearer %s", key);
+    memset(key, 0, sizeof(key));
+    esp_http_client_set_header(cli, "Authorization", auth);
+    memset(auth, 0, sizeof(auth));
+    esp_http_client_set_header(cli, "Content-Type", "multipart/form-data; boundary=" STT_BOUNDARY);
+
+    bool ok = false;
+    static char resp[2048];
+    int got = 0;
+    resp[0] = '\0';
+
+    if (esp_http_client_open(cli, (int)total) != ESP_OK) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "OpenAI 연결 실패");
+        }
+        goto done;
+    }
+    if (!http_write_all(cli, prefix, prefix_len)) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "요청 전송 실패");
+        }
+        goto done;
+    }
+    if (!http_write_all(cli, (const char *)wav, (int)len)) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "음성 전송 실패");
+        }
+        goto done;
+    }
+    if (!http_write_all(cli, suffix, suffix_len)) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "요청 마무리 실패");
+        }
+        goto done;
+    }
+
+    esp_http_client_fetch_headers(cli);
+    const int status = esp_http_client_get_status_code(cli);
+    while (got < (int)sizeof(resp) - 1) {
+        const int r = esp_http_client_read(cli, resp + got, (int)sizeof(resp) - 1 - got);
+        if (r <= 0) {
+            break;
+        }
+        got += r;
+    }
+    resp[got] = '\0';
+
+    {
+        cJSON *root = cJSON_Parse(resp);
+        if (status == 200 && root != NULL) {
+            const cJSON *t = cJSON_GetObjectItemCaseSensitive(root, "text");
+            if (cJSON_IsString(t) && t->valuestring != NULL) {
+                if (text_out != NULL && text_len > 0) {
+                    copy_utf8(text_out, text_len, t->valuestring);
+                }
+                ok = true;
+            } else if (err_out != NULL) {
+                snprintf(err_out, err_len, "응답에 text가 없습니다");
+            }
+        } else {
+            char emsg[96] = "";
+            if (root != NULL) {
+                const cJSON *je = cJSON_GetObjectItemCaseSensitive(root, "error");
+                if (cJSON_IsObject(je)) {
+                    const cJSON *jm = cJSON_GetObjectItemCaseSensitive(je, "message");
+                    if (cJSON_IsString(jm) && jm->valuestring != NULL) {
+                        snprintf(emsg, sizeof(emsg), "%s", jm->valuestring);
+                    }
+                }
+            }
+            if (err_out != NULL) {
+                if (emsg[0] != '\0') {
+                    snprintf(err_out, err_len, "STT HTTP %d: %s", status, emsg);
+                } else {
+                    snprintf(err_out, err_len, "STT HTTP %d", status);
+                }
+            }
+        }
+        if (root != NULL) {
+            cJSON_Delete(root);
+        }
+    }
+
+done:
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    return ok;
+}
+
+/* ---------- 마이크 녹음 (16kHz 16bit mono) ---------- */
+
+bool audio_mic_open(void)
+{
+    esp_codec_dev_handle_t mic = get_mic();
+    if (mic == NULL) {
+        return false;
+    }
+    esp_codec_dev_sample_info_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.bits_per_sample = 16;
+    fs.channel = 1;
+    fs.channel_mask = 0;
+    fs.sample_rate = AUDIO_REC_RATE;
+    fs.mclk_multiple = 0;
+    const int r = esp_codec_dev_open(mic, &fs);
+    if (r != ESP_CODEC_DEV_OK) {
+        set_err("마이크 열기 실패 (%d)", r);
+        return false;
+    }
+    esp_codec_dev_set_in_gain(mic, 30.0f); /* ES7210 기본 게인 30dB */
+    return true;
+}
+
+void audio_mic_close(void)
+{
+    if (s_mic != NULL) {
+        esp_codec_dev_close(s_mic);
+    }
+}
+
+int audio_mic_read(int16_t *buf, int samples)
+{
+    if (s_mic == NULL || buf == NULL || samples <= 0) {
+        return -1;
+    }
+    const int r = esp_codec_dev_read(s_mic, buf, samples * 2);
+    if (r != ESP_CODEC_DEV_OK) {
+        set_err("마이크 읽기 실패 (%d)", r);
+        return -1;
+    }
+    return samples;
+}

@@ -36,6 +36,7 @@ static lv_display_flush_cb_t s_orig_flush = NULL;
 static lv_indev_read_cb_t s_orig_read = NULL;
 static volatile int s_rot = 0;
 static bool s_rgb565 = false;
+static bool s_auto_rot = true;
 static uint8_t *s_slot[ROT_SLOTS];
 static int s_slot_next = 0;
 
@@ -75,6 +76,33 @@ static bool rot_save_nvs(int deg)
     }
     nvs_close(h);
     return ok;
+}
+
+static bool auto_rot_load_nvs(void)
+{
+    uint8_t v = 1;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, NVS_KEY_AUTO_ROT, &v) != ESP_OK) {
+            v = 1; /* 기본 ON */
+        }
+        nvs_close(h);
+    }
+    return v != 0;
+}
+
+static bool auto_rot_save_nvs(bool on)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t e = nvs_set_u8(h, NVS_KEY_AUTO_ROT, on ? 1 : 0);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK;
 }
 
 static bool ensure_slots(void)
@@ -234,13 +262,15 @@ void screen_rot_init(lv_display_t *disp)
     }
 
     s_rot = rot_load_nvs();
+    s_auto_rot = auto_rot_load_nvs();
     if (s_rot != 0) {
         if (!s_rgb565 || !ensure_slots()) {
             ESP_LOGW(TAG, "회전을 켤 수 없어 0°로 시작합니다");
             s_rot = 0;
         }
     }
-    ESP_LOGI(TAG, "화면 방향 %d° (flush 래퍼 %s, 터치 래퍼 %s)", s_rot,
+    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s (flush 래퍼 %s, 터치 래퍼 %s)", s_rot,
+             s_auto_rot ? "ON" : "OFF",
              s_orig_flush != NULL ? "설치" : "없음", s_orig_read != NULL ? "설치" : "없음");
 }
 
@@ -259,13 +289,59 @@ bool screen_rot_set(int deg)
         ESP_LOGW(TAG, "화면 방향을 NVS에 저장하지 못했습니다");
         return false;
     }
+    /* 수동으로 방향을 고르면 자동 회전은 끈다 (기기가 돌아갈 때 방향이 바뀌지 않게) */
+    if (s_auto_rot) {
+        s_auto_rot = false;
+        if (!auto_rot_save_nvs(false)) {
+            ESP_LOGW(TAG, "자동 회전 OFF를 NVS에 저장하지 못했습니다");
+        }
+    }
     s_rot = deg;
     ui_redraw_all();
-    ESP_LOGI(TAG, "화면 방향 변경 → %d°", deg);
+    ESP_LOGI(TAG, "화면 방향 수동 변경 → %d° (자동 회전 OFF)", deg);
     return true;
 }
 
 int screen_rot_get(void)
 {
     return s_rot;
+}
+
+bool screen_rot_auto_get(void)
+{
+    return s_auto_rot;
+}
+
+bool screen_rot_auto_set(bool on)
+{
+    if (s_auto_rot == on) {
+        return true;
+    }
+    if (!auto_rot_save_nvs(on)) {
+        ESP_LOGW(TAG, "자동 회전 설정을 NVS에 저장하지 못했습니다");
+        return false;
+    }
+    s_auto_rot = on;
+    ESP_LOGI(TAG, "자동 회전 %s", on ? "ON" : "OFF");
+    return true;
+}
+
+bool screen_rot_set_auto(int deg)
+{
+    if (!rot_valid(deg)) {
+        return false;
+    }
+    if (deg == s_rot) {
+        return true;
+    }
+    if (!s_rgb565 || s_orig_flush == NULL) {
+        return false;
+    }
+    if (deg != 0 && !ensure_slots()) {
+        return false;
+    }
+    s_rot = deg;
+    ui_redraw_all();
+    ESP_LOGI(TAG, "화면 방향 자동 전환 → %d°", deg);
+    return true;
 }

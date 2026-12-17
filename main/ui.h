@@ -44,3 +44,8 @@ bool ui_apply_face(int expr, int color); /* expr/color: -1이면 그대로 */
 bool ui_apply_mode(int mode);
 void ui_post_note(const char *note);
 bool ui_redraw_all(void); /* 화면 전체를 다시 그린다 (화면 방향 바꾼 뒤) */
+
+/* v0.4.0 음성 상태: on=true면 큰 눈 모드로 깨어나 놀란 표정 + 아래 문구(예: "듣고 있어요")를
+ * 보여 주고, 그동안은 10초 무터치 복귀를 막는다. on=false면 문구를 숨기고 기쁜 표정 뒤
+ * 평소처럼 10초 뒤 시계로 돌아간다. 다른 태스크(음성 태스크)에서 호출해도 된다. */
+bool ui_voice_listen(bool on, const char *label);

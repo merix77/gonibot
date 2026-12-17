@@ -1,13 +1,17 @@
 /*
- * 고니봇 v0.3.0 펌웨어 메인
+ * 고니봇 v0.4.0 펌웨어 메인
  *  - 탁상시계 모드(작은 눈 + 140px 큰 시계 + 날짜 + 공릉동 날씨 + 알림 배지)
  *    ↔ 큰 눈 모드 ↔ 알림 상세 화면
  *  - 마감·납품 알림: 비공개 Gist JSON을 5분마다 폴링(Wi-Fi 연결 직후 1회)
  *  - 화면 방향 0° / 90° / 180° / 270° (소프트웨어 회전 + 터치 좌표 변환, NVS 저장)
+ *    + QMI8658 6축 가속도 자동 회전(기본 ON, NVS "auto_rot")
  *  - KST 시각(SNTP + NVS에 마지막 시각 저장)
  *  - 멀티 Wi-Fi 3슬롯(집·가게·핫스팟) / SoftAP 설정 모드
- *  - 로컬 웹(표정·모드 테스트, 알림 상태·새로고침, 화면 방향, .bin 업로드 OTA, GitHub 원클릭 OTA)
+ *  - ES8311 스피커 + ES7210 마이크: 아침 브리핑 낭독, 음성메모(KEY3/화면/웹), "고니야" 호출어
+ *  - 로컬 웹(표정·모드 테스트, 알림 상태·새로고침, 화면 방향·자동 회전, 볼륨·브리핑·음성메모,
+ *    OpenAI 키 설정, .bin 업로드 OTA, GitHub 원클릭 OTA)
  */
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -15,11 +19,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 
 #include "bsp/esp-bsp.h"
 
 #include "app_config.h"
+#include "autorot.h"
 #include "deskclock.h"
 #include "eye.h"
 #include "power.h"
@@ -27,6 +33,7 @@
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
+#include "voice.h"
 #include "weather.h"
 #include "web_server.h"
 #include "wifi_mgr.h"
@@ -34,6 +41,43 @@
 static const char *TAG = "gonibot";
 
 static bool s_was_connected = false;
+static uint32_t s_brief_hash = 0;
+
+/* 아침 브리핑(briefing_text/briefing_audio_url)이 새로 도착했는지 판별하는 FNV-1a 해시 */
+static uint32_t fnv1a_str(const char *str, uint32_t h)
+{
+    if (str == NULL) {
+        return h;
+    }
+    for (const unsigned char *p = (const unsigned char *)str; *p != '\0'; p++) {
+        h ^= (uint32_t)*p;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void brief_hash_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u32(h, NVS_KEY_BRIEF_HASH, &s_brief_hash) != ESP_OK) {
+            s_brief_hash = 0;
+        }
+        nvs_close(h);
+    }
+}
+
+static void brief_hash_save(uint32_t v)
+{
+    s_brief_hash = v;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_u32(h, NVS_KEY_BRIEF_HASH, v) == ESP_OK) {
+            nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+}
 
 static void status_timer_cb(lv_timer_t *t)
 {
@@ -62,6 +106,18 @@ static void status_timer_cb(lv_timer_t *t)
     status_client_get(&st);
     ui_set_status(&st);
 
+    /* v0.4.0: 새 아침 브리핑이 도착하면 한 번만 자동으로 읽어 준다 (해시는 NVS에 저장) */
+    if (st.valid && (st.briefing_text[0] != '\0' || st.briefing_audio_url[0] != '\0')) {
+        uint32_t h = 2166136261u;
+        h = fnv1a_str(st.briefing_audio_url, h);
+        h = fnv1a_str(st.briefing_text, h);
+        if (h != s_brief_hash) {
+            ESP_LOGI(TAG, "새 아침 브리핑 도착 → 낭독 요청");
+            brief_hash_save(h);
+            voice_play_briefing();
+        }
+    }
+
     timesync_save_throttled();
 }
 
@@ -70,7 +126,7 @@ void app_main(void)
     ESP_LOGI(TAG, "================================");
     ESP_LOGI(TAG, " 고니봇 펌웨어 v%s", FW_VERSION);
     ESP_LOGI(TAG, " 보드: Waveshare ESP32-S3-Touch-AMOLED-2.16 (480x480)");
-    ESP_LOGI(TAG, " 모드: 탁상시계(작은 눈)+큰 눈+알림 상세, Wi-Fi 3슬롯");
+    ESP_LOGI(TAG, " 모드: 탁상시계+큰 눈+알림 상세, 자동 회전, 스피커/마이크, 음성메모, Wi-Fi 3슬롯");
     ESP_LOGI(TAG, "================================");
 
     esp_err_t ret = nvs_flash_init();
@@ -82,6 +138,7 @@ void app_main(void)
 
     /* 전원을 뽑았다 꽂아도 대략 맞는 시각에서 시작 (이후 SNTP가 정확히 맞춤) */
     timesync_restore();
+    brief_hash_load();
 
     power_init();
 
@@ -103,6 +160,10 @@ void app_main(void)
     weather_start();
     status_client_start();
     web_server_start();
+
+    /* v0.4.0: 음성(스피커/마이크·음성메모·호출어)과 QMI8658 자동 회전 */
+    voice_init();
+    autorot_start();
 
     ESP_LOGI(TAG, "준비 완료 (v%s)", FW_VERSION);
 }
