@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.7"
+#define FW_VERSION "0.4.8"
 #endif
 
 #define FW_NAME "고니봇"
@@ -64,11 +64,26 @@
 #define OAI_TTS_VOICE "alloy"
 #define OAI_KEY_MAX   200
 
-/* v0.4.0 — 음성메모 저장 (SPIFFS 파티션 "storage", /storage/memos) */
+/* v0.4.0 — 음성메모 저장 (SPIFFS 파티션 "storage")
+ * v0.4.8: SPIFFS에는 폴더(mkdir)가 없다(esp_spiffs의 mkdir는 ENOTSUP). 그래서 메모를
+ *         하위 폴더가 아닌 마운트 뿌리(/storage/memo_NNNN.wav)에 바로 둔다.
+ *         (v0.4.0~0.4.7은 /storage/memos 폴더를 만들려다 실패해 메모 저장이 늘 실패했다) */
+#define MEMO_PARTITION   "storage"
 #define MEMO_MOUNT_POINT "/storage"
-#define MEMO_DIR         "/storage/memos"
+#define MEMO_DIR         MEMO_MOUNT_POINT
 #define MEMO_MAX_FILES   4
 #define MEMO_TEXT_MAX    512
+#define MEMO_SPACE_HEADROOM (8 * 1024) /* 저장 전에 남겨 둘 여유 바이트 */
+
+/* v0.4.8 — "고니야" 호출에 말로 대답("네, 말씀하세요!").
+ *  부팅 뒤 한 번만 TTS로 받아 SPIFFS에 캐시하고, 호출될 때는 캐시를 바로 재생한다. */
+#define WAKE_REPLY_TEXT  "네, 말씀하세요!"
+#define WAKE_REPLY_PATH  MEMO_MOUNT_POINT "/wake_reply.wav"
+#define WAKE_REPLY_MAX   (192 * 1024) /* 캐시 최대 크기 (약 1초 WAV는 30~60KB) */
+
+/* v0.4.8 — Whisper에 함께 보내는 한국어 힌트(고유명사·매장 용어) */
+#define STT_PROMPT_KO \
+    "고니야, 고니봇, 알람, 계산서, 납품, 마감, 삼겹살, 목살, 갈비, 정육."
 
 /* 표시 문자열 */
 #define TEXT_WIFI_OK    "Wi-Fi"

@@ -31,6 +31,10 @@ bool audio_play_wav_url(const char *url, int timeout_ms);
 /* OpenAI TTS(/v1/audio/speech, response_format=wav)로 글을 읽어 준다. 키 없으면 false */
 bool audio_tts_speak(const char *text);
 
+/* v0.4.8: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 말씀하세요" 캐시용).
+ * dst는 RIFF WAV로 채워지고, 성공하면 true + *out_len(바이트). */
+bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *out_len);
+
 /* OpenAI Whisper STT(/v1/audio/transcriptions) — WAV 바이트를 보내 텍스트를 받는다.
  * 성공 시 true (text_out은 빈 문자열일 수 있음). 실패 시 err_out에 사유. */
 bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_len, char *err_out,

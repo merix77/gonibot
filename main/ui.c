@@ -468,6 +468,7 @@ static void ui_voice_listen_apply(bool on, const char *label)
 {
     s_listening = on;
     if (on) {
+        /* v0.4.8: "고니야"로 깨어나면 바로 큰 눈 얼굴 모드로 전환 (눈이 작은 시계 화면이면 깨어난다) */
         if (s_mode != UI_MODE_FACE) {
             ui_set_mode(UI_MODE_FACE);
         } else {
@@ -493,6 +494,48 @@ static void ui_voice_listen_apply(bool on, const char *label)
     }
 }
 
+/* 락을 못 잡았을 때 LVGL 태스크에서 실행 */
+typedef struct {
+    bool on;
+    char *label;
+} ui_listen_cmd_t;
+
+static void listen_async_cb(void *arg)
+{
+    ui_listen_cmd_t *c = (ui_listen_cmd_t *)arg;
+    ui_voice_listen_apply(c->on, c->label);
+    free(c->label);
+    free(c);
+}
+
+static bool ui_voice_listen_post(bool on, const char *label)
+{
+    ui_listen_cmd_t *c = (ui_listen_cmd_t *)malloc(sizeof(*c));
+    if (c == NULL) {
+        return false;
+    }
+    memset(c, 0, sizeof(*c));
+    c->on = on;
+    if (label != NULL) {
+        const size_t n = strlen(label) + 1;
+        c->label = (char *)malloc(n);
+        if (c->label == NULL) {
+            free(c);
+            return false;
+        }
+        memcpy(c->label, label, n);
+    }
+    lv_lock();
+    const lv_result_t r = lv_async_call(listen_async_cb, c);
+    lv_unlock();
+    if (r != LV_RESULT_OK) {
+        free(c->label);
+        free(c);
+        return false;
+    }
+    return true;
+}
+
 bool ui_voice_listen(bool on, const char *label)
 {
     if (ui_lock(500)) {
@@ -500,6 +543,91 @@ bool ui_voice_listen(bool on, const char *label)
         ui_unlock();
         return true;
     }
-    ESP_LOGW(TAG, "음성 상태 표시: LVGL 락 시간 초과");
-    return false;
+    /* 락을 500ms 안에 못 잡아도 화면은 반드시 바뀌어야 한다 (v0.4.8: 무반응 방지) */
+    ESP_LOGW(TAG, "음성 상태 표시: LVGL 락 시간 초과 → lv_async_call로 예약");
+    return ui_voice_listen_post(on, label);
+}
+
+/* ---------- 음성 처리 끝 → 결과 문구 → 탁상시계 복귀 (v0.4.8) ---------- */
+
+static void listen_done_timer_cb(lv_timer_t *t)
+{
+    lv_timer_delete(t);
+    s_listening = false;
+    if (s_listen_lbl != NULL) {
+        lv_obj_set_hidden(s_listen_lbl, true);
+    }
+    if (s_mode == UI_MODE_FACE) {
+        ui_set_mode(UI_MODE_CLOCK);
+    }
+}
+
+static void ui_voice_listen_done_apply(const char *label, uint32_t hold_ms)
+{
+    s_listening = true; /* 유휴 10초 복귀 타이머가 먼저 돌지 않게 */
+    if (label != NULL && label[0] != '\0' && s_listen_lbl != NULL) {
+        lv_label_set_text(s_listen_lbl, label);
+        lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, -26);
+        lv_obj_set_hidden(s_listen_lbl, false);
+        lv_obj_move_foreground(s_listen_lbl);
+    }
+    if (s_mode == UI_MODE_FACE) {
+        eye_set_expression(EYE_EXPR_HAPPY, 1600);
+    }
+    lv_timer_t *t = lv_timer_create(listen_done_timer_cb, (hold_ms > 0) ? hold_ms : 1, NULL);
+    if (t != NULL) {
+        lv_timer_set_repeat_count(t, 1);
+    } else {
+        s_listening = false;
+        if (s_mode == UI_MODE_FACE) {
+            ui_set_mode(UI_MODE_CLOCK);
+        }
+    }
+}
+
+typedef struct {
+    char *label;
+    uint32_t hold_ms;
+} ui_done_cmd_t;
+
+static void done_async_cb(void *arg)
+{
+    ui_done_cmd_t *c = (ui_done_cmd_t *)arg;
+    ui_voice_listen_done_apply(c->label, c->hold_ms);
+    free(c->label);
+    free(c);
+}
+
+bool ui_voice_listen_done(const char *label, uint32_t hold_ms)
+{
+    if (ui_lock(500)) {
+        ui_voice_listen_done_apply(label, hold_ms);
+        ui_unlock();
+        return true;
+    }
+    ESP_LOGW(TAG, "음성 복귀 예약: LVGL 락 시간 초과 → lv_async_call로 예약");
+    ui_done_cmd_t *c = (ui_done_cmd_t *)malloc(sizeof(*c));
+    if (c == NULL) {
+        return false;
+    }
+    memset(c, 0, sizeof(*c));
+    c->hold_ms = hold_ms;
+    if (label != NULL) {
+        const size_t n = strlen(label) + 1;
+        c->label = (char *)malloc(n);
+        if (c->label == NULL) {
+            free(c);
+            return false;
+        }
+        memcpy(c->label, label, n);
+    }
+    lv_lock();
+    const lv_result_t r = lv_async_call(done_async_cb, c);
+    lv_unlock();
+    if (r != LV_RESULT_OK) {
+        free(c->label);
+        free(c);
+        return false;
+    }
+    return true;
 }

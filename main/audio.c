@@ -26,7 +26,7 @@ static const char *TAG = "audio";
 #define WAV_DATA_UNKNOWN 0xFFFFFFFFu
 #define TONE_BUF_SAMPLES 2048
 #define TTS_BODY_MAX     1800
-#define STT_PREFIX_MAX   384
+#define STT_PREFIX_MAX   640   /* v0.4.8: prompt(한국어 힌트) 필드 추가로 384 → 640 */
 #define STT_RESP_MAX     2048
 
 static char s_err[128];
@@ -636,20 +636,22 @@ static size_t json_escape(char *dst, size_t cap, const char *src)
 
 /* ---------- OpenAI TTS (브리핑 글 → WAV 스트림 → 스피커) ---------- */
 
-bool audio_tts_speak(const char *text)
+/* TTS 요청을 보내고 응답 본문을 읽을 수 있는 상태로 연다. 실패하면 NULL (s_err에 사유).
+ * v0.4.8: 브리핑 낭독(스트리밍 재생)과 "고니야" 응답 캐시(메모리로 받기)가 같이 쓴다. */
+static esp_http_client_handle_t tts_http_open(const char *text)
 {
     if (text == NULL || text[0] == '\0') {
-        set_err("읽을 브리핑 글이 없습니다");
-        return false;
+        set_err("읽을 글이 없습니다");
+        return NULL;
     }
     if (!audio_bufs_ensure()) {
         set_err("오디오 버퍼 메모리 없음");
-        return false;
+        return NULL;
     }
     char key[OAI_KEY_MAX + 1];
     if (!oai_key_get(key, sizeof(key))) {
-        set_err("OpenAI 키가 없어 브리핑 글을 읽을 수 없습니다");
-        return false;
+        set_err("OpenAI 키가 없어 글을 읽을 수 없습니다");
+        return NULL;
     }
 
     char *body = s_tts_body;
@@ -658,7 +660,8 @@ bool audio_tts_speak(const char *text)
                      OAI_TTS_MODEL, OAI_TTS_VOICE);
     if (n <= 0 || n >= TTS_BODY_MAX) {
         memset(key, 0, sizeof(key));
-        return false;
+        set_err("TTS 요청이 너무 깁니다");
+        return NULL;
     }
     const size_t esc = json_escape(body + n, TTS_BODY_MAX - (size_t)n - 4, text);
     n += (int)esc;
@@ -679,7 +682,7 @@ bool audio_tts_speak(const char *text)
     if (cli == NULL) {
         set_err("HTTP 클라이언트 생성 실패");
         memset(key, 0, sizeof(key));
-        return false;
+        return NULL;
     }
 
     char auth[OAI_KEY_MAX + 16];
@@ -689,14 +692,16 @@ bool audio_tts_speak(const char *text)
     memset(auth, 0, sizeof(auth));
     esp_http_client_set_header(cli, "Content-Type", "application/json");
 
-    bool ok = false;
     if (esp_http_client_open(cli, body_len) != ESP_OK) {
         set_err("OpenAI TTS 연결 실패");
-        goto done;
+        esp_http_client_cleanup(cli);
+        return NULL;
     }
     if (!http_write_all(cli, body, body_len)) {
         set_err("OpenAI TTS 요청 전송 실패");
-        goto done;
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        return NULL;
     }
     esp_http_client_fetch_headers(cli);
     const int status = esp_http_client_get_status_code(cli);
@@ -708,20 +713,67 @@ bool audio_tts_speak(const char *text)
             ESP_LOGW(TAG, "TTS 오류 응답: %.200s", ebuf);
         }
         set_err("OpenAI TTS 실패: HTTP %d", status);
-        goto done;
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        return NULL;
     }
+    return cli;
+}
 
-    {
-        wav_src_t src;
-        memset(&src, 0, sizeof(src));
-        src.kind = 2;
-        src.http = cli;
-        ok = wav_stream_play(&src);
+bool audio_tts_speak(const char *text)
+{
+    esp_http_client_handle_t cli = tts_http_open(text);
+    if (cli == NULL) {
+        return false;
     }
-
-done:
+    wav_src_t src;
+    memset(&src, 0, sizeof(src));
+    src.kind = 2;
+    src.http = cli;
+    const bool ok = wav_stream_play(&src);
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
+    return ok;
+}
+
+/* v0.4.8: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 말씀하세요!" 캐시용).
+ * 성공하면 true, *out_len에 받은 바이트 수. */
+bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *out_len)
+{
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    if (dst == NULL || cap < 1024) {
+        set_err("TTS 받을 버퍼가 없습니다");
+        return false;
+    }
+    esp_http_client_handle_t cli = tts_http_open(text);
+    if (cli == NULL) {
+        return false;
+    }
+    size_t got = 0;
+    bool ok = true;
+    while (got < cap) {
+        const int r = esp_http_client_read(cli, (char *)(dst + got), (int)(cap - got));
+        if (r < 0) {
+            set_err("TTS 응답 수신 실패");
+            ok = false;
+            break;
+        }
+        if (r == 0) {
+            break;
+        }
+        got += (size_t)r;
+    }
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    if (ok && (got < 64 || memcmp(dst, "RIFF", 4) != 0)) {
+        set_err("TTS 응답이 WAV가 아닙니다");
+        ok = false;
+    }
+    if (ok && out_len != NULL) {
+        *out_len = got;
+    }
     return ok;
 }
 
@@ -759,6 +811,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
     }
 
     char *prefix = s_stt_prefix;
+    /* v0.4.8: prompt에 매장 용어·호출어를 힌트로 넣어 Whisper가 "고니야"·품목명을 제대로 받아쓰게 한다 */
     const int prefix_len =
         snprintf(prefix, STT_PREFIX_MAX,
                  "--" STT_BOUNDARY "\r\n"
@@ -768,8 +821,18 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
                  "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
                  "ko\r\n"
                  "--" STT_BOUNDARY "\r\n"
+                 "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n"
+                 STT_PROMPT_KO "\r\n"
+                 "--" STT_BOUNDARY "\r\n"
                  "Content-Disposition: form-data; name=\"file\"; filename=\"memo.wav\"\r\n"
                  "Content-Type: audio/wav\r\n\r\n");
+    if (prefix_len <= 0 || prefix_len >= STT_PREFIX_MAX) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "STT 요청 준비 실패");
+        }
+        memset(key, 0, sizeof(key));
+        return false;
+    }
     static const char suffix[] = "\r\n--" STT_BOUNDARY "--\r\n";
     const int suffix_len = (int)(sizeof(suffix) - 1);
     const long total = (long)prefix_len + (long)len + (long)suffix_len;

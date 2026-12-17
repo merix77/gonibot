@@ -8,7 +8,7 @@
 /*
  * 고니봇 음성 기능 (v0.4.0)
  *  - KEY3(GPIO18) 버튼 · 화면 [녹음] 버튼 · 웹 [음성 녹음]: 16kHz 16bit mono WAV 녹음
- *    → SPIFFS /storage/memos 저장 → OpenAI 키가 있으면 Whisper로 텍스트 변환
+ *    → SPIFFS /storage/memo_NNNN.wav 저장 → OpenAI 키가 있으면 Whisper로 텍스트 변환
  *  - 웹 [녹음 중지/취소] · 재생 · 다운로드
  *  - 아침 브리핑(gonibot-status.json의 briefing_audio_url 또는 briefing_text) 낭독
  *  - 상시 호출어 "고니야": VAD로 발화를 잡아 Whisper로 호출어 판별 → 딩동 + 큰 눈
@@ -35,6 +35,11 @@ typedef struct {
     unsigned vad_hits;              /* 발화로 잡힌 횟수 */
     unsigned wake_hits;             /* 호출어로 인정된 횟수 */
     char last_heard[128];           /* 호출어 판별용으로 변환된 글 (Whisper가 뭐라고 들었는지) */
+    /* v0.4.8 진단 — 메모 저장소 */
+    int memo_count;                 /* 저장된 메모 개수 */
+    int memo_free_kb;               /* SPIFFS 남은 공간(KB) */
+    bool wake_reply_cached;         /* "네, 말씀하세요" 응답 WAV 캐시 준비됨 */
+    char memo_error[96];            /* 마지막 메모 저장 실패 사유 */
 } voice_status_t;
 
 void voice_init(void);

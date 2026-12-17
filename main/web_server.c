@@ -378,6 +378,11 @@ static esp_err_t api_info_get(httpd_req_t *req)
         cJSON_AddNumberToObject(v, "vad_hits", (double)vs.vad_hits);
         cJSON_AddNumberToObject(v, "wake_hits", (double)vs.wake_hits);
         cJSON_AddStringToObject(v, "last_heard", vs.last_heard);
+        /* v0.4.8 진단 — 메모 저장소·호출 응답 캐시 */
+        cJSON_AddNumberToObject(v, "memo_count", vs.memo_count);
+        cJSON_AddNumberToObject(v, "memo_free_kb", vs.memo_free_kb);
+        cJSON_AddBoolToObject(v, "wake_reply_cached", vs.wake_reply_cached);
+        cJSON_AddStringToObject(v, "memo_error", vs.memo_error);
     }
 
     cJSON *slots = cJSON_AddArrayToObject(o, "slots");
@@ -750,6 +755,11 @@ static esp_err_t api_voice_status_get(httpd_req_t *req)
     cJSON_AddNumberToObject(v, "vad_hits", (double)vs.vad_hits);
     cJSON_AddNumberToObject(v, "wake_hits", (double)vs.wake_hits);
     cJSON_AddStringToObject(v, "last_heard", vs.last_heard);
+    /* v0.4.8 진단 — 메모 저장소·호출 응답 캐시 */
+    cJSON_AddNumberToObject(v, "memo_count", vs.memo_count);
+    cJSON_AddNumberToObject(v, "memo_free_kb", vs.memo_free_kb);
+    cJSON_AddBoolToObject(v, "wake_reply_cached", vs.wake_reply_cached);
+    cJSON_AddStringToObject(v, "memo_error", vs.memo_error);
     const esp_err_t send = send_json(req, o);
     cJSON_Delete(o);
     return send;
@@ -876,6 +886,8 @@ static esp_err_t api_memos_get(httpd_req_t *req)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddBoolToObject(o, "mounted", memo_store_mounted());
+    cJSON_AddNumberToObject(o, "free_kb", (double)(memo_store_free_bytes() / 1024));
+    cJSON_AddStringToObject(o, "last_error", memo_store_last_error());
     cJSON *arr = cJSON_AddArrayToObject(o, "memos");
     const int n = memo_store_count();
     for (int i = 0; i < n; i++) {

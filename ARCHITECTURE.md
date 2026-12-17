@@ -1,0 +1,52 @@
+# 고니봇 (GoniBot) 아키텍처 & 모듈 지도
+
+> **하드웨어**: Waveshare `ESP32-S3-Touch-AMOLED-2.16` (480×480 CO5300 QSPI AMOLED · CST9220 터치 · QMI8658 IMU · ES8311 스피커 · ES7210 듀얼 마이크 · AXP2101 PMU)
+> **목적**: 수정·보완할 부분이 생겼을 때 코드 전체를 훑지 않고 **해당 모듈 1~2개만 바로 열어 수정**하기 위한 지도입니다.
+
+---
+
+## 1. 어디를 고쳐야 할까? (빠른 색인)
+
+| 바꾸고 싶은 것 | 바로 열 파일 | 비고 |
+|---|---|---|
+| **버전 번호 · 주기 · 감도 상수** | `main/app_config.h`, `VERSION` | `AUTOROT_*`, `VOICE_*`, `AUDIO_MIC_GAIN_DB` 등 |
+| **자동 회전 방향·각도 매핑** | `main/autorot.c`, `main/qmi8658.c` | 정방향 `ay ≈ +1.0g → 0°` (v0.4.7 실측 보정) |
+| **화면 회전·DMA 전송·캐시 동기화** | `main/screen_rot.c` | 부팅 시 48KB 내부 DMA 버퍼 영구 확보, `auto_rot2` NVS |
+| **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 작은 눈(시계) ↔ 큰 눈(터치) |
+| **탁상시계 · 날짜 · 날씨 · 하단 IP 줄** | `main/deskclock.c` | 좌표 `Y_CLOCK=155`, `Y_DATE=316`, `Y_WEATHER=361` |
+| **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
+| **"고니야" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | VAD 감도, Whisper STT(+`prompt` 힌트·환각 필터), 33dB 게인, SPIFFS 4건(`/storage/memo_NNNN.wav`) |
+| **호출 응답 음성 캐시("네, 말씀하세요!")** | `main/voice.c`, `main/audio.c` | `wake_cache_task` → TTS 1회 → `/storage/wake_reply.wav` + PSRAM |
+| **음성 상태 표시(큰 눈 · 결과 문구 · 시계 복귀)** | `main/ui.c`, `main/eye.c` | `ui_voice_listen()`, `ui_voice_listen_done()` |
+| **공릉동 날씨 · 시간 동기화** | `main/weather.c`, `main/timesync.c` | Open-Meteo HTTPS + `Date` 헤더 백업 + SNTP |
+| **와이파이 멀티 슬롯(1~3) · AP 모드** | `main/wifi_mgr.c` | 끊김 시 저장 슬롯 자동 스캔·전환 |
+| **웹 제어판 UI · REST API** | `main/web/index.html`, `main/web_server.c` | `/api/info`, `/api/autorot`, `/api/voice/*` 등 |
+| **GitHub OTA 업데이트** | `main/ota_github.c`, `docs/manifest.json` | 302 리다이렉트 4KB 버퍼, `gonibot-app.bin` |
+| **한글 폰트** | `main/fonts/` | KS X 1001 2,350자 (`clock140`, `date24`, `weather22`, `alert22`, `hint16`) |
+| **메모리·Wi-Fi·PSRAM 설정** | `sdkconfig.defaults`, `partitions.csv` | `RESERVE_INTERNAL=64KB`, `ALWAYSINTERNAL=2048` |
+
+---
+
+## 2. 반드시 지킬 하드웨어·메모리 불변 규칙
+
+1. **화면 전송 DMA 메모리 (`screen_rot.c`)**:
+   - CO5300 panel io는 `psram_dma_direct=0`이므로 PSRAM 버퍼를 그대로 넘기면 `spi_master`가 32KB 내부 DMA 버퍼를 매번 할당하다 `ESP_ERR_NO_MEM(257)`로 화면 갱신이 멈춥니다.
+   - 반드시 부팅 직후 확보한 **내부 DMA 전용 버퍼(`48,000B`)**를 거쳐 `esp_lcd_panel_draw_bitmap()`으로 넘깁니다.
+2. **PSRAM 캐시 동기화 (`screen_rot.c`)**:
+   - PSRAM 드로우 버퍼를 폴백으로 쓸 때는 반드시 `esp_cache_msync(..., ESP_CACHE_MSYNC_FLAG_DIR_C2M)`를 호출해 가로 줄무늬 잔상을 막습니다.
+3. **내부 SRAM 보호**:
+   - 큰 버퍼(`audio.c`, `voice.c`)와 플래시/NVS를 쓰지 않는 태스크 스택(`weather`, `status`, `autorot`, `dns`, `KEY3`)은 **PSRAM**에 둡니다.
+   - NVS/SPIFFS를 직접 쓰는 태스크(`main`, `lvgl`, `voice`, `httpd`, `ota`, `wifi_mgr`) 스택은 내부 RAM에 유지합니다.
+4. **QMI8658 실측 좌표 (`autorot.c`)**:
+   - 버튼 3개가 위쪽인 정방향에서 **`imu_ay ≈ +1.01g`**입니다.
+   - `ay > +0.6g → 0°`, `ay < -0.6g → 180°`, `ax < -0.6g → 90°`, `ax > +0.6g → 270°`.
+5. **로컬 문법 검증**:
+   - 푸시 전 반드시 `scratch/gonibot-check/check.sh`를 실행해 호스트 컴파일 오류를 먼저 잡습니다.
+6. **SPIFFS에는 폴더가 없다 (v0.4.8)**:
+   - `esp_spiffs`의 `vfs_spiffs_mkdir()`는 `ENOTSUP`를 돌려주므로 `mkdir()`은 항상 실패합니다. 파일은 마운트 뿌리에 바로 둡니다(`/storage/memo_NNNN.wav`).
+   - 하위 경로(`/storage/memos/...`)를 쓰면 폴더 생성 실패로 마운트가 풀려 저장이 매번 실패합니다.
+7. **호출 응답 음성은 캐시만 재생**:
+   - 부팅 뒤 `wake_cache_task`가 TTS(`audio_tts_wav_buffer`)로 한 번만 받아 SPIFFS + PSRAM에 둡니다. 호출 때마다 TTS를 부르면 1~2초가 더 걸립니다.
+   - `audio_play_wav_memory()`는 동기 블로킹이므로 재생이 끝나고 `WAKE_ACK_GAP_MS`(120ms) 뒤에 마이크를 열어야 자기 목소리를 녹음하지 않습니다.
+8. **Whisper 요청 multipart 머리말 크기**:
+   - `prompt` 필드까지 넣으면 머리말이 492바이트입니다. `STT_PREFIX_MAX`(640)를 줄이면 multipart가 잘려 요청이 깨집니다.

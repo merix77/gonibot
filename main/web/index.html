@@ -175,6 +175,7 @@
     <div class="row"><span>상태</span><b id="voiceState">-</b></div>
     <div class="row"><span>최근 변환 글</span><b id="voiceText" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
     <div class="row"><span>마이크</span><b id="voiceMic" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="row"><span>메모 저장소</span><b id="voiceMemo" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
     <div class="muted" id="voiceHeard" style="margin-top:4px"></div>
     <div class="muted" id="voiceErr" style="color:#ff8b7d;margin-top:4px"></div>
     <div class="btns" style="margin-top:10px">
@@ -192,8 +193,8 @@
       <button class="mini" id="btnHotword">상시 호출어 "고니야": -</button>
     </div>
     <div class="muted" id="hotMsg" style="margin-top:8px">
-      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 Whisper로 확인해 "고니야"·"고니"·"곤이"·"코니"가 들어 있을 때만 딩동 소리와 큰 눈("듣고 있어요")으로 깨어나
-      8초 동안 명령을 녹음·저장합니다. OpenAI 키가 필요하고 호출어 확인마다 API 사용료가 발생합니다.
+      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 Whisper로 확인해 "고니야"·"고니"·"곤이"·"코니"·"고미"·"구니"가 들어 있을 때만 큰 눈("네, 듣고 있어요")으로 깨어나
+      "네, 말씀하세요!"라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. OpenAI 키가 필요하고 호출어 확인마다 API 사용료가 발생합니다.
       마이크 게인 33dB·발화 기준은 2~3m 거리에서 부르는 것을 기준으로 잡았습니다. 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
     </div>
 
@@ -418,6 +419,14 @@ function renderVoice(i){
   setText($('#voiceHeard'), v.last_heard
       ? '들은 말: "' + v.last_heard + '" · 발화 감지 ' + (v.vad_hits || 0) + '회 · 호출어 인정 ' + (v.wake_hits || 0) + '회'
       : '');
+  /* v0.4.8: 메모 저장소 상태(마운트·건수·남은 공간)와 "네, 말씀하세요" 캐시 */
+  if (v.memo_count != null) {
+    setText($('#voiceMemo'), (v.memo_count || 0) + '건 · 남은 ' + (v.memo_free_kb != null ? v.memo_free_kb : '-') + 'KB'
+      + (v.wake_reply_cached ? ' · 응답음 준비됨' : ' · 응답음 없음'));
+  }
+  if (v.memo_error) {
+    setText($('#voiceErr'), (v.last_error ? v.last_error + ' / ' : '') + v.memo_error);
+  }
   const rec = (v.state === 'recording');
   $('#btnRec').style.display = rec ? 'none' : '';
   $('#btnRec').disabled = (v.state === 'transcribing');

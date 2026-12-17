@@ -49,3 +49,7 @@ bool ui_redraw_all(void); /* 화면 전체를 다시 그린다 (화면 방향 �
  * 보여 주고, 그동안은 10초 무터치 복귀를 막는다. on=false면 문구를 숨기고 기쁜 표정 뒤
  * 평소처럼 10초 뒤 시계로 돌아간다. 다른 태스크(음성 태스크)에서 호출해도 된다. */
 bool ui_voice_listen(bool on, const char *label);
+
+/* v0.4.8: 음성 처리가 끝났을 때 — 결과 문구(예: "메모 저장했어요")를 hold_ms 동안 큰 눈 아래에
+ * 보여 주고, 그 뒤 탁상시계 화면으로 스스로 돌아간다. label이 NULL/""이면 문구 없이 복귀만 한다. */
+bool ui_voice_listen_done(const char *label, uint32_t hold_ms);

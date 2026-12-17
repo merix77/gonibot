@@ -2,6 +2,7 @@
 #include "voice.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +38,10 @@ static const char *TAG = "voice";
 #define WAKE_COOLDOWN_MS      800   /* v0.4.7: 호출어 아님 판정 후 다시 듣기 시작할 때까지 (1500틱=1.5초 → 0.8초) */
 #define VOICE_VAD_MIN_RMS     400   /* v0.4.7: 700 → 400 (2~3m 거리 말소리. 게인 33dB와 함께 맞춤) */
 #define VOICE_SPEECH_RMS      500   /* v0.4.7: 900 → 500 (원거리 말소리를 침묵으로 오판해 녹음을 취소하지 않게) */
+/* v0.4.8 */
+#define VOICE_STT_MIN_PEAK    150   /* 이보다 조용한 클립은 Whisper에 보내지 않고 저장도 건너뛴다 (실측 유휴 소음 48) */
+#define WAKE_CMD_WAIT_MS      4000  /* "네, 말씀하세요" 뒤 명령을 기다리는 시간 (2초 → 4초) */
+#define WAKE_ACK_GAP_MS       120   /* 응답 재생이 끝난 뒤 마이크를 열기 전 여유 (자기 목소리 재녹음 방지) */
 
 typedef enum {
     CMD_NONE = 0,
@@ -68,6 +73,12 @@ static volatile bool s_hotword = false;
 static uint8_t *s_rec_buf = NULL; /* 44 + 16k*2*10 = 320,044 bytes */
 static uint8_t *s_wake_buf = NULL; /* 44 + (400+1400)ms = 57,644 bytes */
 static int16_t *s_pre_ring = NULL; /* 400ms = 6,400 samples */
+
+/* v0.4.8: "네, 말씀하세요!" 응답 캐시 (부팅 뒤 TTS 1회 → SPIFFS 파일 + PSRAM)
+ *  - 호출될 때마다 TTS API를 부르지 않고 이 WAV를 바로 재생한다 (0.05초 안에 소리 시작). */
+static uint8_t *s_wake_wav = NULL;
+static size_t s_wake_wav_len = 0;
+static volatile bool s_wake_cache_running = false;
 
 static void *alloc_big(size_t n)
 {
@@ -167,6 +178,11 @@ void voice_get_status(voice_status_t *out)
     out->oai_key_set = oai_key_is_set();
     out->recording = s_recording;
     out->mic_gain_db = (int)AUDIO_MIC_GAIN_DB;
+    /* v0.4.8 진단 — 메모 저장소 상태와 호출 응답 캐시 여부 */
+    out->memo_count = memo_store_count();
+    out->memo_free_kb = (int)(memo_store_free_bytes() / 1024);
+    out->wake_reply_cached = (s_wake_wav != NULL);
+    snprintf(out->memo_error, sizeof(out->memo_error), "%s", memo_store_last_error());
 }
 
 /* ---------- 큐 ---------- */
@@ -280,8 +296,10 @@ static void wav_write_header(uint8_t *h, uint32_t pcm_bytes)
 
 /* s_rec_buf+44에 PCM을 채우고 샘플 수(16bit mono 샘플)를 돌려준다.
  * 취소/너무 짧음이면 0. stop_on_silence=true면 발화 후 1.5초 침묵에 멈추고
- * 2초 동안 아무 소리도 없으면 취소한다 ("고니야" 호출 후 명령 녹음용). */
-static int capture_pcm(int max_sec, bool stop_on_silence, bool *cancelled, bool *saw_speech)
+ * no_speech_cancel_ms 동안 아무 소리도 없으면 취소한다 ("고니야" 호출 후 명령 녹음용).
+ * peak_out에는 녹음 중 가장 큰 100ms RMS를 넣는다 (v0.4.8: 너무 조용한 클립 판정). */
+static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_ms, bool *cancelled,
+                       bool *saw_speech, int *peak_out)
 {
     if (s_rec_buf == NULL) {
         return -1;
@@ -299,6 +317,7 @@ static int capture_pcm(int max_sec, bool stop_on_silence, bool *cancelled, bool 
     bool speech = false;
     bool stop = false;
     bool cancel = false;
+    int peak = 0;
 
     while (total < max_samples && !stop && !cancel) {
         voice_msg_t m;
@@ -329,6 +348,9 @@ static int capture_pcm(int max_sec, bool stop_on_silence, bool *cancelled, bool 
             sum += (int64_t)v * v;
         }
         const int rms = (int)sqrtf((float)sum / (float)n);
+        if (rms > peak) {
+            peak = rms;
+        }
         if (rms > VOICE_SPEECH_RMS) {
             speech = true;
             silence_ms = 0;
@@ -340,8 +362,9 @@ static int capture_pcm(int max_sec, bool stop_on_silence, bool *cancelled, bool 
 
         if (stop_on_silence) {
             if (!speech) {
-                if (total >= AUDIO_REC_RATE * 2) { /* 2초 동안 조용하면 취소 */
-                    cancel = true;
+                if (no_speech_cancel_ms > 0 &&
+                    total >= AUDIO_REC_RATE * no_speech_cancel_ms / 1000) {
+                    cancel = true; /* 이 시간 동안 말이 시작되지 않으면 취소 */
                     break;
                 }
             } else if (silence_ms >= 1500) {
@@ -358,13 +381,190 @@ static int capture_pcm(int max_sec, bool stop_on_silence, bool *cancelled, bool 
     if (saw_speech != NULL) {
         *saw_speech = speech;
     }
+    if (peak_out != NULL) {
+        *peak_out = peak;
+    }
     if (cancel || total < AUDIO_REC_RATE / 4) {
         return 0;
     }
     return total;
 }
 
+/* ---------- "네, 말씀하세요!" 응답 캐시 (v0.4.8) ----------
+ *  매번 TTS API를 부르면 1~2초가 더 걸린다. 부팅 뒤 OpenAI 키가 있고 Wi-Fi가 붙으면
+ *  "네, 말씀하세요!"를 딱 한 번 TTS로 받아 SPIFFS(/storage/wake_reply.wav)에 저장하고
+ *  PSRAM에도 올려 둔다. 호출어가 인정되면 이 WAV를 바로 재생한다(API 호출 없음).
+ *  캐시가 아직 없으면 기존처럼 딩동만 울린다. */
+
+static void wake_reply_free(void)
+{
+    if (s_wake_wav != NULL) {
+        heap_caps_free(s_wake_wav);
+        s_wake_wav = NULL;
+        s_wake_wav_len = 0;
+    }
+}
+
+static bool wake_reply_load_file(void)
+{
+    FILE *fp = fopen(WAKE_REPLY_PATH, "rb");
+    if (fp == NULL) {
+        return false;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return false;
+    }
+    const long sz = ftell(fp);
+    if (sz < 64 || sz > WAKE_REPLY_MAX) {
+        fclose(fp);
+        return false;
+    }
+    rewind(fp);
+    uint8_t *buf = (uint8_t *)alloc_big((size_t)sz);
+    if (buf == NULL) {
+        fclose(fp);
+        return false;
+    }
+    const size_t r = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    if (r != (size_t)sz || memcmp(buf, "RIFF", 4) != 0) {
+        heap_caps_free(buf);
+        return false;
+    }
+    wake_reply_free();
+    s_wake_wav_len = (size_t)sz; /* 길이를 먼저 넣고 포인터를 바꿔 재생 중인 쪽이 헛값을 보지 않게 */
+    s_wake_wav = buf;
+    ESP_LOGI(TAG, "호출 응답 캐시 재사용: %u바이트", (unsigned)s_wake_wav_len);
+    return true;
+}
+
+static void wake_reply_save_file(const uint8_t *wav, size_t len)
+{
+    FILE *fp = fopen(WAKE_REPLY_PATH, "wb");
+    if (fp == NULL) {
+        ESP_LOGW(TAG, "호출 응답 캐시 파일을 열지 못했습니다 (errno %d)", errno);
+        return;
+    }
+    const size_t w = fwrite(wav, 1, len, fp);
+    fclose(fp);
+    if (w != len) {
+        ESP_LOGW(TAG, "호출 응답 캐시 파일 쓰기 실패 (%u/%u)", (unsigned)w, (unsigned)len);
+    }
+}
+
+/* TTS 1회 → 파일 + PSRAM */
+static bool wake_reply_fetch(void)
+{
+    uint8_t *buf = (uint8_t *)alloc_big(WAKE_REPLY_MAX);
+    if (buf == NULL) {
+        ESP_LOGW(TAG, "호출 응답 캐시 버퍼 할당 실패");
+        return false;
+    }
+    size_t len = 0;
+    if (!audio_tts_wav_buffer(WAKE_REPLY_TEXT, buf, WAKE_REPLY_MAX, &len)) {
+        ESP_LOGW(TAG, "호출 응답 TTS 실패: %s", audio_last_error());
+        heap_caps_free(buf);
+        return false;
+    }
+    wake_reply_save_file(buf, len);
+    wake_reply_free();
+    s_wake_wav_len = len;
+    s_wake_wav = buf;
+    ESP_LOGI(TAG, "호출 응답 캐시 준비 완료: \"%s\" %u바이트", WAKE_REPLY_TEXT, (unsigned)len);
+    return true;
+}
+
+static bool wake_reply_ready(void)
+{
+    return s_wake_wav != NULL && s_wake_wav_len > 44;
+}
+
+/* 캐시된 응답을 재생한다 (블로킹). 캐시가 없으면 false */
+static bool wake_reply_play(void)
+{
+    if (!wake_reply_ready()) {
+        return false;
+    }
+    return audio_play_wav_memory(s_wake_wav, s_wake_wav_len);
+}
+
+/* 캐시 준비 태스크 — 키·Wi-Fi가 준비되면 SPIFFS 파일을 읽고, 없으면 TTS로 한 번 받는다 */
+static void wake_cache_task(void *arg)
+{
+    (void)arg;
+    const char *last = "";
+    for (int i = 0; i < 12 && !wake_reply_ready(); i++) {
+        if (oai_key_is_set() && wifi_mgr_state() == WIFI_MGR_CONNECTED) {
+            if (wake_reply_load_file() || wake_reply_fetch()) {
+                break;
+            }
+            last = audio_last_error();
+        }
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    if (!wake_reply_ready()) {
+        ESP_LOGW(TAG, "호출 응답 캐시를 만들지 못했습니다 (%s) — 딩동으로 대신합니다",
+                 (last[0] != '\0') ? last : "키/Wi-Fi 없음");
+    }
+    s_wake_cache_running = false;
+    vTaskDelete(NULL);
+}
+
+/* 필요하면 캐시 태스크를 (다시) 띄운다 — 호출어 감시 루프에서도 부른다 */
+static void wake_cache_kick(void)
+{
+    if (wake_reply_ready() || s_wake_cache_running) {
+        return;
+    }
+    if (!oai_key_is_set() || wifi_mgr_state() != WIFI_MGR_CONNECTED) {
+        return;
+    }
+    s_wake_cache_running = true;
+    if (xTaskCreate(wake_cache_task, "wakecache", 6144, NULL, 3, NULL) != pdPASS) {
+        s_wake_cache_running = false;
+        ESP_LOGW(TAG, "호출 응답 캐시 태스크 생성 실패");
+    }
+}
+
 /* ---------- 녹음 → 저장 → STT ---------- */
+
+/* v0.4.8: Whisper가 무음·잡음에 대해 뱉는 유튜브 자막류 환각 문장.
+ *  이런 글이 오면 메모 텍스트로 저장하지 않고 "최근 변환 글"도 지운다. */
+static bool stt_is_hallucination(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return false;
+    }
+    char norm[192];
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p != '\0' && o < sizeof(norm) - 1; p++) {
+        const unsigned char c = *p;
+        if (c < 0x80) {
+            if (isalnum(c)) {
+                norm[o++] = (char)tolower(c);
+            }
+        } else if (c >= 0x80) {
+            norm[o++] = (char)c; /* 한글 UTF-8 바이트 그대로 */
+        }
+    }
+    norm[o] = '\0';
+    if (o < 2) {
+        return true; /* 한 글자짜리 잡음 */
+    }
+    static const char *const junk[] = {
+        "업로드동의", "시청해주셔서", "구독과좋아요", "구독좋아요", "좋아요와구독",
+        "구독과함께", "알림설정", "mbc뉴스", "kbs뉴스", "sbs뉴스", "jtbc뉴스", "ytn",
+        "다음영상", "이영상", "영상편집", "자막", "뉴스를전해", "뉴스입니다",
+        "thanksforwatching", "subscribe", "subtitles", "amaraorg", "transcribedby",
+    };
+    for (size_t i = 0; i < sizeof(junk) / sizeof(junk[0]); i++) {
+        if (strstr(norm, junk[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
 
 static void do_record_cmd(int max_sec, bool from_wake)
 {
@@ -382,37 +582,71 @@ static void do_record_cmd(int max_sec, bool from_wake)
     st_set_text("");
     s_recording = true;
 
-    ui_voice_listen(true, from_wake ? "듣고 있어요" : "녹음 중");
+    /* v0.4.8: "고니야"로 깨어나면 (1) 바로 큰 눈 얼굴 모드로 전환하고 (2) 딩동 + "네, 말씀하세요!"를
+     * 재생한 다음 (3) 잠깐 기다려 마이크를 연다. 재생이 끝난 뒤 마이크를 열어야 자기 목소리를
+     * 다시 녹음하지 않는다 (audio_play_wav_memory는 동기 블로킹 재생). */
     if (from_wake) {
+        ui_voice_listen(true, "네, 듣고 있어요");
         audio_play_dingdong();
+        if (!wake_reply_play()) {
+            ESP_LOGI(TAG, "호출 응답 캐시 없음 — 딩동만 재생");
+        }
+        vTaskDelay(pdMS_TO_TICKS(WAKE_ACK_GAP_MS));
     } else {
+        ui_voice_listen(true, "녹음 중");
         audio_play_beep(880, 70);
     }
 
     bool cancelled = false;
     bool speech = false;
-    const int samples = capture_pcm(max_sec, from_wake, &cancelled, &speech);
+    int peak = 0;
+    const int samples = capture_pcm(max_sec, from_wake, from_wake ? WAKE_CMD_WAIT_MS : 2000, &cancelled,
+                                    &speech, &peak);
     s_recording = false;
 
     if (samples <= 0) {
+        const char *done = NULL;
         if (cancelled) {
             st_set_error("녹음 취소됨");
             ui_post_note("녹음 취소됨");
+            done = from_wake ? "못 들었어요" : NULL;
         } else {
             st_set_error("녹음이 너무 짧습니다");
             ui_post_note("녹음 너무 짧음");
+            done = from_wake ? "못 들었어요" : NULL;
         }
         st_set_state("idle", false);
         st_set_record_sec(0);
-        ui_voice_listen(false, NULL);
+        if (from_wake) {
+            ui_voice_listen_done(done, 1600);
+        } else {
+            ui_voice_listen(false, NULL);
+        }
         return;
     }
 
     wav_write_header(s_rec_buf, (uint32_t)samples * 2);
     const size_t wav_len = 44 + (size_t)samples * 2;
 
+    /* v0.4.8: 아주 조용한 클립(피크 < 150)은 Whisper 호출도 저장도 건너뛴다 (API 절약) */
+    const bool too_quiet = (peak < VOICE_STT_MIN_PEAK);
+
     char text[MEMO_TEXT_MAX] = "";
     char err[128] = "";
+    if (too_quiet) {
+        ESP_LOGI(TAG, "너무 조용한 녹음(피크 %d) — 변환·저장 건너뜀", peak);
+        st_set_error("너무 조용해서 무시함");
+        ui_post_note("무음 — 무시함");
+        st_set_state("idle", false);
+        st_set_record_sec(0);
+        if (from_wake) {
+            ui_voice_listen_done("못 들었어요", 1600);
+        } else {
+            ui_voice_listen(false, NULL);
+        }
+        return;
+    }
+
     if (oai_key_is_set()) {
         st_set_state("transcribing", false);
         ui_voice_listen(true, "생각 중");
@@ -422,22 +656,36 @@ static void do_record_cmd(int max_sec, bool from_wake)
         }
     }
 
-    if (text[0] != '\0') {
+    if (text[0] != '\0' && stt_is_hallucination(text)) {
+        ESP_LOGW(TAG, "무음 환각 문장 무시: \"%s\"", text);
+        text[0] = '\0';
+        st_set_text("");
+    } else if (text[0] != '\0') {
         st_set_text(text);
     }
 
     const int id = memo_store_save(s_rec_buf, wav_len, text);
+    const char *done = NULL;
     if (id < 0) {
-        st_set_error("메모 저장 실패");
+        char why[128];
+        snprintf(why, sizeof(why), "%s", memo_store_last_error());
+        st_set_error(why[0] != '\0' ? why : "메모 저장 실패");
         ui_post_note("메모 저장 실패");
+        done = "저장 실패";
     } else {
         st_set_memo_id(id);
         ui_post_note((text[0] != '\0') ? "메모 저장됨" : "녹음 저장됨");
+        done = (text[0] != '\0') ? "메모 저장했어요" : "녹음 저장했어요";
     }
 
     st_set_record_sec(0);
     st_set_state("idle", false);
-    ui_voice_listen(false, NULL);
+    /* v0.4.8: 호출어로 깨어난 경우 결과를 잠깐 보여 주고 탁상시계로 자연스럽게 돌아간다 */
+    if (from_wake) {
+        ui_voice_listen_done(done, 2000);
+    } else {
+        ui_voice_listen(false, NULL);
+    }
     ESP_LOGI(TAG, "녹음 완료: %d샘플, id=%d, STT=%s", samples, id, text[0] ? "있음" : "없음");
 }
 
@@ -503,13 +751,15 @@ static void do_briefing(void)
  *  v0.4.7: 오인식 보완 — 공백·문장부호를 모두 지우고 소문자로 맞춘 뒤 아래 조각 중 하나라도 있으면 호출어.
  *    고니 / 곤이 / 코니 / goni / gonnie — "고니야"·"고니야."·"Goniya"·"고니"·"곤이야"를 모두 잡고,
  *    한 글자짜리나 일반 단어("고기"·"거니" 등)는 잡지 않도록 2음절 이상만 허용한다.
+ *  v0.4.8: Whisper가 자주 혼동하는 발음(고미·구니·코니·go ni)도 추가.
  *    (호출어 판별은 VAD로 잡은 짧은 발화에만 돌기 때문에 일상 대화 오탐 가능성은 낮다.) */
 static bool contains_wake_word(const char *text)
 {
     if (text == NULL) {
         return false;
     }
-    static const char *const pats[] = {"고니", "곤이", "코니", "goni", "gonni"};
+    static const char *const pats[] = {"고니", "곤이", "코니", "고미", "구니", "goni", "gonni",
+                                       "gonie"};
     char norm[256];
     size_t o = 0;
     for (const unsigned char *p = (const unsigned char *)text; *p != '\0' && o < sizeof(norm) - 1; p++) {
@@ -567,6 +817,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
     st_set_state("hotword", false);
 
     while (s_hotword && oai_key_is_set() && wifi_mgr_state() == WIFI_MGR_CONNECTED) {
+        wake_cache_kick(); /* v0.4.8: "네, 말씀하세요" 응답 캐시가 없으면 준비해 둔다 */
         voice_msg_t m;
         if (xQueueReceive(s_q, &m, 0) == pdTRUE) {
             audio_mic_close();
@@ -669,6 +920,25 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         }
         audio_mic_close();
 
+        /* v0.4.8: 클립 전체 피크가 발화 기준보다 낮으면(부스럭거림) Whisper 호출을 건너뛰고 다시 듣는다 */
+        int clip_peak = 0;
+        for (int i = 0; i + HOTWORD_FRAME_SAMPLES <= total; i += HOTWORD_FRAME_SAMPLES) {
+            int64_t s3 = 0;
+            for (int k = 0; k < HOTWORD_FRAME_SAMPLES; k++) {
+                const int32_t v = wake_pcm[i + k];
+                s3 += (int64_t)v * v;
+            }
+            const int r3 = (int)sqrtf((float)s3 / (float)HOTWORD_FRAME_SAMPLES);
+            if (r3 > clip_peak) {
+                clip_peak = r3;
+            }
+        }
+        if (clip_peak < VOICE_STT_MIN_PEAK) {
+            ESP_LOGI(TAG, "발화 후보가 너무 작음 (피크 %d < %d) — STT 건너뜀", clip_peak,
+                     VOICE_STT_MIN_PEAK);
+            goto reopen;
+        }
+
         wav_write_header(s_wake_buf, (uint32_t)total * 2);
         char text[256] = "";
         char err[128] = "";
@@ -689,6 +959,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         }
 
         /* 호출어가 아니면 빠르게 다시 듣는다 (v0.4.7: 700ms + 1.5초 → 300ms + 0.8초) */
+    reopen:
         vTaskDelay(pdMS_TO_TICKS(300));
         if (!audio_mic_open()) {
             break;
@@ -844,7 +1115,9 @@ void voice_init(void)
         s_voice_task = NULL;
         return;
     }
-    ESP_LOGI(TAG, "음성 기능 시작 (볼륨 %d%%, OpenAI 키 %s, 상시 호출어 %s, 메모 %d개)",
+    ESP_LOGI(TAG, "음성 기능 시작 (볼륨 %d%%, OpenAI 키 %s, 상시 호출어 %s, 메모 %d개, 남은 공간 %uKB)",
              audio_volume_get(), oai_key_is_set() ? "있음" : "없음", s_hotword ? "ON" : "OFF",
-             memo_store_count());
+             memo_store_count(), (unsigned)(memo_store_free_bytes() / 1024));
+    /* v0.4.8: "네, 말씀하세요!" 응답 캐시를 미리 준비해 둔다 (키·Wi-Fi가 준비된 뒤 동작) */
+    wake_cache_kick();
 }

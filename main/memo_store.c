@@ -1,8 +1,9 @@
-/* 음성메모 SPIFFS 저장소 (v0.4.0) */
+/* 음성메모 SPIFFS 저장소 (v0.4.0, v0.4.8 저장 실패 수정) */
 #include "memo_store.h"
 
 #include <dirent.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,18 +18,57 @@
 static const char *TAG = "memo";
 
 static bool s_mounted = false;
+static char s_last_err[96] = "";
 
+/* v0.4.8: 왜 저장에 실패했는지 화면·웹에서 바로 보이게 남긴다 */
+static void set_err(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_last_err, sizeof(s_last_err), fmt, ap);
+    va_end(ap);
+    ESP_LOGW(TAG, "%s", s_last_err);
+}
+
+const char *memo_store_last_error(void)
+{
+    return s_last_err;
+}
+
+/* SPIFFS 전체/사용 바이트. 실패하면 false */
+static bool spiffs_usage(size_t *total, size_t *used)
+{
+    if (esp_spiffs_info(MEMO_PARTITION, total, used) != ESP_OK) {
+        return false;
+    }
+    return true;
+}
+
+size_t memo_store_free_bytes(void)
+{
+    size_t total = 0, used = 0;
+    if (!spiffs_usage(&total, &used) || used > total) {
+        return 0;
+    }
+    return total - used;
+}
+
+size_t memo_store_total_bytes(void)
+{
+    size_t total = 0, used = 0;
+    if (!spiffs_usage(&total, &used)) {
+        return 0;
+    }
+    return total;
+}
+
+/* v0.4.8: SPIFFS에는 mkdir가 없다(esp_spiffs의 vfs_spiffs_mkdir는 ENOTSUP를 돌려준다).
+ * 그래서 폴더를 만들지 않고 마운트 뿌리(MEMO_DIR = /storage)에 바로 저장한다.
+ * v0.4.0~0.4.7은 여기서 mkdir 실패 → s_mounted=false → 메모 저장이 늘 -1(실패)이었다. */
 static bool ensure_dir(void)
 {
-    struct stat st;
-    if (stat(MEMO_DIR, &st) == 0) {
-        return true;
-    }
-    if (mkdir(MEMO_DIR, 0777) == 0 || errno == EEXIST) {
-        return true;
-    }
-    ESP_LOGW(TAG, "메모 폴더를 만들지 못했습니다 (%s, errno %d)", MEMO_DIR, errno);
-    return false;
+    /* 폴더가 필요 없으므로 마운트 여부만 확인한다 */
+    return s_mounted;
 }
 
 bool memo_store_init(void)
@@ -39,27 +79,26 @@ bool memo_store_init(void)
 
     esp_vfs_spiffs_conf_t conf = {
         .base_path = MEMO_MOUNT_POINT,
-        .partition_label = "storage",
-        .max_files = 5,
+        .partition_label = MEMO_PARTITION,
+        .max_files = 6,
         .format_if_mount_failed = true,
     };
     esp_err_t err = esp_vfs_spiffs_register(&conf);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "SPIFFS 마운트 실패 (%s): %s", MEMO_MOUNT_POINT, esp_err_to_name(err));
+        set_err("SPIFFS 마운트 실패 (%s)", esp_err_to_name(err));
         return false;
     }
 
     size_t total = 0, used = 0;
-    if (esp_spiffs_info(conf.partition_label, &total, &used) == ESP_OK) {
+    if (spiffs_usage(&total, &used)) {
         ESP_LOGI(TAG, "SPIFFS 마운트 완료: 전체 %u / 사용 %u 바이트", (unsigned)total, (unsigned)used);
     }
 
     s_mounted = true;
     if (!ensure_dir()) {
-        s_mounted = false;
-        esp_vfs_spiffs_unregister(conf.partition_label);
-        return false;
+        ESP_LOGW(TAG, "메모 저장소 마운트 상태를 확인하지 못했습니다");
     }
+    s_last_err[0] = '\0';
     return true;
 }
 
@@ -161,10 +200,19 @@ bool memo_store_get(int index, memo_info_t *out)
 
 int memo_store_save(const uint8_t *wav, size_t len, const char *text)
 {
-    if (!s_mounted || wav == NULL || len < 44) {
+    if (!s_mounted) {
+        /* 마운트가 한 번 실패했어도 다음 저장 때 다시 시도한다 */
+        if (!memo_store_init()) {
+            set_err("메모 저장소가 열리지 않았습니다");
+            return -1;
+        }
+    }
+    if (wav == NULL || len < 44) {
+        set_err("녹음 데이터가 비어 있습니다");
         return -1;
     }
-    if (!ensure_dir()) {
+    if (!ensure_dir()) { /* 마운트가 살아 있는지 확인 */
+        set_err("메모 저장소가 연결되어 있지 않습니다");
         return -1;
     }
 
@@ -178,21 +226,44 @@ int memo_store_save(const uint8_t *wav, size_t len, const char *text)
         }
         n--;
     }
+
+    /* v0.4.8: SPIFFS 남은 공간이 모자라면(예: 8초 WAV 256KB) 오래된 메모를 더 지워 확보한다 */
+    size_t total = 0, used = 0;
+    if (spiffs_usage(&total, &used)) {
+        const size_t need = len + MEMO_SPACE_HEADROOM;
+        for (int guard = 0; guard < 8 && n > 0 && used + need > total; guard++) {
+            remove_memo(ids[0]);
+            for (int i = 1; i < n; i++) {
+                ids[i - 1] = ids[i];
+            }
+            n--;
+            if (!spiffs_usage(&total, &used)) {
+                break;
+            }
+        }
+        if (total > 0 && used + need > total) {
+            set_err("저장 공간 부족 (%uKB 필요 / %uKB 남음)", (unsigned)(need / 1024),
+                    (unsigned)((used < total) ? (total - used) / 1024 : 0));
+            return -1;
+        }
+    }
+
     const int next_id = (n > 0) ? ids[n - 1] + 1 : 1;
 
     char path[64];
     if (!memo_store_path(next_id, "wav", path, sizeof(path))) {
+        set_err("메모 경로를 만들지 못했습니다");
         return -1;
     }
     FILE *fp = fopen(path, "wb");
     if (fp == NULL) {
-        ESP_LOGW(TAG, "메모 파일 쓰기 열기 실패: %s", path);
+        set_err("메모 파일 열기 실패: %s (errno %d)", path, errno);
         return -1;
     }
     const size_t w = fwrite(wav, 1, len, fp);
     const int cerr = fclose(fp);
     if (w != len || cerr != 0) {
-        ESP_LOGW(TAG, "메모 파일 쓰기 실패 (%u/%u)", (unsigned)w, (unsigned)len);
+        set_err("메모 파일 쓰기 실패 (%u/%u바이트, errno %d)", (unsigned)w, (unsigned)len, errno);
         remove(path);
         return -1;
     }
@@ -200,7 +271,9 @@ int memo_store_save(const uint8_t *wav, size_t len, const char *text)
     if (text != NULL && text[0] != '\0') {
         memo_store_set_text(next_id, text);
     }
-    ESP_LOGI(TAG, "음성메모 저장: id=%d, %u바이트", next_id, (unsigned)len);
+    s_last_err[0] = '\0';
+    ESP_LOGI(TAG, "음성메모 저장: id=%d, %u바이트 (남은 공간 %uKB)", next_id, (unsigned)len,
+             (unsigned)(memo_store_free_bytes() / 1024));
     return next_id;
 }
 
