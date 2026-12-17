@@ -224,6 +224,10 @@ static esp_err_t api_status_get(httpd_req_t *req)
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON *s = status_to_json();
     cJSON_AddItemToObject(o, "status", s);
+    /* v0.4.5 진단: 외부 연결이 막혔을 때 원인을 바로 가릴 수 있게 최상위에도 넣는다 */
+    cJSON_AddStringToObject(o, "weather_err", weather_last_error());
+    cJSON_AddStringToObject(o, "time_src", timesync_source());
+    cJSON_AddBoolToObject(o, "time_valid", timesync_valid());
     const esp_err_t err = send_json(req, o);
     cJSON_Delete(o);
     return err;
@@ -325,6 +329,7 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "rot_errors", (double)screen_rot_errors()); /* v0.4.3: 전송 실패 횟수 */
     cJSON_AddNumberToObject(o, "rot_last_err", screen_rot_last_error());   /* v0.4.3: 마지막 실패 esp_err_t */
     cJSON_AddNumberToObject(o, "rot_tile_max", (double)screen_rot_tile_max()); /* v0.4.3: 가장 큰 조각(bytes) */
+    cJSON_AddNumberToObject(o, "rot_csync_err", (double)screen_rot_csync_errors()); /* v0.4.5: PSRAM 캐시 동기화 실패 횟수 */
     cJSON_AddBoolToObject(o, "imu", autorot_available());
     {
         /* v0.4.1: 실기기에서 센서 축을 확인할 수 있게 마지막 가속도를 같이 내린다 */
@@ -336,6 +341,9 @@ static esp_err_t api_info_get(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "imu_az", ok ? (double)az : 0.0);
     }
     cJSON_AddBoolToObject(o, "weather_ok", weather_get(NULL, NULL));
+    cJSON_AddStringToObject(o, "weather_err", weather_last_error()); /* v0.4.5: 마지막 날씨 실패 사유 */
+    cJSON_AddStringToObject(o, "time_src", timesync_source());       /* v0.4.5: none|nvs|sntp|http */
+    cJSON_AddBoolToObject(o, "time_valid", timesync_valid());
     cJSON_AddNumberToObject(o, "vol", audio_volume_get());
     cJSON_AddBoolToObject(o, "oai_key_set", oai_key_is_set());
     cJSON_AddBoolToObject(o, "hotword", voice_hotword_get());

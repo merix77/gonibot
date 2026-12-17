@@ -1,16 +1,20 @@
 # 고니봇 (GoniBot) 펌웨어
 
 공릉동 정육점 「제일축산」 카운터에서 쓰는 ESP32-S3 데스크 로봇 **고니봇**의 펌웨어입니다.
-**v0.4.4**는 ① v0.4.0부터 0°에서도 작은 영역(`녹음` 버튼·하단 안내줄)이 점선으로 깨지던 문제와
-② 시계가 계속 `--:--`로 남던 문제를 고친 버전입니다.
+**v0.4.5**는 ① v0.4.4 실물 사진에서 `--:--` 바로 아래(날짜 자리)에 남은 흰 줄(이전 날짜 글씨의 아랫줄 잔상)의
+원인인 0° flush 경로의 PSRAM 캐시 동기화 누락을 고치고, ② 외부 인터넷이 늦게 열리는 망에서
+날씨·알림·시계가 빨리 돌아오도록 재시도 간격과 진단 필드를 보강한 버전입니다.
 
 - **화면**: 모든 무효화 영역을 **가로 전체 폭 밴드(480px)** 로 펼쳐 갱신합니다(`LV_EVENT_INVALIDATE_AREA`).
   flush 창은 항상 `x=0, w=480`, LVGL 이 50행 이하 밴드(480×50×2 = 48,000B = 드로우 버퍼 크기)로 나눕니다.
-  **0°에서는 어댑터 draw_bitmap 훅을 걸지 않아** v0.3.0에서 완벽했던 어댑터 기본 flush 경로를 그대로 탑니다.
-  90/180/270°로 전환할 때만 조각 회전 훅(`esp_lv_adapter_set_draw_bitmap_callbacks`)을 걸고, 0°로 돌아오면 뗍니다.
+  **모든 방향(0° 포함)에서 어댑터 draw_bitmap 훅을 유지**하며, 0°는 `color_map`(PSRAM 드로우 버퍼)을
+  `esp_cache_msync(C2M)` 로 PSRAM에 내려보낸 뒤 그대로 전송합니다(어댑터 0.8.0 기본 flush는 이 동기화를 하지 않음).
+  90/180/270°는 조각 회전 훅(`esp_lv_adapter_set_draw_bitmap_callbacks`)으로 회전 슬롯에 옮겨 담고 캐시 writeback 후 전송합니다.
 - **시각**: `weather.c`(open-meteo)·`status_client.c`(GitHub Gist)의 HTTPS 응답 `Date` 헤더를 파싱해
   아직 시각이 없으면 즉시 `settimeofday()`로 맞춥니다(SNTP가 막힌 망에서도 날씨가 뜨면 시계가 뜸).
-  SNTP 재요청 최소 간격은 5초 → **30초**로 늘려 응답 대기 중 재시작하지 않게 했습니다.
+  SNTP 재요청 최소 간격은 30초입니다. 시각 출처는 `/api/status`·`/api/info`의 `time_src`(none/nvs/sntp/http)로 보입니다.
+- **재시도·진단 (v0.4.5)**: 날씨는 실패하면 15초 뒤 재시도(연결 직후 3회) 뒤 30초 간격, 알림 폴링은 연결 직후 15초 간격
+  3회 빠른 재시도 뒤 1분 간격. `/api/status`·`/api/info`에 `weather_err`, `time_src`, `time_valid`, `rot_csync_err` 추가.
 - v0.4.3의 연분홍 화면 수정(조각 회전), v0.4.2의 시계 보강·날씨 줄 겹침 방지, v0.4.1의 축 보정·날씨 수신 수정,
   v0.4.0의 QMI8658 자동 회전·ES8311/ES7210 스피커/마이크·아침 브리핑 낭독·음성메모(Whisper STT)·"고니야" 호출어·
   원클릭 OTA 리다이렉트 수정을 그대로 담았습니다.
@@ -27,11 +31,11 @@
 | 프레임워크 | ESP-IDF **v5.5.5** + LVGL **9.6.1** |
 | 보드 패키지 | `waveshare/esp32_s3_touch_amoled_2_16` **2.0.2** (공식 BSP) |
 
-## 기능 (v0.4.4)
+## 기능 (v0.4.5)
 
 - **탁상시계 모드(기본)**: 작은 루나 눈 2개(깜빡임·시선 이동) + **140px 큰 디지털 시계(KST)** + `12월 17일 목요일` + `공릉동 5°C · 비` + 하단 안내 + **[녹음] 버튼**.
 - **마감·납품 알림 배지**: 상태줄 아래·작은 눈 위에 알약 배지(`마감 미입력 N`, `내일 납품 N건`, `오늘 일정 OK`). 배지를 누르면 상세 화면.
-  데이터: 비공개 Gist `gonibot-status.json` RAW를 **Wi-Fi 연결 직후 1회 + 5분마다** HTTPS로 폴링(실패 시 1분 뒤).
+  데이터: 비공개 Gist `gonibot-status.json` RAW를 **Wi-Fi 연결 직후 1회 + 5분마다** HTTPS로 폴링(실패 시 v0.4.5부터 연결 직후 15초 간격 3회 빠른 재시도 뒤 1분 간격).
   추가 선택 필드 `briefing_text`(아침 브리핑 글) / `briefing_audio_url`(WAV 주소)을 지원합니다.
 - **화면 방향 + 자동 회전 (v0.4.0)**:
   - 수동: 웹에서 `0° / 90° / 180° / 270°`. CO5300에 하드웨어 회전이 없어 LVGL flush 픽셀 회전 + 터치 좌표 역변환(서로 정확한 역함수)입니다.
@@ -42,12 +46,12 @@
     `ax<-0.6g → 0°`, `ax>+0.6g → 180°`, `ay>+0.6g → 90°`, `ay<-0.6g → 270°`로 매핑했습니다.
     90°/270°가 반대로 보이는 기기는 웹 **[90°↔270° 바꾸기]**(`/api/autorot?swap=1`, NVS `rot_swap`)로 뒤집습니다.
   - **v0.4.3 조각 회전 (draw_bitmap 훅)**: `esp_lv_adapter`가 행 압축·RGB565 바이트 스왑을 **마친 뒤**
-    넘겨주는 `color_map`(stride = `w*2`)만 씁니다. `0°`는 그대로 통과시키고,
+    넘겨주는 `color_map`(stride = `w*2`)만 씁니다. `0°`는 `esp_cache_msync(C2M)` 로 캐시를 내려보낸 뒤 그대로 전송하고(v0.4.5),
     `90/180/270°`는 조각을 순환 슬롯 3개(PSRAM 480×80×2 = 76,800 bytes)에 패널 좌표로 돌려 넣어
     `esp_cache_msync(C2M)` 후 **회전된 창 하나**로 전송합니다. 조각 하나는 LVGL 드로우 버퍼
     (480×50×2 = 48,000 bytes)를 넘지 않아 `max_transfer_sz`(460,800)에 걸리지 않고,
     전송 1회 : `trans_done` ISR 1회 : `flush_ready` 1회라는 어댑터 규약과도 정확히 맞습니다.
-    진단: `/api/status`의 `rot_frames`(내보낸 조각 수)·`rot_skips`·`rot_errors`·`rot_last_err`·`rot_tile_max`.
+    진단: `/api/status`·`/api/info`의 `rot_frames`(내보낸 조각 수)·`rot_skips`·`rot_errors`·`rot_last_err`·`rot_tile_max`·`rot_csync_err`.
 - **스피커(ES8311) · 마이크(ES7210) (v0.4.0)**:
   - `bsp_audio_codec_speaker_init()` / `bsp_audio_codec_microphone_init()`로 초기화(PA GPIO46은 BSP가 제어).
   - 볼륨 0~100%(NVS `vol`, 기본 70), [스피커 테스트 딩동], 16kHz/8bit~48kHz PCM WAV 스트리밍 재생(스테레오는 mono 다운믹스).

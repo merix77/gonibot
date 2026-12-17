@@ -41,10 +41,13 @@ static bool s_started = false;
 static bool s_synced = false;
 static int64_t s_last_save_us = 0;
 static int64_t s_last_kick_us = 0;
+/* v0.4.5: 진단용 시각 출처 — "none" | "nvs" | "sntp" | "http" */
+static const char *s_source = "none";
 
 static void sync_cb(struct timeval *tv)
 {
     s_synced = true;
+    s_source = "sntp";
     struct tm kst;
     const time_t t = (time_t)tv->tv_sec + KST_OFFSET_SEC;
     gmtime_r(&t, &kst);
@@ -169,6 +172,7 @@ bool timesync_set_from_http_date(const char *hdr)
     tv.tv_sec = epoch;
     settimeofday(&tv, NULL);
     s_synced = true;
+    s_source = "http";
     if (s_started) {
         sntp_set_sync_interval(STEADY_INTERVAL_MS); /* 맞췄으니 SNTP 재시도 간격을 되돌린다 */
     }
@@ -183,6 +187,11 @@ bool timesync_set_from_http_date(const char *hdr)
 bool timesync_synced(void)
 {
     return s_synced;
+}
+
+const char *timesync_source(void)
+{
+    return timesync_valid() ? s_source : "none";
 }
 
 bool timesync_valid(void)
@@ -223,6 +232,7 @@ void timesync_restore(void)
     memset(&tv, 0, sizeof(tv));
     tv.tv_sec = (time_t)epoch;
     settimeofday(&tv, NULL);
+    s_source = "nvs";
 
     struct tm kst;
     const time_t t = (time_t)epoch + KST_OFFSET_SEC;

@@ -14,3 +14,6 @@ bool weather_get(int *temp_c, int *code);
 
 /* WMO 코드 → 한국어 ("맑음", "비" …) */
 const char *weather_code_kr(int code);
+
+/* v0.4.5: 진단용 마지막 실패 사유 ("", "connect: …", "HTTP 502 len 0", "parse: …") */
+const char *weather_last_error(void);

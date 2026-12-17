@@ -6,14 +6,20 @@
 #include "lvgl.h"
 
 /*
- * 화면 방향 0° / 90° / 180° / 270°  (v0.4.4: 0°는 어댑터 기본 경로 + 전체 폭 밴드)
+ * 화면 방향 0° / 90° / 180° / 270°  (v0.4.5: 모든 방향 draw_bitmap 훅 + 캐시 writeback + 전체 폭 밴드)
+ *
+ * v0.4.5:
+ *   - 0°에서도 esp_lv_adapter draw_bitmap 훅을 유지한다. 0° 분기는 color_map(LVGL 드로우 버퍼,
+ *     PSRAM)의 캐시를 esp_cache_msync(C2M)로 먼저 내려보낸 뒤 esp_lcd_panel_draw_bitmap으로
+ *     전송한다. v0.4.4의 어댑터 기본 flush(lvgl_bridge_v9.c display_bridge_v9_flush_default)는
+ *     color_map에 esp_cache_msync를 하지 않아, 480×44 밴드가 SPI 32,768B 청크 경계에 걸칠 때
+ *     꼬리 줄에 이전 화면(날짜 글씨 아래줄)이 남았다.
  *
  * v0.4.4:
  *   - LV_EVENT_INVALIDATE_AREA 에서 모든 무효화 영역을 가로 전체(0..479)로 펼친다.
  *     → flush 창은 항상 x=0, w=480, 50행 이하 밴드(480×50×2 = 48,000B = 드로우 버퍼 크기).
  *     → 좁은 부분 창(w<480)에서 생기던 0° 깨짐(녹음 버튼·하단 안내줄)이 생길 여지를 없앤다.
- *   - 0°에서는 esp_lv_adapter draw_bitmap 훅을 걸지 않아 v0.3.0과 같은 어댑터 기본 flush 를 탄다.
- *     90/180/270°로 전환할 때만 훅을 걸고(조각 회전), 0°로 돌아오면 뗀다.
+ *   - (v0.4.4 이력) 0°에서는 훅을 떼어 어댑터 기본 flush를 탔으나, v0.4.5에서 다시 유지한다.
  *
  * 이 보드의 AMOLED 컨트롤러 CO5300(QSPI)은 esp_lv_adapter가 회전을 적용하지 않는
  * 인터페이스(ESP_LV_ADAPTER_PANEL_IF_OTHER)이고, BSP의 bsp_display_rotation_set()도
@@ -71,3 +77,4 @@ uint32_t screen_rot_skips(void);       /* 슬롯에 안 들어가 건너뛴 조�
 uint32_t screen_rot_errors(void);      /* esp_lcd_panel_draw_bitmap 실패 횟수 */
 int screen_rot_last_error(void);       /* 마지막 실패 esp_err_t (0 = 없음) */
 uint32_t screen_rot_tile_max(void);    /* 지금까지 본 가장 큰 조각 (bytes) */
+uint32_t screen_rot_csync_errors(void); /* v0.4.5: esp_cache_msync 실패 횟수 */

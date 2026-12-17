@@ -11,9 +11,13 @@
  *  어댑터의 flush 완료 규약(전송 1회 : trans_done ISR 1회 : flush_ready 1회)이
  *  정확히 맞아떨어지는, 어댑터가 원래 쓰는 경로와 같은 모양이다.
  *
- *    - rot == 0 : 어댑터가 넘겨준 color_map(행 압축 + RGB565 바이트 스왑 완료, stride = w*2)을
- *                 그대로 esp_lcd_panel_draw_bitmap(panel, x1,y1,x2,y2, color_map)에 넘긴다.
- *                 v0.3.0에서 한 픽셀도 깨지지 않고 동작했던 바로 그 경로다.
+ *    - rot == 0 : 어댑터가 넘겨준 color_map(행 압축 + RGB565 바이트 스왑 완료, stride = w*2)의
+ *                 PSRAM 캐시를 esp_cache_msync(C2M)로 먼저 내려보낸 뒤
+ *                 esp_lcd_panel_draw_bitmap(panel, x1,y1,x2,y2, color_map)에 넘긴다.
+ *                 v0.4.5: v0.4.4는 0°에서 훅을 아예 떼고 어댑터 기본 flush(esp_cache_msync 없음,
+ *                 lvgl_bridge_v9.c display_bridge_v9_flush_default)를 타서, 480×44 밴드가
+ *                 SPI 32,768B 청크 경계에 걸릴 때 꼬리 줄(이전 화면의 날짜 글씨 아래줄)이
+ *                 그대로 남았다. 이제 0°에서도 훅을 유지해 반드시 캐시를 넘긴 뒤 보낸다.
  *    - rot != 0 : 같은 color_map을 순환 슬롯 3개(PSRAM, 480×80×2 = 76,800 bytes) 중 하나에
  *                 '패널 좌표'로 돌려 넣고, 회전된 창(pa)으로 한 번만 전송한다.
  *                 슬롯은 CPU가 쓴 뒤 esp_cache_msync(C2M)로 PSRAM 캐시를 넘겨 준다.
@@ -71,7 +75,7 @@ static bool s_rgb565 = false;
 static bool s_auto_rot = true;
 static bool s_rot_swap = false; /* v0.4.1: 자동 회전 90°↔270° 반전 (기기별 장착 방향 보정) */
 static bool s_ready = false;    /* 회전/무효화 훅이 준비됨 */
-static bool s_hook_on = false;  /* v0.4.4: 지금 어댑터 draw_bitmap 훅이 걸려 있는지 (0°에서는 끈다) */
+static bool s_hook_on = false;  /* v0.4.5: 어댑터 draw_bitmap 훅이 걸려 있는지 (0° 포함 항상) */
 
 static uint16_t *s_slot[ROT_SLOTS]; /* 회전 결과를 담는 순환 슬롯 (패널 바이트 순서) */
 static int s_slot_next = 0;
@@ -242,7 +246,10 @@ static bool ensure_slots(void)
     return true;
 }
 
-/* CPU가 PSRAM 슬롯에 쓴 내용을 DMA가 읽을 수 있게 캐시를 넘긴다 */
+static uint32_t s_csync_errors = 0; /* /api/info 진단: 캐시 동기화 실패 횟수 */
+
+/* CPU가 PSRAM 버퍼(회전 슬롯 또는 LVGL 드로우 버퍼 color_map)에 쓴 내용을 DMA가 읽을 수 있게 캐시를 넘긴다.
+   내부 SRAM이면 아무 일도 하지 않는다. */
 static void slot_cache_writeback(const void *buf, size_t bytes)
 {
     if (buf == NULL || bytes == 0 || !esp_ptr_external_ram(buf)) {
@@ -254,7 +261,11 @@ static void slot_cache_writeback(const void *buf, size_t bytes)
     size = (size + ROT_CACHE_LINE - 1) & ~(size_t)(ROT_CACHE_LINE - 1);
     const esp_err_t err = esp_cache_msync((void *)aligned, size, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "회전 슬롯 캐시 동기화 실패: %s", esp_err_to_name(err));
+        s_csync_errors++;
+        if (s_csync_errors == 1 || (s_csync_errors % 100) == 0) {
+            ESP_LOGW(TAG, "드로우 버퍼 캐시 동기화 실패: %s (누적 %u회)", esp_err_to_name(err),
+                     (unsigned)s_csync_errors);
+        }
     }
 }
 
@@ -350,8 +361,10 @@ static esp_err_t draw_bitmap_cb(lv_display_t *disp, esp_lcd_panel_handle_t panel
         s_tile_max = (uint32_t)bytes;
     }
 
-    /* 0°: 조각을 그대로 넘긴다 (v0.3.0과 같은 경로, 회전 없음) */
+    /* 0°: 조각을 그대로 넘긴다. 단, 어댑터 기본 flush 와 달리 PSRAM 드로우 버퍼(color_map)의
+       캐시부터 PSRAM으로 내려보낸 뒤 전송한다 (v0.4.5: 청크 경계 꼬리 줄 잔상 제거). */
     if (rot == 0) {
+        slot_cache_writeback(color_map, bytes);
         const esp_err_t err = esp_lcd_panel_draw_bitmap(panel, x_start, y_start, x_end, y_end,
                                                         color_map);
         if (err != ESP_OK) {
@@ -406,9 +419,12 @@ static esp_err_t draw_bitmap_cb(lv_display_t *disp, esp_lcd_panel_handle_t panel
 /* ---------------- 어댑터 flush 훅 등록/해제 ---------------- */
 
 /*
- * v0.4.4: 0°에서는 어댑터 draw_bitmap 훅을 **걸지 않는다**.
- * 그러면 flush 는 v0.3.0에서 픽셀 하나도 깨지지 않았던 어댑터 기본 경로를 그대로 탄다.
- * 90/180/270°로 갈 때만 훅을 걸고(조각 회전), 0°로 돌아오면 다시 뗀다.
+ * v0.4.5: draw_bitmap 훅은 **모든 방향(0° 포함)** 에서 유지한다.
+ *   - 0°  : color_map 캐시를 PSRAM으로 내려보낸 뒤 그대로 패널에 전송 (회전 없음)
+ *   - 90/180/270°: color_map을 회전 슬롯에 옮겨 담고 캐시를 내려보낸 뒤 전송
+ * v0.4.4는 0°에서 훅을 떼어 어댑터 기본 flush를 탔는데, 그 경로(lvgl_bridge_v9.c
+ * display_bridge_v9_flush_default)는 color_map에 esp_cache_msync를 하지 않는다.
+ * (v8 브리지의 partial 경로는 display_cache_msync_range(color_map,...)를 한다.)
  */
 static void rot_set_hook(bool on)
 {
@@ -426,7 +442,7 @@ static void rot_set_hook(bool on)
         return;
     }
     s_hook_on = on;
-    ESP_LOGI(TAG, "화면 flush 경로 → %s", on ? "회전 훅(조각 회전)" : "어댑터 기본 경로(0°, v0.3.0과 동일)");
+    ESP_LOGI(TAG, "화면 flush 경로 → %s", on ? "draw_bitmap 훅(0° 캐시 writeback + 회전 조각)" : "어댑터 기본 경로");
 }
 
 /* ---------------- 터치 ---------------- */
@@ -491,19 +507,23 @@ void screen_rot_init(lv_display_t *disp)
         ESP_LOGW(TAG, "터치 입력 장치를 찾지 못했습니다");
     }
 
-    if (s_rgb565 && s_rot != 0) {
-        if (!ensure_slots()) {
-            ESP_LOGW(TAG, "회전 슬롯이 없어 0°로 시작합니다");
-            s_rot = 0;
-        } else {
-            rot_set_hook(true);
-            if (!s_hook_on) {
-                s_rot = 0; /* 훅을 못 걸면 회전을 끄고 0° 기본 경로로 */
+    if (s_rgb565) {
+        /* v0.4.5: 0°도 훅을 건다 (color_map 캐시 writeback 후 전송) */
+        rot_set_hook(true);
+        if (s_rot != 0) {
+            if (!ensure_slots()) {
+                ESP_LOGW(TAG, "회전 슬롯이 없어 0°로 시작합니다");
+                s_rot = 0;
+            } else if (!s_hook_on) {
+                s_rot = 0; /* 훅을 못 걸면 회전을 끄고 0°으로 */
             }
+        }
+        if (!s_hook_on && s_rot == 0) {
+            ESP_LOGW(TAG, "draw_bitmap 훅을 걸지 못했습니다 — 회전 불가, 0° 기본 flush로 동작");
         }
     }
 
-    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (v0.4.4: 0°는 어댑터 기본 flush + 전체 폭 밴드, 터치 래퍼 %s)",
+    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (v0.4.5: 전체 폭 밴드 + 모든 방향 draw_bitmap 훅·캐시 writeback, 터치 래퍼 %s)",
              s_rot, s_auto_rot ? "ON" : "OFF", s_rot_swap ? " · 좌우 반전" : "",
              s_orig_read != NULL ? "설치" : "없음");
 }
@@ -521,12 +541,13 @@ bool screen_rot_set(int deg)
             ESP_LOGW(TAG, "회전 슬롯이 없어 화면 방향을 바꾸지 않습니다");
             return false;
         }
-        rot_set_hook(true);
-        if (!s_hook_on) {
+    }
+    rot_set_hook(true); /* v0.4.5: 0°도 훅 유지 */
+    if (s_hook_on == false) {
+        ESP_LOGW(TAG, "draw_bitmap 훅이 없어 화면 방향을 바꾸지 않습니다");
+        if (deg != 0) {
             return false;
         }
-    } else {
-        rot_set_hook(false);
     }
     if (!rot_save_nvs(deg)) {
         ESP_LOGW(TAG, "화면 방향을 NVS에 저장하지 못했습니다");
@@ -603,12 +624,10 @@ bool screen_rot_set_auto(int deg)
         if (!ensure_slots()) {
             return false;
         }
-        rot_set_hook(true);
-        if (!s_hook_on) {
-            return false;
-        }
-    } else {
-        rot_set_hook(false);
+    }
+    rot_set_hook(true); /* v0.4.5: 0°도 훅 유지 */
+    if (!s_hook_on && deg != 0) {
+        return false;
     }
     s_rot = deg;
     ui_redraw_all();
@@ -634,6 +653,11 @@ uint32_t screen_rot_errors(void)
 int screen_rot_last_error(void)
 {
     return s_last_err;
+}
+
+uint32_t screen_rot_csync_errors(void)
+{
+    return s_csync_errors;
 }
 
 uint32_t screen_rot_tile_max(void)

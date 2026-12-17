@@ -1,7 +1,7 @@
 /*
  * 마감·납품 알림 상태 클라이언트 (비공개 Gist JSON 폴링)
  *
- * - Wi-Fi 연결 직후 1회 + 5분마다 폴링 (실패하면 1분 뒤)
+ * - Wi-Fi 연결 직후 1회 + 5분마다 폴링 (실패하면 v0.4.5: 15초씩 최대 3회 빠른 재시도, 그 뒤 1분)
  * - esp_http_client + esp_crt_bundle(HTTPS) + cJSON으로 최소 요약만 읽는다.
  */
 #include "status_client.h"
@@ -29,6 +29,8 @@ static const char *TAG = "status";
 
 #define REFRESH_OK_MS   (5 * 60 * 1000)
 #define REFRESH_ERR_MS  (60 * 1000)
+#define REFRESH_ERR_FAST_MS (15 * 1000) /* v0.4.5: 연결 직후 첫 실패는 15초 뒤에 빨리 다시 */
+#define FAST_RETRIES    3               /* v0.4.5: 그 빠른 재시도를 최대 이 횟수만큼 */
 #define WAIT_WIFI_MS    1000
 #define WAIT_STEP_MS    500
 #define BODY_MAX        3072
@@ -366,23 +368,33 @@ static void status_task(void *arg)
 {
     (void)arg;
     bool was_connected = false;
+    int fail_streak = 0; /* v0.4.5: 연결 뒤 연속 실패 횟수 */
 
     while (true) {
         if (wifi_mgr_state() != WIFI_MGR_CONNECTED) {
             was_connected = false;
+            fail_streak = 0;
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WAIT_WIFI_MS));
             continue;
         }
         if (!was_connected) {
             was_connected = true;
+            fail_streak = 0;
             /* IP를 받은 직후에는 DNS가 아직일 수 있어 조금 기다린다 */
             vTaskDelay(pdMS_TO_TICKS(1500));
         }
 
         const bool ok = fetch_once();
+        if (ok) {
+            fail_streak = 0;
+        } else {
+            fail_streak++;
+        }
 
-        /* 성공 5분, 실패 1분. 새로고침 요청이 오거나 Wi-Fi가 끊기면 일찍 깬다 */
-        const uint32_t wait_ms = ok ? REFRESH_OK_MS : REFRESH_ERR_MS;
+        /* 성공 5분. 실패는 v0.4.5부터 연결 직후 15초 간격으로 최대 3회 빠르게 재시도하고
+           (DNS·인터넷이 늦게 열릴 때 바로 복구), 그 뒤에는 1분 간격으로 계속 시도한다 */
+        const uint32_t wait_ms = ok ? REFRESH_OK_MS :
+                                 (fail_streak <= FAST_RETRIES ? REFRESH_ERR_FAST_MS : REFRESH_ERR_MS);
         uint32_t slept = 0;
         while (slept < wait_ms) {
             if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WAIT_STEP_MS)) > 0) {

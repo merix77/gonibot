@@ -35,10 +35,23 @@ static const char *TAG = "weather";
 
 #define REFRESH_OK_S   (20 * 60)
 #define REFRESH_ERR_S  (15) /* v0.4.1: 부팅 직후 실패해도 15초 뒤 다시 시도 */
+#define REFRESH_ERR_SLOW_S (30) /* v0.4.5: 빠른 재시도 3회를 넘긴 뒤에는 30초마다 */
+#define FAST_RETRIES   3    /* v0.4.5: Wi-Fi 연결 직후 실패하면 15초 간격으로 이 횟수만큼 빨리 재시도 */
 #define WAIT_WIFI_MS   2000
 
 static volatile int s_temp_x10 = 0;
 static volatile int s_code = -1; /* -1 = 아직 값 없음 */
+
+/* v0.4.5: /api/info·/api/status 진단용 마지막 실패 사유 (성공하면 빈 문자열) */
+static char s_last_err[48] = "";
+const char *weather_last_error(void)
+{
+    return s_last_err;
+}
+static void set_err(const char *msg)
+{
+    snprintf(s_last_err, sizeof(s_last_err), "%s", (msg == NULL) ? "" : msg);
+}
 
 static bool s_task_started = false;
 
@@ -139,6 +152,7 @@ static bool fetch_once(void)
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (cli == NULL) {
         ESP_LOGW(TAG, "HTTP 클라이언트 생성 실패");
+        set_err("client init failed");
         return false;
     }
 
@@ -183,10 +197,12 @@ static bool fetch_once(void)
             }
         } else {
             ESP_LOGW(TAG, "날씨 응답 status=%d len=%d", status, len);
+            snprintf(s_last_err, sizeof(s_last_err), "HTTP %d len %d", status, len);
         }
         esp_http_client_close(cli);
     } else {
         ESP_LOGW(TAG, "날씨 요청 실패 (연결): %s", esp_err_to_name(open_err));
+        snprintf(s_last_err, sizeof(s_last_err), "connect: %s", esp_err_to_name(open_err));
     }
     esp_http_client_cleanup(cli);
 
@@ -194,7 +210,10 @@ static bool fetch_once(void)
         s_temp_x10 = (int)lroundf(temp * 10.0f);
         s_code = code;
         ok = true;
+        s_last_err[0] = '\0';
         ESP_LOGI(TAG, "공릉동 %.1f℃ · %s (code %d)", (double)temp, weather_code_kr(code), code);
+    } else if (s_last_err[0] == '\0') {
+        snprintf(s_last_err, sizeof(s_last_err), "parse: no current data");
     }
     return ok;
 }
@@ -203,11 +222,18 @@ static void weather_task(void *arg)
 {
     (void)arg;
     bool first = true;
+    int fail_streak = 0; /* v0.4.5: Wi-Fi 연결 후 연속 실패 횟수 */
+    bool was_conn = false;
 
     while (true) {
         if (wifi_mgr_state() != WIFI_MGR_CONNECTED) {
+            was_conn = false;
             vTaskDelay(pdMS_TO_TICKS(WAIT_WIFI_MS));
             continue;
+        }
+        if (!was_conn) {
+            was_conn = true;
+            fail_streak = 0; /* 새로 연결되면 빠른 재시도 횟수를 채운다 */
         }
         if (first) {
             /* IP를 받은 직후에는 DNS가 아직일 수 있어 조금 기다린다 */
@@ -215,7 +241,17 @@ static void weather_task(void *arg)
             first = false;
         }
         const bool ok = fetch_once();
-        vTaskDelay(pdMS_TO_TICKS((ok ? REFRESH_OK_S : REFRESH_ERR_S) * 1000));
+        if (ok) {
+            fail_streak = 0;
+            vTaskDelay(pdMS_TO_TICKS(REFRESH_OK_S * 1000));
+            continue;
+        }
+        fail_streak++;
+        /* v0.4.5: 실패 뒤 최소 15초. 연결 직후 빠른 재시도 3회까지는 15초,
+           그 뒤에도 성공할 때까지 30초 간격으로 계속 시도한다 (영구 포기하지 않음) */
+        const int wait_s = (fail_streak <= FAST_RETRIES) ? REFRESH_ERR_S : REFRESH_ERR_SLOW_S;
+        ESP_LOGW(TAG, "날씨 재시도 %d/∞ — %d초 뒤 (%s)", fail_streak, wait_s, s_last_err);
+        vTaskDelay(pdMS_TO_TICKS(wait_s * 1000));
     }
 }
 

@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.4.4</div>
+    <div class="tag" id="ver">v0.4.5</div>
   </header>
 
   <div class="card">
@@ -61,20 +61,20 @@
   </div>
 
   <div class="card">
-    <h2>v0.4.4 화면 깨짐 수정 + 시계 시간 동기화</h2>
+    <h2>v0.4.5 --:-- 아래 날짜 잔상(흰 줄) 수정</h2>
     <ul>
-      <li><b>0° 부분 갱신 깨짐 수정</b>: v0.4.0부터 <code>녹음</code> 버튼·하단 안내줄처럼 작은 영역만 다시 그릴 때
-        점선·사선으로 깨지던 문제를 고쳤습니다. 이제 화면을 다시 그릴 때는 <b>항상 가로 전체 폭 밴드(480px)</b>로만
-        갱신하고, 0°에서는 어댑터의 기본 flush 경로(v0.3.0에서 완벽했던 경로)를 그대로 씁니다.
-        90/180/270°로 돌릴 때만 조각 회전 훅을 겁니다.</li>
-      <li><b>시계 <code>--:--</code> 완전 해결</b>: 날씨(open-meteo)·상태(GitHub Gist) HTTPS 응답의 <code>Date</code> 헤더로
-        시각을 즉시 맞추는 백업 경로를 넣었습니다. SNTP(UDP 123)가 막혀도 날씨가 뜨는 순간 시계도 뜹니다.
-        SNTP 재요청 간격은 30초로 늘려 응답을 기다리게 했습니다.</li>
-      <li>v0.4.3의 연분홍 화면 수정, v0.4.2의 시계 보강·날씨 줄 겹침 방지, v0.4.1의 축 보정, v0.4.0의
+      <li><b>날짜 자리 흰 줄 제거</b>: v0.4.4에서 <code>--:--</code> 바로 아래에 남던 짧은 흰 줄은 이전에 그렸던 날짜 글씨
+        아래줄이 남은 잔상이였습니다. 0° 화면 전송 전에 LVGL 드로우 버퍼(PSRAM)의 캐시를 반드시 PSRAM으로 내려보내도록
+        고쳤습니다 (v0.4.4는 어댑터 기본 flush를 타서 이 캐시 동기화가 빠져 있었습니다).</li>
+      <li><b>외부 연결이 늦게 열려도 빨리 복구</b>: 날씨는 실패하면 15초 뒤 재시도(연결 직후 3회) 뒤 30초 간격,
+        상태 알림은 연결 직후 실패하면 15초 간격으로 최대 3회 빠르게 다시 시도합니다.</li>
+      <li><b>진단 강화</b>: <code>/api/status</code>·<code>/api/info</code>에 <code>weather_err</code>·<code>time_src</code>·
+        <code>time_valid</code>·<code>rot_csync_err</code>를 추가했습니다.</li>
+      <li>v0.4.4의 전체 폭 밴드 갱신·HTTP Date 시계 동기화, v0.4.3의 연분홍 화면 수정, v0.4.0의
         스피커/마이크·브리핑·음성메모·&quot;고니야&quot;는 그대로입니다.</li>
     </ul>
     <div class="warn">
-      <b>v0.4.0~v0.4.3에서 업데이트:</b> 웹페이지의 <b>GitHub 최신 버전으로 업데이트</b> 버튼 한 번이면 됩니다.<br>
+      <b>v0.4.0~v0.4.4에서 업데이트:</b> 웹페이지의 <b>GitHub 최신 버전으로 업데이트</b> 버튼 한 번이면 됩니다.<br>
       v0.1.0~v0.3.0에서 원클릭 OTA가 실패하는 보드는 아래 USB 설치(웹 플래셔)로 한 번 올려 주세요. 그 뒤부터는 원클릭 OTA가 정상 동작합니다.
     </div>
   </div>
@@ -129,7 +129,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.4.4 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.4.5 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 
