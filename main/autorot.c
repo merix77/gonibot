@@ -1,4 +1,4 @@
-/* QMI8658 가속도 기반 자동 화면 회전 태스크 (v0.4.0) */
+/* QMI8658 가속도 기반 자동 화면 회전 태스크 (v0.4.0, v0.4.1 축 보정) */
 #include "autorot.h"
 
 #include <math.h>
@@ -19,25 +19,55 @@ static const char *TAG = "autorot";
 static bool s_imu_ok = false;
 static TaskHandle_t s_task = NULL;
 
-/* 중력 방향 → 화면 방향(도). 판단 불가(평평하거나 대각선)면 -1 */
+/* /api/status 에서 축을 확인할 수 있게 마지막 가속도를 남긴다 (g 단위) */
+static volatile float s_ax = 0.0f;
+static volatile float s_ay = 0.0f;
+static volatile float s_az = 0.0f;
+static volatile bool s_accel_valid = false;
+
+/* 중력 방향 → 화면 방향(도). 판단 불가(평평하거나 대각선)면 -1
+ *
+ * v0.4.1 실측 기준 (보드: Waveshare ESP32-S3-Touch-AMOLED-2.16):
+ *   - 스피커 구멍을 위로 세운 정방향에서 ax ≈ -1.0g  → 센서 +X가 본체 아래쪽
+ *     (v0.4.0은 이 값을 270°로 읽어 정방향에서 화면이 반시계로 누웠다)
+ *   - 평평하게 눕히면 az ≈ +1.0g → 센서 +Z가 화면 바깥 → 오른손 좌표계에서 +Y가 본체 오른쪽
+ *   - 본체를 반시계 90°(스피커가 왼쪽) 돌리면 중력이 +Y → screen_rot 90°가 정면
+ *     (90°는 패널 윗변이 오른쪽으로 가는 회전 = 본체를 반시계 90° 돌렸을 때 정면)
+ *   - 본체를 시계 90°(스피커가 오른쪽) 돌리면 중력이 -Y → 270°
+ */
 static int classify(float ax, float ay)
 {
-    if (fabsf(ay) >= fabsf(ax)) {
-        if (ay > AUTOROT_ENTER_G) {
-            return 0;
+    if (fabsf(ax) >= fabsf(ay)) {
+        if (ax < -AUTOROT_ENTER_G) {
+            return 0; /* 정방향 (스피커 위) */
         }
-        if (ay < -AUTOROT_ENTER_G) {
-            return 180;
+        if (ax > AUTOROT_ENTER_G) {
+            return 180; /* 거꾸로 (스피커 아래) */
         }
     } else {
-        if (ax > AUTOROT_ENTER_G) {
-            return 90;
+        if (ay > AUTOROT_ENTER_G) {
+            return 90; /* 본체를 반시계 90° (스피커 왼쪽) */
         }
-        if (ax < -AUTOROT_ENTER_G) {
-            return 270;
+        if (ay < -AUTOROT_ENTER_G) {
+            return 270; /* 본체를 시계 90° (스피커 오른쪽) */
         }
     }
     return -1;
+}
+
+/* 기기별 장착 방향이 달라 90°/270°가 반대로 보일 때 쓰는 보정 */
+static int apply_swap(int deg)
+{
+    if (!screen_rot_swap_get()) {
+        return deg;
+    }
+    if (deg == 90) {
+        return 270;
+    }
+    if (deg == 270) {
+        return 90;
+    }
+    return deg;
 }
 
 static void autorot_task(void *arg)
@@ -49,13 +79,17 @@ static void autorot_task(void *arg)
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(AUTOROT_PERIOD_MS));
 
-        if (!screen_rot_auto_get()) {
-            pending = -1;
-            continue;
-        }
-
         float ax = 0, ay = 0, az = 0;
         if (qmi8658_read_accel(&ax, &ay, &az) != ESP_OK) {
+            continue;
+        }
+        s_ax = ax;
+        s_ay = ay;
+        s_az = az;
+        s_accel_valid = true;
+
+        if (!screen_rot_auto_get()) {
+            pending = -1;
             continue;
         }
 
@@ -67,7 +101,7 @@ static void autorot_task(void *arg)
             continue;
         }
 
-        const int wanted = classify(ax, ay);
+        const int wanted = apply_swap(classify(ax, ay));
         if (wanted < 0 || wanted == cur) {
             pending = -1;
             continue;
@@ -108,4 +142,21 @@ void autorot_start(void)
 bool autorot_available(void)
 {
     return s_imu_ok;
+}
+
+bool autorot_get_accel(float *ax, float *ay, float *az)
+{
+    if (!s_accel_valid) {
+        return false;
+    }
+    if (ax != NULL) {
+        *ax = s_ax;
+    }
+    if (ay != NULL) {
+        *ay = s_ay;
+    }
+    if (az != NULL) {
+        *az = s_az;
+    }
+    return true;
 }

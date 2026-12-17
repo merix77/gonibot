@@ -39,6 +39,7 @@ static bool s_rgb565 = false;
 static bool s_auto_rot = true;
 static uint8_t *s_slot[ROT_SLOTS];
 static int s_slot_next = 0;
+static bool s_rot_swap = false; /* v0.4.1: 자동 회전 90°↔270° 반전 (기기별 장착 방향 보정) */
 
 static bool rot_valid(int deg)
 {
@@ -76,6 +77,60 @@ static bool rot_save_nvs(int deg)
     }
     nvs_close(h);
     return ok;
+}
+
+static bool rot_swap_load_nvs(void)
+{
+    uint8_t v = 0;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, NVS_KEY_ROT_SWAP, &v) != ESP_OK) {
+            v = 0;
+        }
+        nvs_close(h);
+    }
+    return v != 0;
+}
+
+static bool rot_swap_save_nvs(bool on)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t e = nvs_set_u8(h, NVS_KEY_ROT_SWAP, on ? 1 : 0);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+/* CO5300(QSPI)는 부분 갱신 영역이 2픽셀 정렬(x1·y1 짝수, x2·y2 홀수)이어야 한다.
+   BSP도 같은 규칙의 rounder를 등록하지만, BSP 설정이 바뀌어도 회전이 깨지지 않도록
+   여기서 한 번 더 맞춘다 (480이 짝수라 회전 후 패널 좌표 정렬도 그대로 유지된다). */
+static void align_area_cb(lv_event_t *e)
+{
+    lv_area_t *a = (lv_area_t *)lv_event_get_param(e);
+    if (a == NULL) {
+        return;
+    }
+    a->x1 &= ~1;
+    a->y1 &= ~1;
+    a->x2 |= 1;
+    a->y2 |= 1;
+    if (a->x1 < 0) {
+        a->x1 = 0;
+    }
+    if (a->y1 < 0) {
+        a->y1 = 0;
+    }
+    if (a->x2 > ROT_N - 1) {
+        a->x2 = ROT_N - 1;
+    }
+    if (a->y2 > ROT_N - 1) {
+        a->y2 = ROT_N - 1;
+    }
 }
 
 static bool auto_rot_load_nvs(void)
@@ -123,7 +178,12 @@ static bool ensure_slots(void)
     return true;
 }
 
-/* LVGL flush 콜백 래퍼 */
+/**
+ * @brief LVGL flush 콜백 래퍼 (v0.4.1 stride 수정)
+ *
+ * 어댑터는 pa 폭 기준으로 행을 압축하므로 회전 결과를 packed로 쓰고
+ * 호출 동안만 buf stride를 dst_w*2로 맞춘다.
+ */
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
     const int rot = s_rot;
@@ -174,10 +234,25 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
         dst_h = w;
     }
 
-    /* 어댑터는 행 간격을 src_stride(=w*2)로 보고 dst_w*2로 압축한다.
-       - src_stride > dst_w*2 : 어댑터가 memmove로 압축하므로 우리도 src_stride 간격으로 기록
-       - src_stride <= dst_w*2: 어댑터가 손대지 않으므로 dst_w*2 간격으로 기록 */
-    const int dst_stride = (src_stride > dst_w * 2) ? src_stride : (dst_w * 2);
+    /* 회전 후 패널 영역은 2픽셀 정렬이어야 한다 (논리 영역이 정렬돼 있으면 90°/180°/270°
+       변환에서도 유지된다: 0..479가 짝수 폭이고 N-1-홀수 = 짝수). */
+    if ((pa.x1 & 1) || (pa.y1 & 1) || !(pa.x2 & 1) || !(pa.y2 & 1)) {
+        static int s_warned = 0;
+        if (s_warned < 3) {
+            s_warned++;
+            ESP_LOGW(TAG, "flush 영역이 2픽셀 정렬이 아님: pa(%d,%d)-(%d,%d)", (int)pa.x1,
+                     (int)pa.y1, (int)pa.x2, (int)pa.y2);
+        }
+    }
+
+    /* 회전 결과는 항상 dst_w*2 간격(packed)으로 채운다.
+       esp_lv_adapter의 compact_stride_to_packed()는 disp->buf_act->header.stride를
+       '원본 행 간격'으로 보고 pa 폭(dst_w) 기준으로 행을 memmove 압축한다. LVGL은 flush 영역
+       폭에 맞춰 드로우 버퍼를 다시 만들기 때문에(header.stride = w*2) 회전 후 폭이 원래 폭과
+       다르면(=부분 영역 w != h) 그 값이 dst_w*2와 어긋나 줄무늬·잔상이 생긴다.
+       그래서 s_orig_flush 호출 동안만 header.stride를 dst_w*2로 맞추고 곧 되돌린다.
+       (압축은 s_orig_flush 진입부에서 동기로 끝나므로 되돌려도 안전하다) */
+    const int dst_stride = dst_w * 2;
     if ((size_t)dst_h * (size_t)dst_stride > (size_t)ROT_SLOT_BYTES) {
         s_orig_flush(disp, area, px_map);
         return;
@@ -208,7 +283,14 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
         }
     }
 
+    const uint32_t saved_stride = (buf != NULL) ? buf->header.stride : 0;
+    if (buf != NULL) {
+        buf->header.stride = (uint32_t)dst_stride;
+    }
     s_orig_flush(disp, &pa, dst);
+    if (buf != NULL) {
+        buf->header.stride = saved_stride;
+    }
 }
 
 /* 터치 read 콜백 래퍼: 패널 좌표 → 로지컬 좌표 (flush_cb 회전의 역변환) */
@@ -250,6 +332,9 @@ void screen_rot_init(lv_display_t *disp)
         lv_display_set_flush_cb(s_disp, flush_cb);
     }
 
+    /* 부분 갱신 영역 2픽셀 정렬 (CO5300 QSPI) */
+    lv_display_add_event_cb(s_disp, align_area_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+
     s_indev = bsp_display_get_input_dev();
     if (s_indev != NULL) {
         lv_indev_read_cb_t rcb = lv_indev_get_read_cb(s_indev);
@@ -263,14 +348,15 @@ void screen_rot_init(lv_display_t *disp)
 
     s_rot = rot_load_nvs();
     s_auto_rot = auto_rot_load_nvs();
+    s_rot_swap = rot_swap_load_nvs();
     if (s_rot != 0) {
         if (!s_rgb565 || !ensure_slots()) {
             ESP_LOGW(TAG, "회전을 켤 수 없어 0°로 시작합니다");
             s_rot = 0;
         }
     }
-    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s (flush 래퍼 %s, 터치 래퍼 %s)", s_rot,
-             s_auto_rot ? "ON" : "OFF",
+    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (flush 래퍼 %s, 터치 래퍼 %s)", s_rot,
+             s_auto_rot ? "ON" : "OFF", s_rot_swap ? " · 좌우 반전" : "",
              s_orig_flush != NULL ? "설치" : "없음", s_orig_read != NULL ? "설치" : "없음");
 }
 
@@ -310,6 +396,25 @@ int screen_rot_get(void)
 bool screen_rot_auto_get(void)
 {
     return s_auto_rot;
+}
+
+bool screen_rot_swap_get(void)
+{
+    return s_rot_swap;
+}
+
+bool screen_rot_swap_set(bool on)
+{
+    if (s_rot_swap == on) {
+        return true;
+    }
+    if (!rot_swap_save_nvs(on)) {
+        ESP_LOGW(TAG, "자동 회전 좌우 반전 설정을 NVS에 저장하지 못했습니다");
+        return false;
+    }
+    s_rot_swap = on;
+    ESP_LOGI(TAG, "자동 회전 좌우 반전(90°↔270°) %s", on ? "ON" : "OFF");
+    return true;
 }
 
 bool screen_rot_auto_set(bool on)

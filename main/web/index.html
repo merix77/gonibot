@@ -138,6 +138,7 @@
     <h2>화면 방향 · 자동 회전</h2>
     <div class="btns" style="margin-bottom:10px">
       <button id="btnAutoRot">자동 회전: -</button>
+      <button id="btnRotSwap" class="mini">90°↔270° 바꾸기</button>
     </div>
     <div class="seg" id="rotBtns">
       <button data-deg="0">0°</button>
@@ -148,6 +149,7 @@
     <div class="muted" id="rotMsg" style="margin-top:10px">
       자동 회전이 켜져 있으면 기기를 돌리는 대로 중력 방향을 읽어 0°/90°/180°/270°가 0.6초 유지 후 바뀝니다.
       수동 버튼을 누르면 자동 회전은 꺼집니다. 값은 기기에 저장됩니다.
+      기기를 돌렸는데 90°/270°가 반대로 보이면 [90°↔270° 바꾸기]를 한 번 눌러 주세요.
     </div>
   </div>
 
@@ -425,6 +427,11 @@ function renderVoice(i){
   const ab = $('#btnAutoRot');
   ab.textContent = '자동 회전: ' + (i.auto_rot ? 'ON' : 'OFF') + (i.imu ? '' : ' (IMU 없음)');
   ab.classList.toggle('primary', !!i.auto_rot);
+  const sw = $('#btnRotSwap');
+  if (sw) {
+    sw.textContent = '90°↔270°: ' + (i.rot_swap ? '바뀜' : '기본');
+    sw.classList.toggle('primary', !!i.rot_swap);
+  }
 
   if ((lastVoiceState === 'recording' || lastVoiceState === 'transcribing') && v.state === 'idle') {
     memosSig = '';
@@ -716,6 +723,19 @@ $('#btnAutoRot').onclick = async () => {
     if (j.ok){
       setText($('#rotMsg'), '자동 회전을 ' + (j.auto_rot ? '켰습니다.' : '껐습니다.') +
         (j.imu ? '' : ' (QMI8658 IMU를 찾지 못해 자동 회전은 동작하지 않습니다)'));
+      refresh();
+    } else setText($('#rotMsg'), '실패: ' + (j.error || ''));
+  }catch(e){ setText($('#rotMsg'), '요청 실패'); }
+};
+
+$('#btnRotSwap').onclick = async () => {
+  const want = info.rot_swap ? 0 : 1;
+  try{
+    const r = await fetch('/api/autorot?swap=' + want, {method:'POST'});
+    const j = await r.json();
+    if (j.ok){
+      setText($('#rotMsg'), '90°/270° 방향을 ' + (j.rot_swap ? '바꿨습니다.' : '기본으로 되돌렸습니다.') +
+        ' 기기를 돌려 확인해 보세요.');
       refresh();
     } else setText($('#rotMsg'), '실패: ' + (j.error || ''));
   }catch(e){ setText($('#rotMsg'), '요청 실패'); }

@@ -32,7 +32,7 @@ static const char *TAG = "weather";
     "&current=temperature_2m,weather_code&timezone=Asia%2FSeoul"
 
 #define REFRESH_OK_S   (20 * 60)
-#define REFRESH_ERR_S  (60)
+#define REFRESH_ERR_S  (15) /* v0.4.1: 부팅 직후 실패해도 15초 뒤 다시 시도 */
 #define WAIT_WIFI_MS   2000
 
 static volatile int s_temp_x10 = 0;
@@ -110,8 +110,8 @@ static bool fetch_once(void)
         .url = WEATHER_URL,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = 8000,
-        .buffer_size = 512,
-        .user_agent = "gonibot/0.2",
+        .buffer_size = 2048, /* v0.4.1: 512는 일부 응답 헤더에서 실패할 수 있어 키웠다 */
+        .user_agent = "gonibot/0.4",
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (cli == NULL) {
@@ -124,7 +124,8 @@ static bool fetch_once(void)
     float temp = 0.0f;
     bool have_temp = false, have_code = false;
 
-    if (esp_http_client_open(cli, 0) == ESP_OK) {
+    const esp_err_t open_err = esp_http_client_open(cli, 0);
+    if (open_err == ESP_OK) {
         esp_http_client_fetch_headers(cli);
         const int status = esp_http_client_get_status_code(cli);
         while (len < (int)sizeof(body) - 1) {
@@ -157,7 +158,7 @@ static bool fetch_once(void)
         }
         esp_http_client_close(cli);
     } else {
-        ESP_LOGW(TAG, "날씨 요청 실패 (연결)");
+        ESP_LOGW(TAG, "날씨 요청 실패 (연결): %s", esp_err_to_name(open_err));
     }
     esp_http_client_cleanup(cli);
 

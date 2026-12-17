@@ -44,6 +44,7 @@
 #include "timesync.h"
 #include "ui.h"
 #include "voice.h"
+#include "weather.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "web";
@@ -318,7 +319,18 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "slot", wifi_mgr_active_slot() + 1); /* 0 = 없음 */
     cJSON_AddNumberToObject(o, "rotate", screen_rot_get());
     cJSON_AddBoolToObject(o, "auto_rot", screen_rot_auto_get());
+    cJSON_AddBoolToObject(o, "rot_swap", screen_rot_swap_get());
     cJSON_AddBoolToObject(o, "imu", autorot_available());
+    {
+        /* v0.4.1: 실기기에서 센서 축을 확인할 수 있게 마지막 가속도를 같이 내린다 */
+        float ax = 0, ay = 0, az = 0;
+        const bool ok = autorot_get_accel(&ax, &ay, &az);
+        cJSON_AddBoolToObject(o, "imu_ok", ok);
+        cJSON_AddNumberToObject(o, "imu_ax", ok ? (double)ax : 0.0);
+        cJSON_AddNumberToObject(o, "imu_ay", ok ? (double)ay : 0.0);
+        cJSON_AddNumberToObject(o, "imu_az", ok ? (double)az : 0.0);
+    }
+    cJSON_AddBoolToObject(o, "weather_ok", weather_get(NULL, NULL));
     cJSON_AddNumberToObject(o, "vol", audio_volume_get());
     cJSON_AddBoolToObject(o, "oai_key_set", oai_key_is_set());
     cJSON_AddBoolToObject(o, "hotword", voice_hotword_get());
@@ -573,22 +585,41 @@ static esp_err_t api_mode_post(httpd_req_t *req)
 
 /* ---------- v0.4.0: 자동 회전 · 볼륨 · 음성 · 메모 · OpenAI 키 ---------- */
 
-/* POST /api/autorot?on=1|0 */
+/* POST /api/autorot?on=1|0   또는   /api/autorot?swap=1|0  (90°↔270° 반전) */
 static esp_err_t api_autorot_post(httpd_req_t *req)
 {
-    static const char *keys[] = {"on", "v"};
-    const int on = query_int(req, keys, 2, -1);
-    if (on != 0 && on != 1) {
-        return send_err(req, "on=0|1 required");
+    static const char *swap_keys[] = {"swap"};
+    static const char *on_keys[] = {"on", "v"};
+    const int swap = query_int(req, swap_keys, 1, -1);
+    const int on = query_int(req, on_keys, 2, -1);
+
+    bool ok = false;
+    const char *err = NULL;
+    if (swap == 0 || swap == 1) {
+        ok = screen_rot_swap_set(swap != 0);
+        if (!ok) {
+            err = "nvs save failed";
+        }
+        /* 반전을 바꾸면 다음 판단 때 바로 적용되도록 화면을 다시 그린다 */
+        if (ok) {
+            ui_redraw_all();
+        }
+    } else if (on == 0 || on == 1) {
+        ok = screen_rot_auto_set(on != 0);
+        if (!ok) {
+            err = "nvs save failed";
+        }
+    } else {
+        return send_err(req, "on=0|1 or swap=0|1 required");
     }
-    const bool ok = screen_rot_auto_set(on != 0);
 
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", ok);
     cJSON_AddBoolToObject(o, "auto_rot", screen_rot_auto_get());
+    cJSON_AddBoolToObject(o, "rot_swap", screen_rot_swap_get());
     cJSON_AddBoolToObject(o, "imu", autorot_available());
-    if (!ok) {
-        cJSON_AddStringToObject(o, "error", "nvs save failed");
+    if (err != NULL) {
+        cJSON_AddStringToObject(o, "error", err);
     }
     const esp_err_t send = send_json(req, o);
     cJSON_Delete(o);

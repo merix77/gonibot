@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.0"
+#define FW_VERSION "0.4.1"
 #endif
 
 #define FW_NAME "고니봇"
@@ -32,6 +32,7 @@
 #define NVS_KEY_TIME      "epoch"  /* 마지막 시각 (전원 재투입 시 복원) */
 #define NVS_KEY_STATUS_URL "st_url" /* v0.3.0: 알림 JSON 주소 (없으면 STATUS_URL_DEFAULT) */
 #define NVS_KEY_ROT       "rot"    /* v0.3.0: 화면 방향 0/90/180/270 (없으면 0) */
+#define NVS_KEY_ROT_SWAP  "rot_swap" /* v0.4.1: 자동 회전 90°↔270° 반전 (없으면 OFF) */
 #define NVS_KEY_AUTO_ROT  "auto_rot" /* v0.4.0: 자동 회전 (없으면 ON) */
 #define NVS_KEY_VOL       "vol"    /* v0.4.0: 스피커 볼륨 0~100 (없으면 70) */
 #define NVS_KEY_OAI_KEY   "oai_key" /* v0.4.0: OpenAI API 키 (없으면 비활성) */

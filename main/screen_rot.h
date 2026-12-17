@@ -39,3 +39,11 @@ int screen_rot_get(void);
 bool screen_rot_auto_get(void);          /* 자동 회전 설정 (기본 true) */
 bool screen_rot_auto_set(bool on);       /* 저장 + 설정 */
 bool screen_rot_set_auto(int deg);       /* 자동 전환: NVS 저장 없이 적용 */
+
+/* ---- v0.4.1 자동 회전 축·장착 방향 보정 ----
+ * 센서 축은 실측(스피커 위 정방향에서 ax ≈ -1.0g, 눌혔을 때 az ≈ +1.0g)에 맞춰
+ * autorot.c의 classify에 반영했다. 보드를 돌렸을 때 90°/270°가 반대로 보이면
+ * 웹 [자동 회전 좌우 반전] 버튼(/api/autorot?swap=1)으로 90°↔270°만 바꿀 수 있다.
+ * 값은 NVS("rot_swap")에 저장되고 기본값은 OFF다. */
+bool screen_rot_swap_get(void);
+bool screen_rot_swap_set(bool on);
