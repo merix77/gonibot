@@ -1,25 +1,31 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "lvgl.h"
 
 /*
- * 화면 방향 0° / 90° / 180° / 270° (v0.3.0)
+ * 화면 방향 0° / 90° / 180° / 270°  (v0.4.2 전체 프레임 방식)
  *
- * 이 보드의 AMOLED 컨트롤러 CO5300은 MADCTL에 좌우·상하 뒤집기(MX/MY)만 있고
- * 행·열 맞바꿈(MV)이 없다. 즉 하드웨어만으로 90°/270° 회전은 불가능하고,
- * Waveshare BSP의 bsp_display_rotation_set()도 MADCTL만 바꿀 뿐
- * 터치(CST9220) 좌표는 회전시켜 주지 않는다. (bsp_display_rotate()는 선언만 있고 구현 없음)
- * esp_lv_adapter도 ESP_LV_ADAPTER_PANEL_IF_OTHER(QSPI CO5300)에서는 회전을 적용하지 않는다.
+ * 이 보드의 AMOLED 컨트롤러 CO5300(QSPI)은 esp_lv_adapter가 회전을 적용하지 않는
+ * 인터페이스(ESP_LV_ADAPTER_PANEL_IF_OTHER)이고, BSP의 bsp_display_rotation_set()도
+ * MADCTL만 바꿀 뿐 터치 좌표를 돌려 주지 않는다. 그래서 회전은 펌웨어가 맡는다.
  *
- * 그래서 펌웨어에서 소프트웨어로 처리한다:
- *   1) LVGL flush 콜백을 감싸서, 그려진 픽셀 영역을 회전·이동해 패널로 보낸다.
- *   2) 터치 read 콜백을 감싸서, 터치 좌표를 화면 회전의 역변환으로 되돌린다.
- * 두 변환은 서로 정확히 역함수라서, 어느 버튼을 눌러도 "보이는 곳 = 눌리는 곳"이 맞는다.
- * (90°/270° 의 회전 방향은 기기에서 90°/270° 버튼을 바꿔 가며 원하는 방향을 고르면 된다)
+ * v0.4.0~v0.4.1은 flush 콜백에서 "바뀐 조각"만 회전해 패널에 보냈다. 그 방식은
+ * 어댑터가 flush 안에서 LVGL 드로우 버퍼를 행 압축하고 RGB565 바이트를 뒤집는
+ * 단계와 충돌해서, 조각 경계에 줄무늬·이전 화면 잔상이 남았다.
  *
- * 설정 값은 NVS(키 "rot")에 저장되어 부팅 후에도 유지된다. 0°는 v0.2.0과 완전히 같다.
+ * v0.4.2는 조각을 돌리지 않는다.
+ *   1) LVGL이 그린 조각을 논리 좌표 그대로 전체 프레임 버퍼(PSRAM 480×480×2)에 모으고
+ *   2) 프레임의 마지막 조각에서 한 번만 회전하고
+ *   3) 패널 전체를 한 창으로 내려보낸다.
+ * 어댑터의 준비 단계(행 압축·바이트 스왑)는 LVGL 버퍼에 대해 정상 동작하고,
+ * 우리는 완성된 "패널 순서 조각"만 복사한다. stride·버퍼 소유권을 건드리지 않으며,
+ * 전송 완료(ISR → flush_ready)도 어댑터 것을 그대로 쓴다.
+ *
+ * 터치 read 콜백은 화면 회전의 역변환이라 "보이는 곳 = 눌리는 곳"이 항상 맞는다.
+ * 설정 값은 NVS("rot"/"auto_rot"/"rot_swap")에 저장되어 부팅 후에도 유지된다.
  */
 
 /* bsp_display_start() 직후, LVGL 락을 잡은 상태에서 한 번 호출 */
@@ -47,3 +53,6 @@ bool screen_rot_set_auto(int deg);       /* 자동 전환: NVS 저장 없이 적
  * 값은 NVS("rot_swap")에 저장되고 기본값은 OFF다. */
 bool screen_rot_swap_get(void);
 bool screen_rot_swap_set(bool on);
+
+/* v0.4.2 진단용: 지금까지 패널로 내보낸 전체 프레임 수 (/api/status) */
+uint32_t screen_rot_frames(void);

@@ -34,6 +34,11 @@ static const char *TAG = "clock";
 #define Y_WEATHER 361
 #define Y_HINT    (-24)
 
+/* v0.4.2: 날씨 줄은 오른쪽 [녹음] 버튼(x 398~462, y 348~388)을 피해 왼쪽으로 붙인다.
+   폭 370을 화면 가운데에서 왼쪽으로 55px 옮기면 x 0~370 이라 버튼과 28px 여유가 생긴다. */
+#define WEATHER_W  370
+#define WEATHER_DX (-55)
+
 #define COLOR_CLOCK   0xF2E2B0
 #define COLOR_DATE    0xD8D8DE
 #define COLOR_WEATHER 0xAFC8E8
@@ -77,7 +82,10 @@ void deskclock_init(lv_obj_t *parent)
 
     s_lbl_weather = make_label(parent, &gonibot_font_weather22, COLOR_WEATHER);
     lv_label_set_text(s_lbl_weather, "");
-    lv_obj_align(s_lbl_weather, LV_ALIGN_TOP_MID, 0, Y_WEATHER);
+    /* v0.4.2: 날씨 줄이 길어져도 오른쪽 [녹음] 버튼(x=398)과 겹치지 않게 폭을 제한한다 */
+    lv_label_set_long_mode(s_lbl_weather, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(s_lbl_weather, WEATHER_W);
+    lv_obj_align(s_lbl_weather, LV_ALIGN_TOP_MID, WEATHER_DX, Y_WEATHER);
 
     s_lbl_hint = make_label(parent, &gonibot_font_hint16, COLOR_HINT);
     lv_label_set_text(s_lbl_hint, "");
@@ -179,7 +187,8 @@ void deskclock_tick(void)
     if (strcmp(buf, s_last_weather) != 0) {
         snprintf(s_last_weather, sizeof(s_last_weather), "%s", buf);
         lv_label_set_text(s_lbl_weather, buf);
-        lv_obj_align(s_lbl_weather, LV_ALIGN_TOP_MID, 0, Y_WEATHER);
+        lv_obj_set_width(s_lbl_weather, WEATHER_W);
+        lv_obj_align(s_lbl_weather, LV_ALIGN_TOP_MID, WEATHER_DX, Y_WEATHER);
     }
 
     update_hint();

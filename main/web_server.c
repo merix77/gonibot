@@ -320,6 +320,7 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "rotate", screen_rot_get());
     cJSON_AddBoolToObject(o, "auto_rot", screen_rot_auto_get());
     cJSON_AddBoolToObject(o, "rot_swap", screen_rot_swap_get());
+    cJSON_AddNumberToObject(o, "rot_frames", (double)screen_rot_frames()); /* v0.4.2 진단 */
     cJSON_AddBoolToObject(o, "imu", autorot_available());
     {
         /* v0.4.1: 실기기에서 센서 축을 확인할 수 있게 마지막 가속도를 같이 내린다 */

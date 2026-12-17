@@ -245,6 +245,10 @@ void ui_init(void)
 
     lv_timer_create(idle_timer_cb, IDLE_TICK_MS, NULL);
 
+    /* v0.4.2: 회전 모듈은 화면 전체 프레임을 모아서 한 번에 내보낸다.
+       첫 프레임이 빈 화면으로 나가지 않도록 화면 전체를 한 번 무효화해 둔다. */
+    lv_obj_invalidate(scr);
+
     ESP_LOGI(TAG, "화면 준비 완료 (탁상시계 모드 v%s)", FW_VERSION);
 }
 

@@ -93,10 +93,19 @@ static void status_timer_cb(lv_timer_t *t)
     ui_set_link(state);
     ui_set_ip(wifi_mgr_ip());
 
-    /* Wi-Fi가 처음 붙는 순간에만 SNTP를 건드린다 (이후엔 주기 재동기화에 맡김) */
-    if (state == 2 && !s_was_connected) {
-        s_was_connected = true;
-        timesync_start();
+    /* v0.4.2: Wi-Fi가 붙는 순간 SNTP를 다시 요청하고, 아직 시각을 못 맞췄으면 5초에 한 번씩
+       재시도한다. (예전에는 Wi-Fi 연결 전 첫 시도가 실패하면 lwIP 기본 간격인 1시간 뒤에나
+       다시 시도해서 시계가 `--:--`로 오래 남았다) */
+    if (state == 2) {
+        if (!s_was_connected) {
+            s_was_connected = true;
+            ESP_LOGI(TAG, "Wi-Fi 연결됨 → SNTP 시각 재요청");
+        }
+        if (!timesync_valid()) {
+            timesync_kick();
+        }
+    } else {
+        s_was_connected = false;
     }
 
     deskclock_tick();
