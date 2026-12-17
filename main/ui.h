@@ -6,7 +6,7 @@
 #include "status_client.h"
 
 typedef enum {
-    UI_MODE_CLOCK = 0, /* 탁상시계 + 작은 눈 + 알림 배지 */
+    UI_MODE_CLOCK = 0, /* 탁상시계 + 알림 배지 (v0.4.12부터 눈 없음) */
     UI_MODE_FACE = 1,  /* 큰 눈 */
     UI_MODE_ALERT = 2, /* 마감·납품 알림 상세 */
 } ui_mode_t;

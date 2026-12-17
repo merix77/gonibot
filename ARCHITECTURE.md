@@ -12,8 +12,8 @@
 | **버전 번호 · 주기 · 감도 상수** | `main/app_config.h`, `VERSION` | `AUTOROT_*`, `VOICE_*`, `AUDIO_MIC_GAIN_DB` 등 |
 | **자동 회전 방향·각도 매핑** | `main/autorot.c`, `main/qmi8658.c` | 정방향 `ay ≈ +1.0g → 0°` (v0.4.7 실측 보정) |
 | **화면 회전·DMA 전송·캐시 동기화** | `main/screen_rot.c` | 부팅 시 48KB 내부 DMA 버퍼 영구 확보, `auto_rot2` NVS |
-| **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 작은 눈(시계) ↔ 큰 눈(터치) |
-| **탁상시계 · 날짜 · 날씨 · 하단 IP 줄** | `main/deskclock.c` | 좌표 `Y_CLOCK=155`, `Y_DATE=316`, `Y_WEATHER=361` |
+| **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 큰 눈(터치·"자비스") — v0.4.12부터 시계 화면에는 눈이 없다 |
+| **탁상시계 · 날짜 · 날씨 · 하단 IP 줄** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184` |
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
 | **"자비스" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.11: 자비스/자비쓰/자비즈/쟈비스 + 차비스/차비쓰/짜비스/사비스/샤비스 + jarvis/javis/jarbis/jervis, "자비"·"차비" 두 음절 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 4건(`/storage/memo_NNNN.wav`) |
 | **호출 응답 음성 캐시("네, 말씀하세요!")** | `main/voice.c`, `main/audio.c` | `wake_cache_task` → TTS 1회 → `/storage/wake_reply.wav` + PSRAM |
@@ -22,7 +22,7 @@
 | **와이파이 멀티 슬롯(1~3) · AP 모드** | `main/wifi_mgr.c` | 끊김 시 저장 슬롯 자동 스캔·전환 |
 | **웹 제어판 UI · REST API** | `main/web/index.html`, `main/web_server.c` | `/api/info`, `/api/autorot`, `/api/voice/*` 등 |
 | **GitHub OTA 업데이트** | `main/ota_github.c`, `docs/manifest.json` | 302 리다이렉트 4KB 버퍼, `gonibot-app.bin` |
-| **한글 폰트** | `main/fonts/` | KS X 1001 2,350자 (`clock140`, `date24`, `weather22`, `alert22`, `hint16`) |
+| **한글 폰트** | `main/fonts/` | KS X 1001 2,350자 (`clock184`, `date24`, `weather22`, `alert22`, `hint16`) |
 | **메모리·Wi-Fi·PSRAM 설정** | `sdkconfig.defaults`, `partitions.csv` | `RESERVE_INTERNAL=64KB`, `ALWAYSINTERNAL=2048` |
 
 ---

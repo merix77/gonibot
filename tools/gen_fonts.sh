@@ -20,9 +20,10 @@ fi
 OUT=main/fonts
 mkdir -p "$OUT"
 
-# 1) 큰 시계 숫자 (HH:MM) — v0.3.0: 96px → 140px (숫자·콜론·대시만 있어 용량 증가 작음)
-python3 tools/gen_font.py --ttf "$TTF" --size 140 --name gonibot_font_clock140 \
-    --chars "0123456789:- " --out "$OUT/gonibot_font_clock140.c"
+# 1) 초대형 시계 숫자 (HH:MM) — v0.3.0: 96px → 140px, v0.4.12: 140px → 184px
+#    (숫자·콜론·대시만 있어 용량 증가 작음. 184px에서 "23:59" 폭 458px → 480px 화면에 좌우 11px 여백)
+python3 tools/gen_font.py --ttf "$TTF" --size 184 --name gonibot_font_clock184 \
+    --chars "0123456789:- " --out "$OUT/gonibot_font_clock184.c"
 
 # 2) 날짜 줄 (12월 17일 목요일) — 24px
 python3 tools/gen_font.py --ttf "$TTF" --size 24 --name gonibot_font_date24 \

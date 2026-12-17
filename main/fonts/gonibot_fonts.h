@@ -5,7 +5,7 @@
 
 #include "lvgl.h"
 
-LV_FONT_DECLARE(gonibot_font_clock140);  /* 큰 시계 숫자 HH:MM (140px, v0.3.0: 96→140) */
+LV_FONT_DECLARE(gonibot_font_clock184);  /* 초대형 시계 숫자 HH:MM (184px, v0.4.12: 140→184) */
 LV_FONT_DECLARE(gonibot_font_date24);    /* 12월 17일 목요일 */
 LV_FONT_DECLARE(gonibot_font_weather22); /* 공릉동 5°C · 비 */
 LV_FONT_DECLARE(gonibot_font_hint16);    /* 하단 안내 한 줄 (한글+ASCII) */

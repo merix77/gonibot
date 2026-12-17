@@ -15,7 +15,9 @@ typedef enum {
 /* 큰 눈 (전체 화면 모드)을 parent 안에 만든다 */
 bool eye_init(lv_obj_t *parent);
 
-/* 작은 눈 (탁상시계 모드, 반지름 15px 안팎)을 parent 안에 만든다 */
+/* 작은 눈 (작은 시계 모드용, 반지름 15px 안팎).
+ * v0.4.12: 시계 화면에서 작은 눈을 빼고 시계를 키우면서 호출하는 곳이 없다.
+ * 다시 쓰려면 ui_init에서 eye_mini_init(s_clock)을 부르면 된다. */
 bool eye_mini_init(lv_obj_t *parent);
 
 /* 큰 눈을 다시 뜨는 애니메이션부터 시작한다 (시계 → 큰 눈 전환 시) */

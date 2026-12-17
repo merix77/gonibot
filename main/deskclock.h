@@ -4,7 +4,7 @@
 
 #include "lvgl.h"
 
-/* 탁상시계 화면 (3안): 작은 눈 2개 + 큰 디지털 시계 + 날짜 + 공릉동 날씨
+/* 탁상시계 화면 (3안): 초대형 디지털 시계(184px) + 날짜 + 공릉동 날씨 (v0.4.12 작은 눈 제거)
  * 모든 함수는 LVGL 락(bsp_display_lock)을 잡은 상태에서 호출한다. */
 
 void deskclock_init(lv_obj_t *parent);
