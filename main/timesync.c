@@ -23,15 +23,6 @@ static const char *TAG = "time";
 #define KST_OFFSET_SEC     (9 * 3600)
 #define SAVE_INTERVAL_US   (5LL * 60 * 1000000)
 
-#ifndef ESP_SNTP_SERVER_LIST
-#define ESP_SNTP_SERVER_LIST(...) {__VA_ARGS__}
-#endif
-
-#ifndef ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE
-#define ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(num, list) \
-    { .smooth_sync = false, .start = false, .num_of_servers = num, .servers = list }
-#endif
-
 static bool s_started = false;
 static bool s_synced = false;
 static int64_t s_last_save_us = 0;
@@ -53,20 +44,15 @@ void timesync_start(void)
     if (s_started) {
         return;
     }
-    esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(
-        3, ESP_SNTP_SERVER_LIST("pool.ntp.org", "time.google.com", "kr.pool.ntp.org"));
-    cfg.sync_cb = sync_cb;
-
-    esp_err_t err = esp_netif_sntp_init(&cfg);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "SNTP 초기화 실패: %s", esp_err_to_name(err));
-        return;
-    }
-    err = esp_netif_sntp_start();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "SNTP 시작 실패: %s", esp_err_to_name(err));
-        return;
-    }
+    /* ESP-IDF 5.5의 lwip SNTP API.
+       (esp_netif_sntp_* 는 5.5의 esp_sntp.h에 없어서 링크가 아니라 컴파일에서 막혔다)
+       서버는 CONFIG_LWIP_SNTP_MAX_SERVERS(3으로 올려 둠) 개까지 등록된다. */
+    esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, "pool.ntp.org");
+    esp_sntp_setservername(1, "time.google.com");
+    esp_sntp_setservername(2, "kr.pool.ntp.org");
+    sntp_set_time_sync_notification_cb(sync_cb);
+    esp_sntp_init();
     s_started = true;
     ESP_LOGI(TAG, "SNTP 시작 (pool.ntp.org, time.google.com, kr.pool.ntp.org)");
 }
