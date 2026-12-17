@@ -1,5 +1,6 @@
 /* 고니봇 음성 기능 — 녹음·STT·음성메모·브리핑 낭독·"자비스" 호출어
- * (v0.4.0 호출어 "고니야" → v0.4.10 "자비스"로 교체) */
+ * (v0.4.0 호출어 "고니야" → v0.4.10 "자비스"로 교체
+ *  v0.4.11: "차비스" 계열 인식 추가 + 집/가게 적응형 VAD 감도) */
 #include "voice.h"
 
 #include <ctype.h>
@@ -37,11 +38,18 @@ static const char *TAG = "voice";
 #define WAKE_MIN_POST_MS      400   /* v0.4.7: 이만큼은 반드시 녹음해 "자비스" 뒷부분이 잘리지 않게 */
 #define WAKE_SILENCE_MS       450   /* v0.4.7: 연속 무음이 이만큼 이어지면 녹음을 즉시 끝내고 STT로 넘어간다 */
 #define WAKE_COOLDOWN_MS      800   /* v0.4.7: 호출어 아님 판정 후 다시 듣기 시작할 때까지 (1500틱=1.5초 → 0.8초) */
-#define VOICE_VAD_MIN_RMS     550   /* v0.4.9: 400 → 550 (33dB 게인에서 2~3m 말소리는 넘고, 가게 소음·부스럭거림은 걸러짐) */
-#define VOICE_SPEECH_RMS      500   /* v0.4.7: 900 → 500 (원거리 말소리를 침묵으로 오판해 녹음을 취소하지 않게) */
-#define VOICE_WAKE_LOUD_FRAMES 3    /* v0.4.9: 2 → 3 (30ms 프레임 3개 = 90ms 연속으로 넘어야 호출어 후보 — 짧은 탁·부스럭 소리 무시) */
+/* v0.4.11 — 집(조용한 방)과 가게(시끄러운 곳)에 함께 맞는 VAD 감도
+ *  실물(집 방) 유휴 mic_rms = 17(peak 31)인데 v0.4.9 문턱이 550이라 2~3m 침대 거리 말소리를 거의 못 잡았다
+ *  (발화 감지 1회·호출어 인정 0회, 들은 말 "차비스!"). 가게 오탐의 주원인이던 Whisper prompt 메아리는
+ *  v0.4.9에서 prompt=NULL로 이미 막았으므로, 문턱은 바탕 소음에 비례해 자동으로만 올라가면 된다. */
+#define VOICE_VAD_MIN_RMS     200   /* v0.4.9: 550 → v0.4.11: 200 (집 유휴 17에서 2~3m 말소리를 잡는 하한) */
+#define VOICE_VAD_NOISE_MULT  3     /* v0.4.11: 2.5 → 3 (바탕 소음 ×3) */
+#define VOICE_VAD_NOISE_ADD   40    /* v0.4.11: 소음 ×3에 더하는 여유분 — 집 17→91(→최소 200), 가게 200→640 */
+#define VOICE_VAD_NOISE_INIT  100   /* v0.4.11: 감시 시작 때 바탕 소음 초기값(300 → 100, 첫 문턱 940 → 340으로 빨리 적응) */
+#define VOICE_SPEECH_RMS      250   /* v0.4.7: 900 → 500 → v0.4.11: 250 (조용한 방 원거리 명령이 무음 취급돼 취소되지 않게) */
+#define VOICE_WAKE_LOUD_FRAMES 2    /* v0.4.9: 3 → v0.4.11: 2 (30ms 프레임 2개 = 60ms 연속이면 호출어 후보 — 조용한 방 반응을 빠르게) */
 /* v0.4.8 */
-#define VOICE_STT_MIN_PEAK    450   /* v0.4.9: 150 → 450 (피크가 이보다 작은 잡음 클립은 Whisper 호출·저장 자체를 생략 — 과금·오탐 방지) */
+#define VOICE_STT_MIN_PEAK    220   /* v0.4.9: 450 → v0.4.11: 220 (집 원거리 호출어 후보 피크가 220 이상이면 Whisper로 보낸다) */
 #define WAKE_CMD_WAIT_MS      4000  /* "네, 말씀하세요" 뒤 명령을 기다리는 시간 (2초 → 4초) */
 #define WAKE_ACK_GAP_MS       120   /* 응답 재생이 끝난 뒤 마이크를 열기 전 여유 (자기 목소리 재녹음 방지) */
 
@@ -366,8 +374,15 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
             if (!speech) {
                 if (no_speech_cancel_ms > 0 &&
                     total >= AUDIO_REC_RATE * no_speech_cancel_ms / 1000) {
-                    cancel = true; /* 이 시간 동안 말이 시작되지 않으면 취소 */
-                    break;
+                    /* v0.4.11: 4초 동안 "발화"(VOICE_SPEECH_RMS 250) 판정이 한 번도 없어도,
+                     * 그 사이 100ms 피크가 호출어를 잡았던 수준(VOICE_VAD_MIN_RMS 200)을 넘었으면
+                     * 조용한 방의 작은 말소리로 보고 취소하지 않는다(예전: "못 들었어요"). */
+                    if (peak >= VOICE_VAD_MIN_RMS) {
+                        speech = true; /* 이후로는 1.5초 침묵 규칙으로만 끝난다 */
+                    } else {
+                        cancel = true; /* 이 시간 동안 아무 소리도 없으면 취소 */
+                        break;
+                    }
                 }
             } else if (silence_ms >= 1500) {
                 stop = true;
@@ -766,16 +781,19 @@ static void do_briefing(void)
     st_set_state("idle", false);
 }
 
-/* ---------- "자비스" 호출어 (v0.4.10) ---------- */
+/* ---------- "자비스" 호출어 (v0.4.10 → v0.4.11 "차비스" 계열 추가) ---------- */
 
 /* Whisper 결과에 호출어가 들어 있는지.
  *  v0.4.7: 오인식 보완 — 공백·문장부호를 모두 지우고 소문자로 맞춘 뒤 아래 조각 중 하나라도 있으면 호출어.
  *  v0.4.9: "고미"·"구니"는 일반 단어·이름에서도 자주 잡혀 뺐다(예: "구니없다").
  *  v0.4.10: 사용자가 호출어를 "고니야" → **"자비스"**로 바꿨다. "고니" 계열은 모두 뺐다.
- *    - 한국어: 자비스 / 자비쓰 / 자비즈 / 쟈비스 — "자비스"·"자비스야"·"자비스."처럼
- *      뒤에 호격·조사가 붙어도 잡힌다(부분 일치).
+ *  v0.4.11: 실물에서 사용자가 "자비스!"라고 불렀는데 Whisper가 **"차비스!"**로 적어 호출어 인정이 0회였다.
+ *    한국어 초성 ㅈ/ㅊ/ㅉ/ㅅ 혼동 표기를 모두 인정한다(차비스·차비쓰·짜비스·사비스·샤비스).
+ *    - 한국어: 자비스 / 자비쓰 / 자비즈 / 쟈비스 / 차비스 / 차비쓰 / 짜비스 / 사비스 / 샤비스
+ *      — "자비스"·"자비스야"·"자비스."처럼 뒤에 호격·조사가 붙어도 잡힌다(부분 일치).
  *    - 영어: jarvis / javis / jarbis / jervis — Whisper가 자주 쓰는 표기를 받아 둔다.
- *    - **"자비" 두 음절은 넣지 않는다**: "자비(慈悲)"·"자비를 베풀다" 같은 보통 말과 겹친다.
+ *    - **"자비"·"차비" 두 음절은 넣지 않는다**: "자비(慈悲)"·"자비를 베풀다"·"차비(車費·교통비)" 같은
+ *      보통 말과 겹친다.
  *    - 세 음절 이상 조각만 두어 "서비스"·"고기" 같은 일반 단어는 걸리지 않게 한다. */
 static bool contains_wake_word(const char *text)
 {
@@ -783,6 +801,7 @@ static bool contains_wake_word(const char *text)
         return false;
     }
     static const char *const pats[] = {"자비스", "자비쓰", "자비즈", "쟈비스",
+                                       "차비스", "차비쓰", "짜비스", "사비스", "샤비스",
                                        "jarvis", "javis", "jarbis", "jervis"};
     char norm[256];
     size_t o = 0;
@@ -827,7 +846,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
 
     int ring_pos = 0;
     int ring_fill = 0;
-    int noise_rms = 300;
+    int noise_rms = VOICE_VAD_NOISE_INIT; /* v0.4.11: 300 → 100 (조용한 방에서 첫 수 초 안에 문턱이 200으로 내려오게) */
     int loud_frames = 0;
     int peak_rms = 0;      /* v0.4.7 진단: 최근 1초 최대 RMS */
     int threshold = VOICE_VAD_MIN_RMS;
@@ -874,8 +893,10 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
             }
         }
 
-        /* v0.4.7: 바탕 소음의 2.5배를 발화 기준으로 (기존 3배 → 원거리 말소리가 더 잘 걸린다) */
-        threshold = (noise_rms * 5) / 2;
+        /* v0.4.11: 집(조용함)·가게(시끄러움)에 함께 맞는 적응형 기준 — 바탕 소음 ×3 + 40, 최소 VOICE_VAD_MIN_RMS.
+         *  집 : 유휴 RMS 17 → 17×3+40 = 91  → 최소값 200 으로 올려 잡는다(침대 2~3m 말소리도 넘는다).
+         *  가게: 바탕 소음 200 → 640 으로 자동 상승(가게 소음 오탐 방지). 별도 설정 없이 장소가 바뀌면 따라간다. */
+        threshold = noise_rms * VOICE_VAD_NOISE_MULT + VOICE_VAD_NOISE_ADD;
         if (threshold < VOICE_VAD_MIN_RMS) {
             threshold = VOICE_VAD_MIN_RMS;
         }
@@ -944,7 +965,8 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         }
         audio_mic_close();
 
-        /* v0.4.9: 클립 전체 피크가 450보다 낮으면(부스럭거림) Whisper 호출을 건너뛰고 다시 듣는다 */
+        /* v0.4.9: 클립 전체 피크가 VOICE_STT_MIN_PEAK보다 낮으면(부스럭거림) Whisper 호출을 건너뛰고 다시 듣는다
+         * v0.4.11: 450 → 220 (조용한 방 2~3m 호출어 후보를 버리지 않게) */
         int clip_peak = 0;
         for (int i = 0; i + HOTWORD_FRAME_SAMPLES <= total; i += HOTWORD_FRAME_SAMPLES) {
             int64_t s3 = 0;

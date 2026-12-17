@@ -15,7 +15,7 @@
 | **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 작은 눈(시계) ↔ 큰 눈(터치) |
 | **탁상시계 · 날짜 · 날씨 · 하단 IP 줄** | `main/deskclock.c` | 좌표 `Y_CLOCK=155`, `Y_DATE=316`, `Y_WEATHER=361` |
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
-| **"자비스" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.10: 자비스/자비쓰/자비즈/쟈비스 + jarvis/javis/jarbis/jervis, "자비" 두 음절 제외), VAD 감도, Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 4건(`/storage/memo_NNNN.wav`) |
+| **"자비스" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.11: 자비스/자비쓰/자비즈/쟈비스 + 차비스/차비쓰/짜비스/사비스/샤비스 + jarvis/javis/jarbis/jervis, "자비"·"차비" 두 음절 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 4건(`/storage/memo_NNNN.wav`) |
 | **호출 응답 음성 캐시("네, 말씀하세요!")** | `main/voice.c`, `main/audio.c` | `wake_cache_task` → TTS 1회 → `/storage/wake_reply.wav` + PSRAM |
 | **음성 상태 표시(큰 눈 · 결과 문구 · 시계 복귀)** | `main/ui.c`, `main/eye.c` | `ui_voice_listen()`, `ui_voice_listen_done()` |
 | **공릉동 날씨 · 시간 동기화** | `main/weather.c`, `main/timesync.c` | Open-Meteo HTTPS + `Date` 헤더 백업 + SNTP |
@@ -52,7 +52,12 @@
    - `audio_stt_wav(wav, len, out, len, err, errlen, prompt)` — **`prompt`는 본 명령 녹음에만** 넘깁니다(`STT_PROMPT_KO`).
      호출어 감시는 `NULL` — 힌트에 호출어가 있으면 소음에도 Whisper가 힌트를 메아리로 반환해 저절로 녹음됩니다(v0.4.8 실물 증상).
    - 머리말은 prompt 있을 때 455바이트(힌트 97바이트), 없을 때 321바이트입니다. `STT_PREFIX_MAX`(640)를 줄이면 multipart가 잘려 요청이 깨집니다.
-9. **호출어를 바꿀 때 (v0.4.10 "자비스")**:
+9. **호출어를 바꿀 때 (v0.4.10 "자비스", v0.4.11 유사 발음 추가)**:
    - 판정 문구는 `voice.c`의 `contains_wake_word()` `pats[]`만 고치면 됩니다. 공백·문장부호를 지운 뒤 부분 일치로 보므로 `자비스야`·`자비스.`·`자비스가`가 모두 잡힙니다.
-   - **두 음절(예: `자비`)은 넣지 마세요** — `자비(慈悲)`·`자비를 베풀다` 같은 보통 말에 걸립니다. 세 음절 이상만 인정합니다.
+   - **두 음절(예: `자비`, `차비`)은 넣지 마세요** — `자비(慈悲)`·`차비(교통비)` 같은 보통 말에 걸립니다. 세 음절 이상만 인정합니다.
+   - 초성 혼동은 Whisper가 자주 바꿔 적습니다(v0.4.11 실측: "자비스!" → `"차비스!"`). ㅈ/ㅊ/ㅉ/ㅅ 계열 표기를 함께 넣어 두면 같은 일이 줄어듭니다.
    - 안내 문구는 `main/web/index.html`(카드 제목·버튼·설명·켤 때 안내), 로그는 `voice.c`(`상시 호출어(자비스)`), 본 명령 힌트는 `app_config.h`의 `STT_PROMPT_KO`.
+10. **VAD 감도 (v0.4.11 — 집/가게 적응)**:
+   - 문턱은 `noise_rms × VOICE_VAD_NOISE_MULT(3) + VOICE_VAD_NOISE_ADD(40)`, 최소 `VOICE_VAD_MIN_RMS(200)`입니다. 별도 설정 없이 장소가 바뀌면 몇 초 안에 따라갑니다.
+   - 집 실측 유휴 `mic_rms 17`(peak 31) → 문턱 200, 가게 바탕 소음 200 → 문턱 640. `noise_rms`는 발화가 아닌 프레임에서만 `(n×63 + rms) >> 6`으로 갱신합니다.
+   - 조용한 방에선 후보가 늘어 Whisper 호출이 늘 수 있으니, `VOICE_STT_MIN_PEAK`(220)·`WAKE_COOLDOWN_MS`(800)로 과금을 막습니다. 값을 더 낮추면 API 사용료와 오탐이 함께 늘어납니다.
