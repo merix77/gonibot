@@ -782,7 +782,7 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
 #define STT_BOUNDARY "----gonibotBoundary7MA4YWxkTrZu0gW"
 
 bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_len, char *err_out,
-                   size_t err_len)
+                   size_t err_len, const char *prompt)
 {
     if (text_out != NULL && text_len > 0) {
         text_out[0] = '\0';
@@ -811,21 +811,33 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
     }
 
     char *prefix = s_stt_prefix;
-    /* v0.4.8: prompt에 매장 용어·호출어를 힌트로 넣어 Whisper가 "고니야"·품목명을 제대로 받아쓰게 한다 */
-    const int prefix_len =
-        snprintf(prefix, STT_PREFIX_MAX,
-                 "--" STT_BOUNDARY "\r\n"
-                 "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
-                 OAI_STT_MODEL "\r\n"
-                 "--" STT_BOUNDARY "\r\n"
-                 "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
-                 "ko\r\n"
-                 "--" STT_BOUNDARY "\r\n"
-                 "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n"
-                 STT_PROMPT_KO "\r\n"
-                 "--" STT_BOUNDARY "\r\n"
-                 "Content-Disposition: form-data; name=\"file\"; filename=\"memo.wav\"\r\n"
-                 "Content-Type: audio/wav\r\n\r\n");
+    /* v0.4.9: 호출어 감시는 prompt 없이(NULL), 본 명령 녹음만 힌트를 넣는다.
+     *  v0.4.8은 무조건 STT_PROMPT_KO("고니야, 고니봇, …")를 넣었는데, 가게 소음·작은 잡음에서
+     *  Whisper가 힌트 첫 단어 "고니야"를 그대로 메아리로 반환해 저절로 녹음이 시작되는 오탐이 있었다. */
+    const char *prompt_part = (prompt != NULL && prompt[0] != '\0') ? prompt : NULL;
+    static const char prefix_head[] =
+        "--" STT_BOUNDARY "\r\n"
+        "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
+        OAI_STT_MODEL "\r\n"
+        "--" STT_BOUNDARY "\r\n"
+        "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
+        "ko\r\n";
+    static const char prefix_file[] =
+        "--" STT_BOUNDARY "\r\n"
+        "Content-Disposition: form-data; name=\"file\"; filename=\"memo.wav\"\r\n"
+        "Content-Type: audio/wav\r\n\r\n";
+    int prefix_len;
+    if (prompt_part != NULL) {
+        prefix_len = snprintf(prefix, STT_PREFIX_MAX,
+                              "%s"
+                              "--" STT_BOUNDARY "\r\n"
+                              "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n"
+                              "%s\r\n"
+                              "%s",
+                              prefix_head, prompt_part, prefix_file);
+    } else {
+        prefix_len = snprintf(prefix, STT_PREFIX_MAX, "%s%s", prefix_head, prefix_file);
+    }
     if (prefix_len <= 0 || prefix_len >= STT_PREFIX_MAX) {
         if (err_out != NULL) {
             snprintf(err_out, err_len, "STT 요청 준비 실패");

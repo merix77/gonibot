@@ -15,7 +15,7 @@
 | **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 작은 눈(시계) ↔ 큰 눈(터치) |
 | **탁상시계 · 날짜 · 날씨 · 하단 IP 줄** | `main/deskclock.c` | 좌표 `Y_CLOCK=155`, `Y_DATE=316`, `Y_WEATHER=361` |
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
-| **"고니야" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | VAD 감도, Whisper STT(+`prompt` 힌트·환각 필터), 33dB 게인, SPIFFS 4건(`/storage/memo_NNNN.wav`) |
+| **"고니야" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | VAD 감도, Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 4건(`/storage/memo_NNNN.wav`) |
 | **호출 응답 음성 캐시("네, 말씀하세요!")** | `main/voice.c`, `main/audio.c` | `wake_cache_task` → TTS 1회 → `/storage/wake_reply.wav` + PSRAM |
 | **음성 상태 표시(큰 눈 · 결과 문구 · 시계 복귀)** | `main/ui.c`, `main/eye.c` | `ui_voice_listen()`, `ui_voice_listen_done()` |
 | **공릉동 날씨 · 시간 동기화** | `main/weather.c`, `main/timesync.c` | Open-Meteo HTTPS + `Date` 헤더 백업 + SNTP |
@@ -48,5 +48,7 @@
 7. **호출 응답 음성은 캐시만 재생**:
    - 부팅 뒤 `wake_cache_task`가 TTS(`audio_tts_wav_buffer`)로 한 번만 받아 SPIFFS + PSRAM에 둡니다. 호출 때마다 TTS를 부르면 1~2초가 더 걸립니다.
    - `audio_play_wav_memory()`는 동기 블로킹이므로 재생이 끝나고 `WAKE_ACK_GAP_MS`(120ms) 뒤에 마이크를 열어야 자기 목소리를 녹음하지 않습니다.
-8. **Whisper 요청 multipart 머리말 크기**:
-   - `prompt` 필드까지 넣으면 머리말이 492바이트입니다. `STT_PREFIX_MAX`(640)를 줄이면 multipart가 잘려 요청이 깨집니다.
+8. **Whisper 요청 multipart 머리말 크기 (v0.4.9)**:
+   - `audio_stt_wav(wav, len, out, len, err, errlen, prompt)` — **`prompt`는 본 명령 녹음에만** 넘깁니다(`STT_PROMPT_KO`).
+     호출어 감시는 `NULL` — 힌트에 `"고니야"`가 있으면 소음에도 Whisper가 힌트를 메아리로 반환해 저절로 녹음됩니다(v0.4.8 실물 증상).
+   - 머리말은 prompt 있을 때 496바이트, 없을 때 321바이트입니다. `STT_PREFIX_MAX`(640)를 줄이면 multipart가 잘려 요청이 깨집니다.

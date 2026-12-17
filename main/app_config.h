@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.8"
+#define FW_VERSION "0.4.9"
 #endif
 
 #define FW_NAME "고니봇"
@@ -81,9 +81,12 @@
 #define WAKE_REPLY_PATH  MEMO_MOUNT_POINT "/wake_reply.wav"
 #define WAKE_REPLY_MAX   (192 * 1024) /* 캐시 최대 크기 (약 1초 WAV는 30~60KB) */
 
-/* v0.4.8 — Whisper에 함께 보내는 한국어 힌트(고유명사·매장 용어) */
+/* v0.4.9 — Whisper에 함께 보내는 한국어 힌트(고유명사·매장 용어). 본 명령 녹음에만 쓴다.
+ *  호출어 감시(hotword) STT에는 힌트를 보내지 않는다(audio_stt_wav(..., NULL)) —
+ *  v0.4.8에서 힌트 첫 단어 "고니야"를 Whisper가 소음에 메아리로 뱉어 저절로 녹음되던 원인.
+ *  그래서 여기서도 "고니야"는 빼고 매장 용어만 남겼다. */
 #define STT_PROMPT_KO \
-    "고니야, 고니봇, 알람, 계산서, 납품, 마감, 삼겹살, 목살, 갈비, 정육."
+    "고니봇, 알람, 세금계산서, 납품, 마감, 삼겹살, 목살, 갈비, 정육."
 
 /* 표시 문자열 */
 #define TEXT_WIFI_OK    "Wi-Fi"

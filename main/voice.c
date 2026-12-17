@@ -36,10 +36,11 @@ static const char *TAG = "voice";
 #define WAKE_MIN_POST_MS      400   /* v0.4.7: 이만큼은 반드시 녹음해 "고니야" 뒷부분이 잘리지 않게 */
 #define WAKE_SILENCE_MS       450   /* v0.4.7: 연속 무음이 이만큼 이어지면 녹음을 즉시 끝내고 STT로 넘어간다 */
 #define WAKE_COOLDOWN_MS      800   /* v0.4.7: 호출어 아님 판정 후 다시 듣기 시작할 때까지 (1500틱=1.5초 → 0.8초) */
-#define VOICE_VAD_MIN_RMS     400   /* v0.4.7: 700 → 400 (2~3m 거리 말소리. 게인 33dB와 함께 맞춤) */
+#define VOICE_VAD_MIN_RMS     550   /* v0.4.9: 400 → 550 (33dB 게인에서 2~3m 말소리는 넘고, 가게 소음·부스럭거림은 걸러짐) */
 #define VOICE_SPEECH_RMS      500   /* v0.4.7: 900 → 500 (원거리 말소리를 침묵으로 오판해 녹음을 취소하지 않게) */
+#define VOICE_WAKE_LOUD_FRAMES 3    /* v0.4.9: 2 → 3 (30ms 프레임 3개 = 90ms 연속으로 넘어야 호출어 후보 — 짧은 탁·부스럭 소리 무시) */
 /* v0.4.8 */
-#define VOICE_STT_MIN_PEAK    150   /* 이보다 조용한 클립은 Whisper에 보내지 않고 저장도 건너뛴다 (실측 유휴 소음 48) */
+#define VOICE_STT_MIN_PEAK    450   /* v0.4.9: 150 → 450 (피크가 이보다 작은 잡음 클립은 Whisper 호출·저장 자체를 생략 — 과금·오탐 방지) */
 #define WAKE_CMD_WAIT_MS      4000  /* "네, 말씀하세요" 뒤 명령을 기다리는 시간 (2초 → 4초) */
 #define WAKE_ACK_GAP_MS       120   /* 응답 재생이 끝난 뒤 마이크를 열기 전 여유 (자기 목소리 재녹음 방지) */
 
@@ -567,7 +568,8 @@ static bool stt_is_hallucination(const char *text)
 }
 
 /* v0.4.8: Whisper는 무음·잡음에서 prompt 글을 그대로 따라 읽는(메아리) 경우가 있다.
- *  prompt에 넣은 매장 용어가 두 개 이상 겹치면 메아리로 보고 호출어 인정·메모 텍스트에서 뺀다. */
+ *  prompt에 넣은 매장 용어가 두 개 이상 겹치면 메아리로 보고 메모 텍스트에서 뺀다.
+ *  v0.4.9: 호출어 감시에는 prompt를 보내지 않으므로 이 필터는 본 명령 녹음에만 쓰인다. */
 static bool stt_is_prompt_echo(const char *text)
 {
     if (text == NULL || text[0] == '\0') {
@@ -645,7 +647,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
     wav_write_header(s_rec_buf, (uint32_t)samples * 2);
     const size_t wav_len = 44 + (size_t)samples * 2;
 
-    /* v0.4.8: 아주 조용한 클립(피크 < 150)은 Whisper 호출도 저장도 건너뛴다 (API 절약) */
+    /* v0.4.9: 아주 조용한 클립(피크 < 450)은 Whisper 호출도 저장도 건너뛴다 (API 절약·오탐 방지) */
     const bool too_quiet = (peak < VOICE_STT_MIN_PEAK);
 
     char text[MEMO_TEXT_MAX] = "";
@@ -668,7 +670,8 @@ static void do_record_cmd(int max_sec, bool from_wake)
         st_set_state("transcribing", false);
         ui_voice_listen(true, "생각 중");
         ui_post_note("음성 변환 중");
-        if (!audio_stt_wav(s_rec_buf, wav_len, text, sizeof(text), err, sizeof(err))) {
+        /* v0.4.9: 본 명령은 매장 용어 힌트(STT_PROMPT_KO)를 넣어 인식률을 높인다 */
+        if (!audio_stt_wav(s_rec_buf, wav_len, text, sizeof(text), err, sizeof(err), STT_PROMPT_KO)) {
             st_set_error(err[0] != '\0' ? err : "음성 변환 실패");
         }
     }
@@ -769,14 +772,14 @@ static void do_briefing(void)
  *    고니 / 곤이 / 코니 / goni / gonnie — "고니야"·"고니야."·"Goniya"·"고니"·"곤이야"를 모두 잡고,
  *    한 글자짜리나 일반 단어("고기"·"거니" 등)는 잡지 않도록 2음절 이상만 허용한다.
  *  v0.4.8: Whisper가 자주 혼동하는 발음(고미·구니·코니·go ni)도 추가.
- *    (호출어 판별은 VAD로 잡은 짧은 발화에만 돌기 때문에 일상 대화 오탐 가능성은 낮다.) */
+ *  v0.4.9: "고미"·"구니"는 일반 단어·이름에서도 자주 잡혀 뺐다(예: "구니없다").
+ *    고니 / 곤이 / 코니 / goni / gonnie / gonie 만 남긴다. */
 static bool contains_wake_word(const char *text)
 {
     if (text == NULL) {
         return false;
     }
-    static const char *const pats[] = {"고니", "곤이", "코니", "고미", "구니", "goni", "gonni",
-                                       "gonie"};
+    static const char *const pats[] = {"고니", "곤이", "코니", "goni", "gonni", "gonie"};
     char norm[256];
     size_t o = 0;
     for (const unsigned char *p = (const unsigned char *)text; *p != '\0' && o < sizeof(norm) - 1; p++) {
@@ -887,7 +890,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         }
         st_set_mic(rms, peak_rms, noise_rms, threshold);
 
-        if (loud_frames < 2 || xTaskGetTickCount() < cooldown_until) {
+        if (loud_frames < VOICE_WAKE_LOUD_FRAMES || xTaskGetTickCount() < cooldown_until) {
             continue;
         }
         st_bump_vad();
@@ -937,7 +940,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         }
         audio_mic_close();
 
-        /* v0.4.8: 클립 전체 피크가 발화 기준보다 낮으면(부스럭거림) Whisper 호출을 건너뛰고 다시 듣는다 */
+        /* v0.4.9: 클립 전체 피크가 450보다 낮으면(부스럭거림) Whisper 호출을 건너뛰고 다시 듣는다 */
         int clip_peak = 0;
         for (int i = 0; i + HOTWORD_FRAME_SAMPLES <= total; i += HOTWORD_FRAME_SAMPLES) {
             int64_t s3 = 0;
@@ -960,11 +963,13 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         char text[256] = "";
         char err[128] = "";
         st_set_state("transcribing", false);
+        /* v0.4.9: 호출어 감시는 prompt 없이(NULL) 보낸다 — 힌트의 "고니야"가 소음에 메아리로 돌아와
+         * 저절로 녹음이 시작되던 오탐(v0.4.8)을 원천 차단한다. */
         const bool ok = audio_stt_wav(s_wake_buf, 44 + (size_t)total * 2, text, sizeof(text), err,
-                                      sizeof(err));
+                                      sizeof(err), NULL);
         if (!ok) {
             st_set_error(err[0] != '\0' ? err : "호출어 확인 실패");
-        } else if (contains_wake_word(text) && !stt_is_prompt_echo(text)) {
+        } else if (contains_wake_word(text) && !stt_is_hallucination(text)) {
             ESP_LOGI(TAG, "호출어 감지: \"%s\" (%dms 녹음)", text, total * 1000 / AUDIO_REC_RATE);
             st_set_heard(text, true);
             st_set_error("");

@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.4.8</div>
+    <div class="tag" id="ver">v0.4.9</div>
   </header>
 
   <div class="card">
@@ -61,20 +61,21 @@
   </div>
 
   <div class="card">
-    <h2>v0.4.8 메모 저장 실패 수정 · “고니야” 큰 눈 + “네, 말씀하세요!” · Whisper 힌트</h2>
+    <h2>v0.4.9 호출어 오탐 방지 · Whisper 힌트 분리 · 소음 문턱 보강</h2>
     <ul>
-      <li><b>메모 저장 실패 고침</b>: SPIFFS에는 폴더(<code>mkdir</code>)가 없는데 <code>/storage/memos/</code> 폴더에 저장하려 해서
-        v0.4.0부터 녹음이 저장되지 않았습니다(화면 빨간 글씨 <code>메모 저장 실패</code>). 이제 <code>/storage/memo_NNNN.wav</code>로
-        바로 저장합니다. 파티션 테이블을 바꾸지 않아 <b>OTA만으로 해결</b>됩니다.</li>
-      <li><b>“고니야” 하면 큰 눈으로 깨어나 말로 대답</b>: 딩동에 이어 <b>“네, 말씀하세요!”</b>를 말하고 4초 동안 명령을 기다립니다.
-        응답 음성은 부팅 뒤 한 번만 TTS로 받아 기기에 캐시(TTS 요청 없음). 처리 결과를 2초 보여 주고 시계 화면으로 돌아갑니다.</li>
-      <li><b>Whisper 인식률</b>: 한국어 힌트(<code>고니야, 고니봇, 알람, 계산서, 납품, 마감, 삼겹살, 목살…</code>)를 함께 보내고,
-        <code>업로드 동의 감사드립니다</code>·<code>구독과 좋아요</code> 같은 무음 환각 문장은 메모로 저장하지 않습니다.
-        <code>고미</code>·<code>구니</code>도 호출어로 인정합니다.</li>
-      <li>v0.4.7의 자동 회전 기본 ON·축 보정, v0.4.6의 화면 전송 <code>ESP_ERR_NO_MEM</code>(257) 해결은 그대로입니다.</li>
+      <li><b>가만히 있어도 저절로 녹음되던 문제 수정</b>: v0.4.8은 호출어를 감시할 때도 Whisper 힌트(<code>prompt</code>)를
+        보냈는데, 힌트 첫 단어가 <code>고니야</code>라서 가게 소음·작은 잡음에도 Whisper가 힌트를 그대로 메아리로 돌려주어
+        깨어나 버렸습니다. 이제 <b>호출어 감시에는 힌트를 보내지 않고</b>(<code>prompt</code> 없음), <b>본 명령 녹음에만</b>
+        <code>고니봇, 알람, 세금계산서, 납품, 마감, 삼겹살, 목살, 갈비, 정육.</code> 힌트를 넣습니다.</li>
+      <li><b>소음 문턱을 올림</b>: 30ms 프레임 <b>3개(90ms) 연속</b>으로 넘어야 호출어 후보, VAD 최소 RMS <b>400 → 550</b>,
+        Whisper로 보내기 전 클립 피크 <b>150 → 450</b>(그 아래는 API 호출 생략 — 과금·오탐 둘 다 줄임).</li>
+      <li><b>호출어 목록 정리</b>: 오탐이 잦던 <code>고미</code>·<code>구니</code>는 빼고
+        <code>고니</code>·<code>곤이</code>·<code>코니</code>·<code>goni</code>·<code>gonnie</code>·<code>gonie</code>만 남깁니다.</li>
+      <li>v0.4.8의 큰 눈 + <b>“네, 말씀하세요!”</b> 대답·메모 저장 수정, v0.4.7의 자동 회전 기본 ON·축 보정,
+        v0.4.6의 화면 전송 <code>ESP_ERR_NO_MEM</code>(257) 해결은 그대로입니다.</li>
     </ul>
     <div class="warn">
-      <b>v0.4.0~v0.4.7에서 업데이트:</b> 웹페이지의 <b>GitHub 최신 버전으로 업데이트</b> 버튼 한 번이면 됩니다.<br>
+      <b>v0.4.0~v0.4.8에서 업데이트:</b> 웹페이지의 <b>GitHub 최신 버전으로 업데이트</b> 버튼 한 번이면 됩니다.<br>
       v0.1.0~v0.3.0에서 원클릭 OTA가 실패하는 보드는 아래 USB 설치(웹 플래셔)로 한 번 올려 주세요. 그 뒤부터는 원클릭 OTA가 정상 동작합니다.
     </div>
   </div>
@@ -129,7 +130,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.4.8 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.4.9 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 
