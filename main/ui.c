@@ -285,7 +285,11 @@ static bool post_cmd(int expr, int color, int mode, const char *note)
         }
         memcpy((void *)c->note, note, n);
     }
-    if (lv_async_call(cmd_async_cb, c) != LV_RESULT_OK) {
+    /* lv_timer_create()는 내부적으로 락을 잡지 않으므로 LVGL 태스크와 겹치지 않게 감싼다 */
+    lv_lock();
+    const lv_result_t r = lv_async_call(cmd_async_cb, c);
+    lv_unlock();
+    if (r != LV_RESULT_OK) {
         free(c->note);
         free(c);
         return false;

@@ -139,11 +139,16 @@ void deskclock_tick(void)
 {
     struct tm t;
     timesync_kst_tm(&t);
+    const bool time_ok = timesync_valid();
 
     char buf[48];
 
-    /* 시계 */
-    snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
+    /* 시계 — 시각을 아직 못 맞췄으면 1970년 대신 --:-- */
+    if (time_ok) {
+        snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
+    } else {
+        snprintf(buf, sizeof(buf), "--:--");
+    }
     if (strcmp(buf, s_last_clock) != 0) {
         snprintf(s_last_clock, sizeof(s_last_clock), "%s", buf);
         lv_label_set_text(s_lbl_clock, buf);
@@ -151,8 +156,12 @@ void deskclock_tick(void)
     }
 
     /* 날짜: 12월 17일 목요일 */
-    snprintf(buf, sizeof(buf), "%d월 %d일 %s요일", t.tm_mon + 1, t.tm_mday,
-             s_weekday_kr[t.tm_wday % 7]);
+    if (time_ok) {
+        snprintf(buf, sizeof(buf), "%d월 %d일 %s요일", t.tm_mon + 1, t.tm_mday,
+                 s_weekday_kr[t.tm_wday % 7]);
+    } else {
+        snprintf(buf, sizeof(buf), " ");
+    }
     if (strcmp(buf, s_last_date) != 0) {
         snprintf(s_last_date, sizeof(s_last_date), "%s", buf);
         lv_label_set_text(s_lbl_date, buf);

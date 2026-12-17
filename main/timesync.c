@@ -62,6 +62,11 @@ bool timesync_synced(void)
     return s_synced;
 }
 
+bool timesync_valid(void)
+{
+    return time(NULL) >= (time_t)MIN_VALID_EPOCH;
+}
+
 time_t timesync_epoch(void)
 {
     return time(NULL);

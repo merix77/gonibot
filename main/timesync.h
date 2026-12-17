@@ -9,6 +9,7 @@
 
 void timesync_start(void);          /* SNTP 시작 (여러 번 호출해도 안전) */
 bool timesync_synced(void);         /* 이번 부팅에서 SNTP 동기화가 됐는지 */
+bool timesync_valid(void);          /* 시계로 쓸 만한 시각인지 (2024년 이후) */
 
 void timesync_restore(void);        /* 부팅 직후: NVS에 저장된 마지막 시각으로 시계 세팅 */
 void timesync_save_throttled(void); /* 5분에 한 번만 NVS에 현재 시각 저장 */
