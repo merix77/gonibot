@@ -48,6 +48,7 @@ static char s_last_bat[24];
 static ui_mode_t s_mode = UI_MODE_CLOCK;
 static uint32_t s_last_touch;
 static bool s_listening = false;
+static uint32_t s_listen_seq = 0; /* v0.4.8: 새 듣기 세션이 시작되면 이전 복귀 예약을 무효로 한다 */
 static uint32_t s_note_until = 0; /* ui_post_note 임시 문구 만료 시각 (0=없음) */
 
 static void apply_mode(void)
@@ -468,6 +469,7 @@ static void ui_voice_listen_apply(bool on, const char *label)
 {
     s_listening = on;
     if (on) {
+        s_listen_seq++;
         /* v0.4.8: "고니야"로 깨어나면 바로 큰 눈 얼굴 모드로 전환 (눈이 작은 시계 화면이면 깨어난다) */
         if (s_mode != UI_MODE_FACE) {
             ui_set_mode(UI_MODE_FACE);
@@ -552,7 +554,12 @@ bool ui_voice_listen(bool on, const char *label)
 
 static void listen_done_timer_cb(lv_timer_t *t)
 {
+    /* user_data = 예약할 때의 듣기 세션 번호+1. 그 사이 "고니야"로 새로 듣기 시작했으면 복귀를 취소한다. */
+    const uint32_t seq = (uint32_t)(uintptr_t)lv_timer_get_user_data(t);
     lv_timer_delete(t);
+    if (seq != 0 && seq != s_listen_seq + 1) {
+        return;
+    }
     s_listening = false;
     if (s_listen_lbl != NULL) {
         lv_obj_set_hidden(s_listen_lbl, true);
@@ -574,7 +581,8 @@ static void ui_voice_listen_done_apply(const char *label, uint32_t hold_ms)
     if (s_mode == UI_MODE_FACE) {
         eye_set_expression(EYE_EXPR_HAPPY, 1600);
     }
-    lv_timer_t *t = lv_timer_create(listen_done_timer_cb, (hold_ms > 0) ? hold_ms : 1, NULL);
+    lv_timer_t *t = lv_timer_create(listen_done_timer_cb, (hold_ms > 0) ? hold_ms : 1,
+                                    (void *)(uintptr_t)(s_listen_seq + 1));
     if (t != NULL) {
         lv_timer_set_repeat_count(t, 1);
     } else {
