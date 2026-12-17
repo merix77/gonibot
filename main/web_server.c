@@ -320,7 +320,11 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "rotate", screen_rot_get());
     cJSON_AddBoolToObject(o, "auto_rot", screen_rot_auto_get());
     cJSON_AddBoolToObject(o, "rot_swap", screen_rot_swap_get());
-    cJSON_AddNumberToObject(o, "rot_frames", (double)screen_rot_frames()); /* v0.4.2 진단 */
+    cJSON_AddNumberToObject(o, "rot_frames", (double)screen_rot_frames()); /* v0.4.2/v0.4.3 진단: 내보낸 조각 수 */
+    cJSON_AddNumberToObject(o, "rot_skips", (double)screen_rot_skips());   /* v0.4.3: 슬롯 초과로 건너뛴 조각 */
+    cJSON_AddNumberToObject(o, "rot_errors", (double)screen_rot_errors()); /* v0.4.3: 전송 실패 횟수 */
+    cJSON_AddNumberToObject(o, "rot_last_err", screen_rot_last_error());   /* v0.4.3: 마지막 실패 esp_err_t */
+    cJSON_AddNumberToObject(o, "rot_tile_max", (double)screen_rot_tile_max()); /* v0.4.3: 가장 큰 조각(bytes) */
     cJSON_AddBoolToObject(o, "imu", autorot_available());
     {
         /* v0.4.1: 실기기에서 센서 축을 확인할 수 있게 마지막 가속도를 같이 내린다 */

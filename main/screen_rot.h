@@ -6,23 +6,26 @@
 #include "lvgl.h"
 
 /*
- * 화면 방향 0° / 90° / 180° / 270°  (v0.4.2 전체 프레임 방식)
+ * 화면 방향 0° / 90° / 180° / 270°  (v0.4.3 조각 회전 방식)
  *
  * 이 보드의 AMOLED 컨트롤러 CO5300(QSPI)은 esp_lv_adapter가 회전을 적용하지 않는
  * 인터페이스(ESP_LV_ADAPTER_PANEL_IF_OTHER)이고, BSP의 bsp_display_rotation_set()도
  * MADCTL만 바꿀 뿐 터치 좌표를 돌려 주지 않는다. 그래서 회전은 펌웨어가 맡는다.
  *
- * v0.4.0~v0.4.1은 flush 콜백에서 "바뀐 조각"만 회전해 패널에 보냈다. 그 방식은
- * 어댑터가 flush 안에서 LVGL 드로우 버퍼를 행 압축하고 RGB565 바이트를 뒤집는
- * 단계와 충돌해서, 조각 경계에 줄무늬·이전 화면 잔상이 남았다.
+ * v0.4.0~v0.4.1은 LVGL flush 콜백에서 조각을 돌려 보냈다. 그 단계는 어댑터가 아직
+ * 행 압축·RGB565 바이트 스왑을 하기 전이라 stride 규칙과 부딪혀 줄무늬·잔상이 남았다.
+ * v0.4.2는 반대로 480×480 전체 프레임(460,800 bytes)을 모아 한 번에 내려보냈는데,
+ * 실기기에서 상태줄 아래가 연분홍 단색으로 덮였다.
  *
- * v0.4.2는 조각을 돌리지 않는다.
- *   1) LVGL이 그린 조각을 논리 좌표 그대로 전체 프레임 버퍼(PSRAM 480×480×2)에 모으고
- *   2) 프레임의 마지막 조각에서 한 번만 회전하고
- *   3) 패널 전체를 한 창으로 내려보낸다.
+ * v0.4.3은 조각 하나를 그대로 한 번에 내려보낸다(어댑터가 원래 쓰는 전송 모양 그대로).
+ *   - rot == 0 : 어댑터가 넘긴 color_map(packed, stride = w*2)을 회전 없이 그대로 전송.
+ *                v0.3.0에서 픽셀 하나도 깨지지 않았던 경로다.
+ *   - rot != 0 : 같은 color_map을 순환 슬롯(PSRAM 480×80×2 × 3)에 패널 좌표로 돌려 넣고,
+ *                회전된 창 하나로 전송한다. 슬롯은 esp_cache_msync로 캐시를 넘긴다.
+ *                조각 크기는 LVGL 드로우 버퍼(480×50×2)를 넘지 않아 전송 한계에 걸리지 않는다.
  * 어댑터의 준비 단계(행 압축·바이트 스왑)는 LVGL 버퍼에 대해 정상 동작하고,
- * 우리는 완성된 "패널 순서 조각"만 복사한다. stride·버퍼 소유권을 건드리지 않으며,
- * 전송 완료(ISR → flush_ready)도 어댑터 것을 그대로 쓴다.
+ * 우리는 완성된 "패널 순서 조각"만 읽는다. stride·버퍼 소유권을 건드리지 않으며,
+ * 전송 완료(전송 1회 : trans_done ISR 1회 : flush_ready 1회)도 어댑터 것을 그대로 쓴다.
  *
  * 터치 read 콜백은 화면 회전의 역변환이라 "보이는 곳 = 눌리는 곳"이 항상 맞는다.
  * 설정 값은 NVS("rot"/"auto_rot"/"rot_swap")에 저장되어 부팅 후에도 유지된다.
@@ -54,5 +57,10 @@ bool screen_rot_set_auto(int deg);       /* 자동 전환: NVS 저장 없이 적
 bool screen_rot_swap_get(void);
 bool screen_rot_swap_set(bool on);
 
-/* v0.4.2 진단용: 지금까지 패널로 내보낸 전체 프레임 수 (/api/status) */
-uint32_t screen_rot_frames(void);
+/* 진단용 (/api/status)
+ *  v0.4.3부터 "프레임"이 아니라 "조각(타일)" 단위로 센다. */
+uint32_t screen_rot_frames(void);      /* 패널로 성공적으로 내보낸 조각 수 */
+uint32_t screen_rot_skips(void);       /* 슬롯에 안 들어가 건너뛴 조각 수 */
+uint32_t screen_rot_errors(void);      /* esp_lcd_panel_draw_bitmap 실패 횟수 */
+int screen_rot_last_error(void);       /* 마지막 실패 esp_err_t (0 = 없음) */
+uint32_t screen_rot_tile_max(void);    /* 지금까지 본 가장 큰 조각 (bytes) */

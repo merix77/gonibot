@@ -1,36 +1,40 @@
 /*
- * 화면 방향(0° / 90° / 180° / 270°) — v0.4.2 전체 프레임 방식
+ * 화면 방향(0° / 90° / 180° / 270°) — v0.4.3 조각(draw_bitmap) 회전
  *
  * 배경은 screen_rot.h 참고. 요점만:
  *
- *  v0.4.0~v0.4.1은 LVGL flush 콜백을 가로채 "바뀐 조각"만 돌려서 패널에 보냈다.
- *  그 방식은 esp_lv_adapter의 내부 규칙과 정면으로 부딪힌다.
- *    - 어댑터는 flush 안에서 LVGL 드로우 버퍼를 '행 압축(compact_stride_to_packed)'하고
- *      RGB565 바이트 순서를 제자리에서 뒤집는다(lv_draw_sw_rgb565_swap).
- *      우리가 만든 다른 버퍼를 넘기면 이 두 단계가 엉뚱한 메모리에 적용된다.
- *    - 어댑터는 flush 처리 중 disp->buf_act->header.stride를 근거로 행 간격을 계산한다.
- *      우리가 그 값을 잠깐 바꿔 두면 비동기 DMA가 끝나기 전에 값이 되돌아가 버린다.
- *    - 작은 조각마다 다른 창(pa)을 열어 그리면, 조각 경계에서 이전 화면이 남아
- *      점선 띠·잔상으로 보인다.
+ *  v0.4.2는 LVGL이 그린 조각을 480×480 전체 프레임(PSRAM 460,800 bytes)에 모아 두었다가
+ *  프레임의 마지막 조각에서 패널에 (0,0)-(479,479) 한 창으로 460,800 bytes를 한 번에
+ *  내려보냈다. 실기기(v0.4.2)에서는 상태줄 아래가 연분홍 단색으로 덮였다.
  *
- *  v0.4.2는 조각 회전을 버렸다. 대신
- *    1) LVGL이 그린 조각을 '논리 좌표 그대로' 전체 프레임 메모리에 모으고(s_frame),
- *    2) 그 프레임의 마지막 조각이 끝나는 순간 한 번만 회전해서(s_out)
- *    3) 패널 전체를 한 창(0,0)-(479,479)으로 내려보낸다.
+ *  v0.4.3은 전체 프레임 버퍼를 버리고, LVGL 조각 하나를 그대로 한 번에 내려보낸다.
+ *  어댑터의 flush 완료 규약(전송 1회 : trans_done ISR 1회 : flush_ready 1회)이
+ *  정확히 맞아떨어지는, 어댑터가 원래 쓰는 경로와 같은 모양이다.
  *
- *  어댑터의 flush 준비 단계(행 압축·바이트 스왑)는 LVGL 버퍼에 대해 정상적으로
- *  일어나고, 우리는 어댑터가 넘겨주는 "이미 패널 순서로 정리된 조각"만 받아
- *  복사한다. stride를 건드리지 않고, 어댑터의 완료(ISR) 처리도 그대로 쓴다.
- *    - 중간 조각: ESP_ERR_NOT_ALLOWED를 돌려 "이번 조각은 전송하지 않음"을 알린다
- *      (어댑터가 그 자리에서 flush_ready를 직접 호출하는 정식 경로).
- *    - 마지막 조각: 전체 프레임을 그린 뒤 ESP_OK.
+ *    - rot == 0 : 어댑터가 넘겨준 color_map(행 압축 + RGB565 바이트 스왑 완료, stride = w*2)을
+ *                 그대로 esp_lcd_panel_draw_bitmap(panel, x1,y1,x2,y2, color_map)에 넘긴다.
+ *                 v0.3.0에서 한 픽셀도 깨지지 않고 동작했던 바로 그 경로다.
+ *    - rot != 0 : 같은 color_map을 순환 슬롯 3개(PSRAM, 480×80×2 = 76,800 bytes) 중 하나에
+ *                 '패널 좌표'로 돌려 넣고, 회전된 창(pa)으로 한 번만 전송한다.
+ *                 슬롯은 CPU가 쓴 뒤 esp_cache_msync(C2M)로 PSRAM 캐시를 넘겨 준다.
+ *                 조각 하나의 크기는 LVGL 드로우 버퍼(=480×50×2 = 48,000 bytes)를 넘지 않으므로
+ *                 max_transfer_sz(460,800)는 물론이고 SPI 한 번의 전송 한계에도 걸리지 않는다.
  *
- *  회전 정의(로지컬 (u,v) → 패널 (X,Y), N=480)는 v0.4.1과 같다:
+ *  v0.4.0~v0.4.1이 깨진 이유와 v0.4.3이 다른 점:
+ *    - v0.4.0~v0.4.1은 LVGL flush 콜백 단계(어댑터의 행 압축·바이트 스왑 '이전')에서 가로채
+ *      disp->buf_act->header.stride를 잠깐 바꿔 끼웠다. 어댑터는 그 값으로 행을 압축하고,
+ *      전송은 비동기 DMA라 값이 되돌아간 뒤에도 진행 중이었다 → 줄무늬·잔상.
+ *    - v0.4.3은 어댑터 처리가 '전부 끝난' draw_bitmap 콜백에서만 일한다. color_map은
+ *      무조건 packed(stride = w*2)이고, stride·드로우 버퍼·파이프라인 상태는 손대지 않는다.
+ *
+ *  회전 정의(로지컬 (u,v) → 패널 (X,Y), N=480)는 v0.4.1에서 실기기로 검증된 그대로다:
  *    0°  : X = u,      Y = v
  *    90° : X = N-1-v,  Y = u
  *    180°: X = N-1-u,  Y = N-1-v
  *    270°: X = v,      Y = N-1-u
  *  터치 read 콜백은 이 변환의 역함수이므로 v0.4.1에서 검증된 그대로 둔다.
+ *  BSP의 LV_EVENT_INVALIDATE_AREA 라운더가 조각을 (짝수,짝수)-(홀수,홀수)로 맞춰 주므로
+ *  회전한 창도 항상 CO5300이 요구하는 2픽셀 정렬을 만족한다(480이 짝수이기 때문).
  */
 #include "screen_rot.h"
 
@@ -38,11 +42,13 @@
 #include <string.h>
 
 #include "bsp/esp-bsp.h"
+#include "esp_cache.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
 #include "esp_lv_adapter_display.h"
+#include "esp_memory_utils.h"
 #include "lvgl.h"
 #include "nvs.h"
 
@@ -51,8 +57,11 @@
 
 static const char *TAG = "rot";
 
-#define ROT_N       480
-#define ROT_FRAME_BYTES (ROT_N * ROT_N * 2) /* 460,800 bytes */
+#define ROT_N          480
+#define ROT_SLOTS      3                        /* 동시에 비행 중인 전송은 최대 2개(더블 버퍼) */
+#define ROT_SLOT_ROWS  80                       /* 조각 최대 높이 (BSP 드로우 버퍼는 50행) */
+#define ROT_SLOT_BYTES (ROT_N * ROT_SLOT_ROWS * 2) /* 76,800 bytes */
+#define ROT_CACHE_LINE 64                       /* CONFIG_ESP32S3_DATA_CACHE_LINE_64B */
 
 static lv_display_t *s_disp = NULL;
 static lv_indev_t *s_indev = NULL;
@@ -61,12 +70,17 @@ static volatile int s_rot = 0;
 static bool s_rgb565 = false;
 static bool s_auto_rot = true;
 static bool s_rot_swap = false; /* v0.4.1: 자동 회전 90°↔270° 반전 (기기별 장착 방향 보정) */
-static bool s_ready = false;    /* 전체 프레임 버퍼·어댑터 훅이 준비됨 */
+static bool s_ready = false;    /* 어댑터 훅이 등록됨 */
 
-static uint16_t *s_frame = NULL; /* 논리 좌표 그대로 모은 전체 프레임 (패널 바이트 순서) */
-static uint16_t *s_out = NULL;   /* 회전 결과 (패널 바이트 순서) */
+static uint16_t *s_slot[ROT_SLOTS]; /* 회전 결과를 담는 순환 슬롯 (패널 바이트 순서) */
+static int s_slot_next = 0;
 
-static uint32_t s_frames = 0;    /* /api/status 진단용: 그려서 내보낸 프레임 수 */
+/* /api/status 진단용 */
+static uint32_t s_tiles = 0;    /* 패널로 성공적으로 내보낸 조각 수 */
+static uint32_t s_skips = 0;    /* 슬롯에 안 들어가 건너뛴 조각 수 */
+static uint32_t s_errors = 0;   /* 전송 실패 횟수 */
+static int s_last_err = 0;      /* 마지막 실패 esp_err_t */
+static uint32_t s_tile_max = 0; /* 지금까지 본 가장 큰 조각 (bytes) */
 
 static bool rot_valid(int deg)
 {
@@ -160,70 +174,105 @@ static bool auto_rot_save_nvs(bool on)
     return e == ESP_OK;
 }
 
-/* ---------------- 전체 프레임 버퍼 ---------------- */
+/* ---------------- 회전 슬롯 ---------------- */
 
-static bool ensure_frames(void)
+static bool ensure_slots(void)
 {
-    if (s_frame != NULL && s_out != NULL) {
+    if (s_slot[0] != NULL) {
         return true;
     }
-    if (s_frame == NULL) {
-        s_frame = (uint16_t *)heap_caps_malloc(ROT_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
-    if (s_out == NULL) {
-        s_out = (uint16_t *)heap_caps_malloc(ROT_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
-    if (s_frame == NULL || s_out == NULL) {
-        ESP_LOGE(TAG, "전체 프레임 버퍼 할당 실패 (%d bytes x2, PSRAM 확인)", ROT_FRAME_BYTES);
-        if (s_frame != NULL) {
-            heap_caps_free(s_frame);
-            s_frame = NULL;
+    for (int i = 0; i < ROT_SLOTS; i++) {
+        s_slot[i] = (uint16_t *)heap_caps_aligned_alloc(ROT_CACHE_LINE, ROT_SLOT_BYTES,
+                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_slot[i] == NULL) {
+            ESP_LOGE(TAG, "회전 슬롯 %d/%d 할당 실패 (%d bytes, PSRAM 확인)", i + 1, ROT_SLOTS,
+                     ROT_SLOT_BYTES);
+            for (int k = 0; k <= i; k++) {
+                if (s_slot[k] != NULL) {
+                    heap_caps_free(s_slot[k]);
+                    s_slot[k] = NULL;
+                }
+            }
+            return false;
         }
-        if (s_out != NULL) {
-            heap_caps_free(s_out);
-            s_out = NULL;
-        }
-        return false;
     }
-    memset(s_frame, 0, ROT_FRAME_BYTES); /* 시작 화면은 검정 */
-    memset(s_out, 0, ROT_FRAME_BYTES);
-    ESP_LOGI(TAG, "전체 프레임 버퍼 준비 (PSRAM %d KB x2)", ROT_FRAME_BYTES / 1024);
+    s_slot_next = 0;
+    ESP_LOGI(TAG, "회전 슬롯 %d개 준비 (PSRAM %d KB x %d)", ROT_SLOTS, ROT_SLOT_BYTES / 1024,
+             ROT_SLOTS);
     return true;
 }
 
-/* 논리 프레임 → 회전 프레임. 픽셀(16비트)은 패널 바이트 순서 그대로 옮기기만 한다. */
-static void rotate_frame(int rot, const uint16_t *in, uint16_t *out)
+/* CPU가 PSRAM 슬롯에 쓴 내용을 DMA가 읽을 수 있게 캐시를 넘긴다 */
+static void slot_cache_writeback(const void *buf, size_t bytes)
+{
+    if (buf == NULL || bytes == 0 || !esp_ptr_external_ram(buf)) {
+        return;
+    }
+    const uintptr_t start = (uintptr_t)buf;
+    const uintptr_t aligned = start & ~(uintptr_t)(ROT_CACHE_LINE - 1);
+    size_t size = (size_t)(start - aligned) + bytes;
+    size = (size + ROT_CACHE_LINE - 1) & ~(size_t)(ROT_CACHE_LINE - 1);
+    const esp_err_t err = esp_cache_msync((void *)aligned, size, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "회전 슬롯 캐시 동기화 실패: %s", esp_err_to_name(err));
+    }
+}
+
+/*
+ * LVGL 조각(논리 좌표 w×h, packed 16비트)을 패널 좌표로 돌려 dst에 채운다.
+ * 90° / 270°는 전치(transpose), 180°는 상하·좌우 반전이다.
+ *  90° : X = N-1-v, Y = u   → dst[i][h-1-j] = src[j][i]
+ *  180°: X = N-1-u, Y = N-1-v → dst[h-1-j][w-1-i] = src[j][i]
+ *  270°: X = v,     Y = N-1-u → dst[w-1-i][j]   = src[j][i]
+ */
+static void rotate_tile(int rot, const uint16_t *src, int w, int h, uint16_t *dst)
 {
     if (rot == 180) {
-        for (int v = 0; v < ROT_N; v++) {
-            const uint16_t *src = in + (size_t)v * ROT_N;
-            uint16_t *dst = out + (size_t)(ROT_N - 1 - v) * ROT_N;
-            for (int u = 0; u < ROT_N; u++) {
-                dst[ROT_N - 1 - u] = src[u];
+        for (int j = 0; j < h; j++) {
+            const uint16_t *s = src + (size_t)j * (size_t)w;
+            uint16_t *d = dst + (size_t)(h - 1 - j) * (size_t)w;
+            for (int i = 0; i < w; i++) {
+                d[w - 1 - i] = s[i];
             }
         }
-    } else if (rot == 270) {
-        /* X = v, Y = N-1-u  → 출력 행 (N-1-u) = 입력 행 u (그대로) */
-        for (int u = 0; u < ROT_N; u++) {
-            memcpy(out + (size_t)(ROT_N - 1 - u) * ROT_N, in + (size_t)u * ROT_N,
-                   (size_t)ROT_N * sizeof(uint16_t));
-        }
-    } else {
-        /* 90°: X = N-1-v, Y = u → 출력 행 u = 입력 열 u 를 뒤집은 것 */
-        const size_t block = 32;
-        for (int u0 = 0; u0 < ROT_N; u0 += (int)block) {
-            const int u1 = (u0 + (int)block < ROT_N) ? (u0 + (int)block) : ROT_N;
-            for (int v0 = 0; v0 < ROT_N; v0 += (int)block) {
-                const int v1 = (v0 + (int)block < ROT_N) ? (v0 + (int)block) : ROT_N;
-                for (int u = u0; u < u1; u++) {
-                    uint16_t *row = out + (size_t)u * ROT_N;
-                    const uint16_t *col = in + u;
-                    for (int v = v0; v < v1; v++) {
-                        row[ROT_N - 1 - v] = col[(size_t)v * ROT_N];
-                    }
-                }
+    } else if (rot == 90) {
+        for (int i = 0; i < w; i++) {
+            uint16_t *d = dst + (size_t)i * (size_t)h;
+            const uint16_t *s = src + i;
+            for (int j = 0; j < h; j++) {
+                d[h - 1 - j] = s[(size_t)j * (size_t)w];
             }
         }
+    } else { /* 270 */
+        for (int i = 0; i < w; i++) {
+            uint16_t *d = dst + (size_t)(w - 1 - i) * (size_t)h;
+            const uint16_t *s = src + i;
+            for (int j = 0; j < h; j++) {
+                d[j] = s[(size_t)j * (size_t)w];
+            }
+        }
+    }
+}
+
+/* 논리 영역(x1,y1)-(x2,y2) exclusive → 패널 영역 exclusive */
+static void rotated_area(int rot, int x1, int y1, int x2, int y2,
+                         int *px1, int *py1, int *px2, int *py2)
+{
+    if (rot == 90) {
+        *px1 = ROT_N - y2;
+        *py1 = x1;
+        *px2 = ROT_N - y1;
+        *py2 = x2;
+    } else if (rot == 180) {
+        *px1 = ROT_N - x2;
+        *py1 = ROT_N - y2;
+        *px2 = ROT_N - x1;
+        *py2 = ROT_N - y1;
+    } else { /* 270 */
+        *px1 = y1;
+        *py1 = ROT_N - x2;
+        *px2 = y2;
+        *py2 = ROT_N - x1;
     }
 }
 
@@ -233,15 +282,18 @@ static void rotate_frame(int rot, const uint16_t *in, uint16_t *out)
  * @brief esp_lv_adapter의 esp_lcd_panel_draw_bitmap 대체 콜백
  *
  * color_map은 어댑터가 행 압축 + RGB565 바이트 스왑을 마친 '패널 순서' 조각이다.
- * (x_start, y_start)는 논리 좌표, (x_end, y_end)는 exclusive.
+ * stride는 항상 w*2(packed)이고, (x_start, y_start)는 논리 좌표, (x_end, y_end)는 exclusive다.
+ * 전송을 시작했으면 ESP_OK(완료는 trans_done ISR → flush_ready), 못 했으면 오류를 돌려준다
+ * (그때는 어댑터가 flush_ready를 직접 부른다).
  */
 static esp_err_t draw_bitmap_cb(lv_display_t *disp, esp_lcd_panel_handle_t panel,
                                 int x_start, int y_start, int x_end, int y_end,
                                 const void *color_map, void *user_ctx)
 {
+    (void)disp;
     (void)user_ctx;
 
-    if (s_frame == NULL || panel == NULL || color_map == NULL) {
+    if (panel == NULL || color_map == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -252,46 +304,68 @@ static esp_err_t draw_bitmap_cb(lv_display_t *disp, esp_lcd_panel_handle_t panel
         return ESP_ERR_INVALID_ARG;
     }
 
-    /* LVGL 드로우 버퍼의 행 간격 (보통 w*2). 어댑터가 이미 촘촘하게 압축해 두었다. */
-    lv_draw_buf_t *buf = lv_display_get_buf_active(disp);
-    size_t src_stride = (size_t)w * 2;
-    if (buf != NULL && buf->header.stride >= (uint32_t)(w * 2)) {
-        src_stride = (size_t)buf->header.stride;
+    const int rot = s_rot;
+    const size_t bytes = (size_t)w * (size_t)h * 2;
+    if (bytes > s_tile_max) {
+        s_tile_max = (uint32_t)bytes;
     }
 
-    const uint8_t *src = (const uint8_t *)color_map;
-    for (int j = 0; j < h; j++) {
-        uint16_t *dst = s_frame + (size_t)(y_start + j) * ROT_N + x_start;
-        memcpy(dst, src + (size_t)j * src_stride, (size_t)w * 2);
+    /* 0°: 조각을 그대로 넘긴다 (v0.3.0과 같은 경로, 회전 없음) */
+    if (rot == 0) {
+        const esp_err_t err = esp_lcd_panel_draw_bitmap(panel, x_start, y_start, x_end, y_end,
+                                                        color_map);
+        if (err != ESP_OK) {
+            s_errors++;
+            s_last_err = (int)err;
+            if (s_errors == 1 || (s_errors % 100) == 0) {
+                ESP_LOGE(TAG, "화면 조각 전송 실패(0°): %s (누적 %u회)", esp_err_to_name(err),
+                         (unsigned)s_errors);
+            }
+            return err;
+        }
+        s_tiles++;
+        return ESP_OK;
     }
 
-    if (!lv_display_flush_is_last(disp)) {
-        /* 아직 프레임의 중간 조각 — 화면에 보내지 않고 flush만 완료시킨다.
-           (어댑터는 이 반환값을 받으면 직접 display_manager_flush_ready를 호출한다) */
+    if (bytes > ROT_SLOT_BYTES) {
+        s_skips++;
+        if (s_skips == 1 || (s_skips % 100) == 0) {
+            ESP_LOGW(TAG, "조각이 슬롯보다 큼(%d bytes > %d) — 건너뜀 (누적 %u회)", (int)bytes,
+                     ROT_SLOT_BYTES, (unsigned)s_skips);
+        }
+        return ESP_ERR_NOT_ALLOWED;
+    }
+    if (!ensure_slots()) {
+        s_skips++;
         return ESP_ERR_NOT_ALLOWED;
     }
 
-    const int rot = s_rot;
-    const uint16_t *out = s_frame;
-    if (rot != 0 && s_out != NULL) {
-        rotate_frame(rot, s_frame, s_out);
-        out = s_out;
-    }
+    uint16_t *slot = s_slot[s_slot_next];
+    s_slot_next = (s_slot_next + 1) % ROT_SLOTS;
 
-    /* 항상 화면 전체(0,0)-(479,479) 한 창으로 보낸다.
-       조각 창을 열지 않으므로 경계 잔상·점선 띠가 생길 수 없다. */
-    const esp_err_t err = esp_lcd_panel_draw_bitmap(panel, 0, 0, ROT_N, ROT_N, (void *)out);
+    rotate_tile(rot, (const uint16_t *)color_map, w, h, slot);
+    slot_cache_writeback(slot, bytes);
+
+    int px1 = 0, py1 = 0, px2 = 0, py2 = 0;
+    rotated_area(rot, x_start, y_start, x_end, y_end, &px1, &py1, &px2, &py2);
+
+    const esp_err_t err = esp_lcd_panel_draw_bitmap(panel, px1, py1, px2, py2, slot);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "전체 프레임 전송 실패: %s", esp_err_to_name(err));
-        return err; /* 어댑터가 flush_ready를 직접 처리 */
+        s_errors++;
+        s_last_err = (int)err;
+        if (s_errors == 1 || (s_errors % 100) == 0) {
+            ESP_LOGE(TAG, "화면 조각 전송 실패(%d°): %s (누적 %u회)", rot, esp_err_to_name(err),
+                     (unsigned)s_errors);
+        }
+        return err;
     }
-    s_frames++;
+    s_tiles++;
     return ESP_OK;
 }
 
 /* ---------------- 터치 ---------------- */
 
-/* 터치 read 콜백 래퍼: 패널 좌표 → 논리 좌표 (flush 회전의 역변환) */
+/* 터치 read 콜백 래퍼: 패널 좌표 → 논리 좌표 (화면 회전의 역변환) */
 static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     if (s_orig_read != NULL) {
@@ -335,10 +409,9 @@ void screen_rot_init(lv_display_t *disp)
         s_rot = 0;
         return;
     }
-    if (!ensure_frames()) {
-        ESP_LOGW(TAG, "프레임 버퍼가 없어 0° 고정으로 동작합니다");
+    if (s_rot != 0 && !ensure_slots()) {
+        ESP_LOGW(TAG, "회전 슬롯이 없어 0° 고정으로 동작합니다");
         s_rot = 0;
-        return;
     }
 
     /* 어댑터의 flush가 esp_lcd_panel_draw_bitmap 대신 우리 콜백을 부르게 한다.
@@ -365,7 +438,7 @@ void screen_rot_init(lv_display_t *disp)
         ESP_LOGW(TAG, "터치 입력 장치를 찾지 못했습니다");
     }
 
-    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (전체 프레임 방식, 터치 래퍼 %s)", s_rot,
+    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (조각 회전 방식, 터치 래퍼 %s)", s_rot,
              s_auto_rot ? "ON" : "OFF", s_rot_swap ? " · 좌우 반전" : "",
              s_orig_read != NULL ? "설치" : "없음");
 }
@@ -376,6 +449,10 @@ bool screen_rot_set(int deg)
         return false;
     }
     if (!s_ready) {
+        return false;
+    }
+    if (deg != 0 && !ensure_slots()) {
+        ESP_LOGW(TAG, "회전 슬롯이 없어 화면 방향을 바꾸지 않습니다");
         return false;
     }
     if (!rot_save_nvs(deg)) {
@@ -446,6 +523,9 @@ bool screen_rot_set_auto(int deg)
     if (!s_ready) {
         return false;
     }
+    if (deg != 0 && !ensure_slots()) {
+        return false;
+    }
     if (deg == s_rot) {
         return true;
     }
@@ -457,5 +537,25 @@ bool screen_rot_set_auto(int deg)
 
 uint32_t screen_rot_frames(void)
 {
-    return s_frames;
+    return s_tiles;
+}
+
+uint32_t screen_rot_skips(void)
+{
+    return s_skips;
+}
+
+uint32_t screen_rot_errors(void)
+{
+    return s_errors;
+}
+
+int screen_rot_last_error(void)
+{
+    return s_last_err;
+}
+
+uint32_t screen_rot_tile_max(void)
+{
+    return s_tile_max;
 }
