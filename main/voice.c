@@ -566,6 +566,23 @@ static bool stt_is_hallucination(const char *text)
     return false;
 }
 
+/* v0.4.8: Whisper는 무음·잡음에서 prompt 글을 그대로 따라 읽는(메아리) 경우가 있다.
+ *  prompt에 넣은 매장 용어가 두 개 이상 겹치면 메아리로 보고 호출어 인정·메모 텍스트에서 뺀다. */
+static bool stt_is_prompt_echo(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return false;
+    }
+    static const char *const words[] = {"알람", "계산서", "납품", "마감", "삼겹살", "목살", "갈비", "정육", "고니봇"};
+    int hits = 0;
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+        if (strstr(text, words[i]) != NULL && ++hits >= 2) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void do_record_cmd(int max_sec, bool from_wake)
 {
     if (max_sec <= 0 || max_sec > AUDIO_REC_MAX_SEC) {
@@ -656,8 +673,8 @@ static void do_record_cmd(int max_sec, bool from_wake)
         }
     }
 
-    if (text[0] != '\0' && stt_is_hallucination(text)) {
-        ESP_LOGW(TAG, "무음 환각 문장 무시: \"%s\"", text);
+    if (text[0] != '\0' && (stt_is_hallucination(text) || stt_is_prompt_echo(text))) {
+        ESP_LOGW(TAG, "무음 환각/프롬프트 메아리 무시: \"%s\"", text);
         text[0] = '\0';
         st_set_text("");
     } else if (text[0] != '\0') {
@@ -947,7 +964,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
                                       sizeof(err));
         if (!ok) {
             st_set_error(err[0] != '\0' ? err : "호출어 확인 실패");
-        } else if (contains_wake_word(text)) {
+        } else if (contains_wake_word(text) && !stt_is_prompt_echo(text)) {
             ESP_LOGI(TAG, "호출어 감지: \"%s\" (%dms 녹음)", text, total * 1000 / AUDIO_REC_RATE);
             st_set_heard(text, true);
             st_set_error("");
