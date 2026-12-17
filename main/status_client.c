@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "cJSON.h"
@@ -245,6 +246,23 @@ static bool parse_status_json(const char *body, status_snapshot_t *tmp)
     return true;
 }
 
+/* v0.4.4: HTTPS 응답 헤더의 Date 를 잡아 SNTP 없이도 시각을 맞춘다 */
+typedef struct {
+    char date[48];
+} status_hdr_t;
+
+static esp_err_t status_http_event(esp_http_client_event_t *evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key != NULL && evt->header_value != NULL &&
+        strcasecmp(evt->header_key, "Date") == 0) {
+        status_hdr_t *h = (status_hdr_t *)evt->user_data;
+        if (h != NULL) {
+            snprintf(h->date, sizeof(h->date), "%s", evt->header_value);
+        }
+    }
+    return ESP_OK;
+}
+
 static bool fetch_once(void)
 {
     char url[STATUS_URL_MAX];
@@ -265,6 +283,8 @@ static bool fetch_once(void)
     int len = 0;
     int status = 0;
     char errmsg[64] = "";
+    status_hdr_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
 
     esp_http_client_config_t cfg = {
         .url = full,
@@ -272,6 +292,8 @@ static bool fetch_once(void)
         .timeout_ms = 8000,
         .buffer_size = 1024,
         .user_agent = "gonibot/" FW_VERSION,
+        .event_handler = status_http_event,
+        .user_data = &hdr,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (cli == NULL) {
@@ -286,6 +308,10 @@ static bool fetch_once(void)
     }
     esp_http_client_fetch_headers(cli);
     status = esp_http_client_get_status_code(cli);
+    /* v0.4.4: 200 OK 면 응답의 Date 헤더로 시각을 맞춘다 (아직 시각이 없을 때만) */
+    if (status == 200 && hdr.date[0] != '\0' && !timesync_valid()) {
+        timesync_set_from_http_date(hdr.date);
+    }
     while (len < (int)sizeof(body) - 1) {
         const int r = esp_http_client_read(cli, body + len, (int)sizeof(body) - 1 - len);
         if (r <= 0) {

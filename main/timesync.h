@@ -8,7 +8,8 @@
  * 모든 함수는 LVGL과 무관하게 어디서든 호출할 수 있다. */
 
 void timesync_start(void);          /* SNTP 시작 (여러 번 호출해도 안전) */
-void timesync_kick(void);           /* v0.4.2: 아직 시각을 못 맞췄으면 즉시 재요청 (Wi-Fi 연결 시 호출) */
+void timesync_kick(void);           /* v0.4.2: 아직 시각을 못 맞췄으면 즉시 재요청 (Wi-Fi 연결 시 호출, 30초에 한 번) */
+bool timesync_set_from_http_date(const char *hdr); /* v0.4.4: HTTP Date 헤더("Thu, 17 Dec 2026 05:36:21 GMT")로 즉시 동기화 */
 bool timesync_synced(void);         /* 이번 부팅에서 SNTP 동기화가 됐는지 */
 bool timesync_valid(void);          /* 시계로 쓸 만한 시각인지 (2024년 이후) */
 

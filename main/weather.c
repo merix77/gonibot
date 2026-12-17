@@ -14,6 +14,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -22,6 +23,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "timesync.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "weather";
@@ -101,10 +103,29 @@ bool weather_get(int *temp_c, int *code)
     return true;
 }
 
+/* v0.4.4: HTTPS 응답 헤더의 Date 를 잡아 SNTP 없이도 시각을 맞춘다 */
+typedef struct {
+    char date[48];
+} weather_hdr_t;
+
+static esp_err_t weather_http_event(esp_http_client_event_t *evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key != NULL && evt->header_value != NULL &&
+        strcasecmp(evt->header_key, "Date") == 0) {
+        weather_hdr_t *h = (weather_hdr_t *)evt->user_data;
+        if (h != NULL) {
+            snprintf(h->date, sizeof(h->date), "%s", evt->header_value);
+        }
+    }
+    return ESP_OK;
+}
+
 static bool fetch_once(void)
 {
     char body[1024];
     int len = 0;
+    weather_hdr_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
 
     esp_http_client_config_t cfg = {
         .url = WEATHER_URL,
@@ -112,6 +133,8 @@ static bool fetch_once(void)
         .timeout_ms = 8000,
         .buffer_size = 2048, /* v0.4.1: 512는 일부 응답 헤더에서 실패할 수 있어 키웠다 */
         .user_agent = "gonibot/0.4",
+        .event_handler = weather_http_event,
+        .user_data = &hdr,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (cli == NULL) {
@@ -136,6 +159,11 @@ static bool fetch_once(void)
             len += r;
         }
         body[len] = '\0';
+
+        /* v0.4.4: 200 OK 면 응답의 Date 헤더로 시각을 맞춘다 (아직 시각이 없을 때만) */
+        if (status == 200 && hdr.date[0] != '\0' && !timesync_valid()) {
+            timesync_set_from_http_date(hdr.date);
+        }
 
         if (status == 200 && len > 0) {
             cJSON *root = cJSON_Parse(body);

@@ -111,7 +111,7 @@ static void status_timer_cb(lv_timer_t *t)
     deskclock_tick();
 
     /* 마감·납품 알림 스냅샷 → 시계 배지·알림 상세 갱신 (1초마다, 바뀐 것만 그림) */
-    status_snapshot_t st;
+    static status_snapshot_t st; /* v0.4.4: 1.4KB 구조체를 LVGL 타이머 태스크 스택(8KB)에 올리지 않는다 */
     status_client_get(&st);
     ui_set_status(&st);
 

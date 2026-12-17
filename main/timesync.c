@@ -14,7 +14,10 @@
  */
 #include "timesync.h"
 
+#include <ctype.h>
+#include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/time.h>
 
 #include "esp_log.h"
@@ -32,7 +35,7 @@ static const char *TAG = "time";
 #define SAVE_INTERVAL_US   (5LL * 60 * 1000000)
 #define RETRY_INTERVAL_MS  15000  /* 아직 못 맞췄을 때 재시도 간격 (SNTP 최소 15초) */
 #define STEADY_INTERVAL_MS (3600 * 1000) /* 맞춘 뒤에는 1시간마다 */
-#define KICK_MIN_GAP_US    (5LL * 1000000) /* kick 연타 방지 */
+#define KICK_MIN_GAP_US    (30LL * 1000000) /* v0.4.4: 5초→30초. DNS·NTP 응답을 기다리도록 sntp_restart 연타 금지 */
 
 static bool s_started = false;
 static bool s_synced = false;
@@ -96,6 +99,85 @@ void timesync_kick(void)
     sntp_set_sync_interval(RETRY_INTERVAL_MS);
     const bool restarted = sntp_restart();
     ESP_LOGI(TAG, "SNTP 재요청 (%s)", restarted ? "즉시" : "초기화 전");
+}
+
+/*
+ * v0.4.4: HTTP/HTTPS 응답의 표준 Date 헤더(RFC 1123)로 시각을 맞춘다.
+ *   예) "Thu, 17 Dec 2026 05:36:21 GMT"
+ * SNTP(UDP 123)이 막힌 망에서도 날씨(open-meteo)·상태(GitHub Gist) HTTPS 요청이
+ * 200 OK를 받는 순간이면 시계가 반드시 뜨게 하는 백업 경로다.
+ * 아직 시각이 유효하지 않을 때(연도 < 2024)만 적용한다. 적용했으면 true.
+ */
+static int http_month_index(const char *m)
+{
+    static const char *const names[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    for (int i = 0; i < 12; i++) {
+        if (strncasecmp(m, names[i], 3) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* civil date (y,m,d) → 1970-01-01 기준 일수 (Howard Hinnant 알고리즘) */
+static int64_t days_from_civil(int y, int m, int d)
+{
+    y -= (m <= 2);
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (unsigned)((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1);
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (int64_t)era * 146097 + (int64_t)doe - 719468;
+}
+
+bool timesync_set_from_http_date(const char *hdr)
+{
+    if (hdr == NULL || hdr[0] == '\0') {
+        return false;
+    }
+    /* 요일 이름은 검사하지 않는다 (RFC 1123: "Thu, 17 Dec 2026 05:36:21 GMT") */
+    char wday[8] = {0}, mon[8] = {0};
+    int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
+    const char *p = hdr;
+    while (*p == ' ') {
+        p++;
+    }
+    /* "Thu, " 또는 "Thu " 형태 모두 허용 */
+    int n = 0;
+    if (sscanf(p, "%7[A-Za-z], %d %7[A-Za-z] %d %d:%d:%d%n", wday, &day, mon, &year, &hh, &mm, &ss, &n) < 6) {
+        n = 0;
+        if (sscanf(p, "%7[A-Za-z] %d %7[A-Za-z] %d %d:%d:%d%n", wday, &day, mon, &year, &hh, &mm, &ss, &n) < 6) {
+            return false;
+        }
+    }
+    const int mon_i = http_month_index(mon);
+    if (mon_i < 0 || day < 1 || day > 31 || year < 2024 || year > 2100 ||
+        hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60) {
+        return false;
+    }
+    /* HTTP Date 는 항상 GMT(UTC) */
+    const time_t epoch = (time_t)(days_from_civil(year, mon_i + 1, day) * 86400 + hh * 3600 + mm * 60 + ss);
+    if (epoch < (time_t)MIN_VALID_EPOCH) {
+        return false;
+    }
+    if (timesync_valid()) {
+        return false; /* 이미 시각이 있으면 SNTP·기존 시각을 건드리지 않는다 */
+    }
+    struct timeval tv;
+    memset(&tv, 0, sizeof(tv));
+    tv.tv_sec = epoch;
+    settimeofday(&tv, NULL);
+    s_synced = true;
+    if (s_started) {
+        sntp_set_sync_interval(STEADY_INTERVAL_MS); /* 맞췄으니 SNTP 재시도 간격을 되돌린다 */
+    }
+    struct tm kst;
+    const time_t t = epoch + KST_OFFSET_SEC;
+    gmtime_r(&t, &kst);
+    ESP_LOGI(TAG, "HTTP Date 헤더로 시각 동기화: %04d-%02d-%02d %02d:%02d:%02d KST (\"%s\")",
+             kst.tm_year + 1900, kst.tm_mon + 1, kst.tm_mday, kst.tm_hour, kst.tm_min, kst.tm_sec, hdr);
+    return true;
 }
 
 bool timesync_synced(void)

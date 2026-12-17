@@ -70,7 +70,8 @@ static volatile int s_rot = 0;
 static bool s_rgb565 = false;
 static bool s_auto_rot = true;
 static bool s_rot_swap = false; /* v0.4.1: 자동 회전 90°↔270° 반전 (기기별 장착 방향 보정) */
-static bool s_ready = false;    /* 어댑터 훅이 등록됨 */
+static bool s_ready = false;    /* 회전/무효화 훅이 준비됨 */
+static bool s_hook_on = false;  /* v0.4.4: 지금 어댑터 draw_bitmap 훅이 걸려 있는지 (0°에서는 끈다) */
 
 static uint16_t *s_slot[ROT_SLOTS]; /* 회전 결과를 담는 순환 슬롯 (패널 바이트 순서) */
 static int s_slot_next = 0;
@@ -172,6 +173,45 @@ static bool auto_rot_save_nvs(bool on)
     }
     nvs_close(h);
     return e == ESP_OK;
+}
+
+/* ---------------- v0.4.4 무효화 영역 정렬·전체 폭 보장 ---------------- */
+
+/*
+ * CO5300(QSPI)은 부분 갱신 창이 2픽셀 정렬(짝수 시작·홀수 끝)이어야 하고,
+ * 작은 창(w<480)으로 다시 그릴 때 점선·사선 깨짐이 생겼다(v0.4.0~v0.4.3).
+ * 그래서 v0.4.4부터는 모든 무효화 영역을 **화면 가로 전체(0..479)** 로 펼친다.
+ *   - flush 창은 항상 x1=0, x2=480(exclusive), w=480 이다.
+ *   - LVGL 은 드로우 버퍼(480×50×2=48,000 bytes)에 맞춰 50행 이하 밴드로 나눈다
+ *     (480×50×2 = 48,000 = 버퍼 크기 그대로).
+ *   - 세로는 짝수 시작·홀수 끝으로 맞춘다(회전 후에도 480이 짝수라 2픽셀 정렬 유지).
+ *   - LVGL 이 get_max_row 계산에 보내는 임시 영역(x1=0,x2=0,y1=0,y2=h-1)도 이 콜백을
+ *     거치는데, 높이(y)만 쓰므로 x 를 펼쳐도 계산에 영향이 없다.
+ */
+static void area_rounder_cb(lv_event_t *e)
+{
+    lv_area_t *a = (lv_area_t *)lv_event_get_param(e);
+    if (a == NULL) {
+        return;
+    }
+    int y1 = (int)a->y1;
+    int y2 = (int)a->y2;
+    if (y1 < 0) {
+        y1 = 0;
+    }
+    if (y2 > ROT_N - 1) {
+        y2 = ROT_N - 1;
+    }
+    if (y2 < y1) {
+        y2 = y1;
+    }
+    a->x1 = 0;
+    a->x2 = ROT_N - 1;
+    a->y1 = y1 & ~1;        /* 짝수로 내림 */
+    a->y2 = (y2 & ~1) | 1;  /* 홀수로 올림 */
+    if (a->y2 > ROT_N - 1) {
+        a->y2 = ROT_N - 1;
+    }
 }
 
 /* ---------------- 회전 슬롯 ---------------- */
@@ -363,6 +403,32 @@ static esp_err_t draw_bitmap_cb(lv_display_t *disp, esp_lcd_panel_handle_t panel
     return ESP_OK;
 }
 
+/* ---------------- 어댑터 flush 훅 등록/해제 ---------------- */
+
+/*
+ * v0.4.4: 0°에서는 어댑터 draw_bitmap 훅을 **걸지 않는다**.
+ * 그러면 flush 는 v0.3.0에서 픽셀 하나도 깨지지 않았던 어댑터 기본 경로를 그대로 탄다.
+ * 90/180/270°로 갈 때만 훅을 걸고(조각 회전), 0°로 돌아오면 다시 뗀다.
+ */
+static void rot_set_hook(bool on)
+{
+    if (s_disp == NULL || on == s_hook_on) {
+        return;
+    }
+    esp_lv_adapter_draw_bitmap_callbacks_t cbs;
+    memset(&cbs, 0, sizeof(cbs));
+    if (on) {
+        cbs.custom_draw_bitmap = draw_bitmap_cb;
+    }
+    const esp_err_t err = esp_lv_adapter_set_draw_bitmap_callbacks(s_disp, &cbs, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "draw_bitmap 훅 %s 실패: %s", on ? "등록" : "해제", esp_err_to_name(err));
+        return;
+    }
+    s_hook_on = on;
+    ESP_LOGI(TAG, "화면 flush 경로 → %s", on ? "회전 훅(조각 회전)" : "어댑터 기본 경로(0°, v0.3.0과 동일)");
+}
+
 /* ---------------- 터치 ---------------- */
 
 /* 터치 read 콜백 래퍼: 패널 좌표 → 논리 좌표 (화면 회전의 역변환) */
@@ -400,6 +466,9 @@ void screen_rot_init(lv_display_t *disp)
     }
     s_rgb565 = (lv_display_get_color_format(s_disp) == LV_COLOR_FORMAT_RGB565);
 
+    /* v0.4.4: 모든 무효화 영역을 가로 전체 폭 밴드로 펼친다 (BSP 라운더 뒤에 실행되도록 나중에 등록) */
+    lv_display_add_event_cb(s_disp, area_rounder_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+
     s_rot = rot_load_nvs();
     s_auto_rot = auto_rot_load_nvs();
     s_rot_swap = rot_swap_load_nvs();
@@ -407,24 +476,8 @@ void screen_rot_init(lv_display_t *disp)
     if (!s_rgb565) {
         ESP_LOGW(TAG, "RGB565가 아니라 소프트웨어 회전을 켤 수 없습니다 (0° 고정)");
         s_rot = 0;
-        return;
-    }
-    if (s_rot != 0 && !ensure_slots()) {
-        ESP_LOGW(TAG, "회전 슬롯이 없어 0° 고정으로 동작합니다");
-        s_rot = 0;
     }
 
-    /* 어댑터의 flush가 esp_lcd_panel_draw_bitmap 대신 우리 콜백을 부르게 한다.
-       (TEAR_AVOID_MODE_NONE 경로에서만 동작하는 공식 확장 지점) */
-    const esp_lv_adapter_draw_bitmap_callbacks_t cbs = {
-        .custom_draw_bitmap = draw_bitmap_cb,
-    };
-    const esp_err_t err = esp_lv_adapter_set_draw_bitmap_callbacks(s_disp, &cbs, NULL);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "draw_bitmap 훅 등록 실패(%s) — 0° 고정으로 동작합니다", esp_err_to_name(err));
-        s_rot = 0;
-        return;
-    }
     s_ready = true;
 
     s_indev = bsp_display_get_input_dev();
@@ -438,8 +491,20 @@ void screen_rot_init(lv_display_t *disp)
         ESP_LOGW(TAG, "터치 입력 장치를 찾지 못했습니다");
     }
 
-    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (조각 회전 방식, 터치 래퍼 %s)", s_rot,
-             s_auto_rot ? "ON" : "OFF", s_rot_swap ? " · 좌우 반전" : "",
+    if (s_rgb565 && s_rot != 0) {
+        if (!ensure_slots()) {
+            ESP_LOGW(TAG, "회전 슬롯이 없어 0°로 시작합니다");
+            s_rot = 0;
+        } else {
+            rot_set_hook(true);
+            if (!s_hook_on) {
+                s_rot = 0; /* 훅을 못 걸면 회전을 끄고 0° 기본 경로로 */
+            }
+        }
+    }
+
+    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (v0.4.4: 0°는 어댑터 기본 flush + 전체 폭 밴드, 터치 래퍼 %s)",
+             s_rot, s_auto_rot ? "ON" : "OFF", s_rot_swap ? " · 좌우 반전" : "",
              s_orig_read != NULL ? "설치" : "없음");
 }
 
@@ -448,12 +513,20 @@ bool screen_rot_set(int deg)
     if (!rot_valid(deg)) {
         return false;
     }
-    if (!s_ready) {
+    if (!s_ready || !s_rgb565) {
         return false;
     }
-    if (deg != 0 && !ensure_slots()) {
-        ESP_LOGW(TAG, "회전 슬롯이 없어 화면 방향을 바꾸지 않습니다");
-        return false;
+    if (deg != 0) {
+        if (!ensure_slots()) {
+            ESP_LOGW(TAG, "회전 슬롯이 없어 화면 방향을 바꾸지 않습니다");
+            return false;
+        }
+        rot_set_hook(true);
+        if (!s_hook_on) {
+            return false;
+        }
+    } else {
+        rot_set_hook(false);
     }
     if (!rot_save_nvs(deg)) {
         ESP_LOGW(TAG, "화면 방향을 NVS에 저장하지 못했습니다");
@@ -520,14 +593,22 @@ bool screen_rot_set_auto(int deg)
     if (!rot_valid(deg)) {
         return false;
     }
-    if (!s_ready) {
-        return false;
-    }
-    if (deg != 0 && !ensure_slots()) {
+    if (!s_ready || !s_rgb565) {
         return false;
     }
     if (deg == s_rot) {
         return true;
+    }
+    if (deg != 0) {
+        if (!ensure_slots()) {
+            return false;
+        }
+        rot_set_hook(true);
+        if (!s_hook_on) {
+            return false;
+        }
+    } else {
+        rot_set_hook(false);
     }
     s_rot = deg;
     ui_redraw_all();
