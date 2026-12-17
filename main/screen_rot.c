@@ -172,11 +172,15 @@ static bool rot_swap_save_nvs(bool on)
 
 static bool auto_rot_load_nvs(void)
 {
+    /* v0.4.7: 키를 "auto_rot" → "auto_rot2"로 올렸다.
+       사용자 요청("자동회전은 웹에서 컨트롤 안하고 그냥 알아서 자동")에 따라 기본값은 ON이고,
+       v0.4.6까지 NVS에 남아 있던 auto_rot=0은 읽지 않는다 → 업데이트 후 첫 부팅은 항상 자동 회전 ON으로 시작.
+       사용자가 웹에서 자동 회전을 꺼거나 방향을 직접 고르면 auto_rot2=0으로 저장되어 그 뒤로는 계속 꺼져 있다. */
     uint8_t v = 1;
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_u8(h, NVS_KEY_AUTO_ROT, &v) != ESP_OK) {
-            v = 1; /* 기본 ON */
+        if (nvs_get_u8(h, NVS_KEY_AUTO_ROT2, &v) != ESP_OK) {
+            v = 1; /* 설정이 없으면 자동 회전 ON */
         }
         nvs_close(h);
     }
@@ -189,7 +193,7 @@ static bool auto_rot_save_nvs(bool on)
     if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
         return false;
     }
-    esp_err_t e = nvs_set_u8(h, NVS_KEY_AUTO_ROT, on ? 1 : 0);
+    esp_err_t e = nvs_set_u8(h, NVS_KEY_AUTO_ROT2, on ? 1 : 0);
     if (e == ESP_OK) {
         e = nvs_commit(h);
     }
@@ -599,7 +603,7 @@ void screen_rot_init(lv_display_t *disp)
         }
     }
 
-    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (v0.4.6: 내부 DMA 전송 버퍼 %s, 전체 폭 밴드 + 모든 방향 draw_bitmap 훅, 터치 래퍼 %s)",
+    ESP_LOGI(TAG, "화면 방향 %d° · 자동 회전 %s%s (v0.4.7: 기본 ON·실측 축 보정, 내부 DMA 전송 버퍼 %s, 터치 래퍼 %s)",
              s_rot, s_auto_rot ? "ON" : "OFF", s_rot_swap ? " · 좌우 반전" : "",
              (s_dma_buf != NULL) ? "준비" : "없음", s_orig_read != NULL ? "설치" : "없음");
 }

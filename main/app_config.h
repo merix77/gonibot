@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.6"
+#define FW_VERSION "0.4.7"
 #endif
 
 #define FW_NAME "고니봇"
@@ -33,13 +33,15 @@
 #define NVS_KEY_STATUS_URL "st_url" /* v0.3.0: 알림 JSON 주소 (없으면 STATUS_URL_DEFAULT) */
 #define NVS_KEY_ROT       "rot"    /* v0.3.0: 화면 방향 0/90/180/270 (없으면 0) */
 #define NVS_KEY_ROT_SWAP  "rot_swap" /* v0.4.1: 자동 회전 90°↔270° 반전 (없으면 OFF) */
-#define NVS_KEY_AUTO_ROT  "auto_rot" /* v0.4.0: 자동 회전 (없으면 ON) */
+#define NVS_KEY_AUTO_ROT  "auto_rot" /* v0.4.0: 자동 회전 (v0.4.7부터 읽지 않음 — 아래 AUTO_ROT2로 이전) */
+#define NVS_KEY_AUTO_ROT2 "auto_rot2" /* v0.4.7: 자동 회전 설정 (없으면 ON — v0.4.6까지 auto_rot=0이었어도 1회 ON으로 시작) */
 #define NVS_KEY_VOL       "vol"    /* v0.4.0: 스피커 볼륨 0~100 (없으면 70) */
 #define NVS_KEY_OAI_KEY   "oai_key" /* v0.4.0: OpenAI API 키 (없으면 비활성) */
 #define NVS_KEY_HOTWORD   "hotword" /* v0.4.0: 상시 호출어 "고니야" (없으면 OFF) */
 #define NVS_KEY_BRIEF_HASH "brief_hash" /* v0.4.0: 마지막으로 읽어 준 브리핑 해시 */
 
-/* v0.4.0 — 자동 회전 (QMI8658 6축 IMU, 주소 0x6B, 공유 I2C GPIO14/15) */
+/* v0.4.0 — 자동 회전 (QMI8658 6축 IMU, 주소 0x6B, 공유 I2C GPIO14/15)
+ * v0.4.7: 기본값 ON. 화면 방향을 직접 고르면(auto off) NVS "auto_rot2"=0 으로 저장된다. */
 #define IMU_I2C_ADDR      0x6B
 #define IMU_WHO_AM_I      0x05
 #define AUTOROT_PERIOD_MS 200   /* 가속도 읽기 주기 */
@@ -49,6 +51,7 @@
 
 /* v0.4.0 — ES8311 스피커 + ES7210 마이크 */
 #define AUDIO_VOL_DEFAULT 70
+#define AUDIO_MIC_GAIN_DB 33.0f /* v0.4.7: 30→33dB (2~3m 원거리 수음. ES7210 PGA는 0~37.5dB, 3dB 단계) */
 #define AUDIO_REC_RATE    16000 /* 16kHz 16bit mono WAV */
 #define AUDIO_REC_MAX_SEC 10    /* 최대 녹음 길이 (약 10초, PSRAM 320KB) */
 #define VOICE_WAKE_REC_SEC 8    /* "고니야" 호출 후 명령 녹음 최대 길이 */

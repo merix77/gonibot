@@ -30,10 +30,13 @@ static const char *TAG = "voice";
 #define KEY3_DEBOUNCE_MS 60
 
 #define HOTWORD_FRAME_SAMPLES (AUDIO_REC_RATE * 30 / 1000) /* 30ms = 480 샘플 */
-#define WAKE_PRE_MS           400
-#define WAKE_POST_MS          1400
-#define VOICE_VAD_MIN_RMS     700   /* 이 이하 에너지는 조용한 방으로 본다 */
-#define VOICE_SPEECH_RMS      900   /* 녹음 중 발화 유무 판단 */
+#define WAKE_PRE_MS           400   /* 호출어 앞부분("고니"가 시작되기 전 여유) */
+#define WAKE_POST_MS          900   /* v0.4.7: 1400 → 900 (호출어 뒤 여유. 무음이 이어지면 더 일찍 끊는다) */
+#define WAKE_MIN_POST_MS      400   /* v0.4.7: 이만큼은 반드시 녹음해 "고니야" 뒷부분이 잘리지 않게 */
+#define WAKE_SILENCE_MS       450   /* v0.4.7: 연속 무음이 이만큼 이어지면 녹음을 즉시 끝내고 STT로 넘어간다 */
+#define WAKE_COOLDOWN_MS      800   /* v0.4.7: 호출어 아님 판정 후 다시 듣기 시작할 때까지 (1500틱=1.5초 → 0.8초) */
+#define VOICE_VAD_MIN_RMS     400   /* v0.4.7: 700 → 400 (2~3m 거리 말소리. 게인 33dB와 함께 맞춤) */
+#define VOICE_SPEECH_RMS      500   /* v0.4.7: 900 → 500 (원거리 말소리를 침묵으로 오판해 녹음을 취소하지 않게) */
 
 typedef enum {
     CMD_NONE = 0,
@@ -118,6 +121,38 @@ static void st_set_record_sec(int sec)
     }
 }
 
+/* v0.4.7: 호출어 감시 중 마이크 레벨·VAD 진단값 (웹 /api/info에서 바로 확인) */
+static void st_set_mic(int rms, int peak, int noise, int thresh)
+{
+    if (s_st_mtx != NULL && xSemaphoreTake(s_st_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+        s_status.mic_rms = rms;
+        s_status.mic_rms_peak = peak;
+        s_status.noise_rms = noise;
+        s_status.vad_thresh = thresh;
+        xSemaphoreGive(s_st_mtx);
+    }
+}
+
+static void st_bump_vad(void)
+{
+    if (s_st_mtx != NULL && xSemaphoreTake(s_st_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+        s_status.vad_hits++;
+        xSemaphoreGive(s_st_mtx);
+    }
+}
+
+static void st_set_heard(const char *text, bool wake)
+{
+    if (s_st_mtx != NULL && xSemaphoreTake(s_st_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        snprintf(s_status.last_heard, sizeof(s_status.last_heard), "%s",
+                 (text == NULL) ? "" : text);
+        if (wake) {
+            s_status.wake_hits++;
+        }
+        xSemaphoreGive(s_st_mtx);
+    }
+}
+
 void voice_get_status(voice_status_t *out)
 {
     if (out == NULL) {
@@ -131,6 +166,7 @@ void voice_get_status(voice_status_t *out)
     out->hotword = s_hotword;
     out->oai_key_set = oai_key_is_set();
     out->recording = s_recording;
+    out->mic_gain_db = (int)AUDIO_MIC_GAIN_DB;
 }
 
 /* ---------- 큐 ---------- */
@@ -463,21 +499,44 @@ static void do_briefing(void)
 
 /* ---------- "고니야" 호출어 ---------- */
 
+/* Whisper 결과에 호출어가 들어 있는지.
+ *  v0.4.7: 오인식 보완 — 공백·문장부호를 모두 지우고 소문자로 맞춘 뒤 아래 조각 중 하나라도 있으면 호출어.
+ *    고니 / 곤이 / 코니 / goni / gonnie — "고니야"·"고니야."·"Goniya"·"고니"·"곤이야"를 모두 잡고,
+ *    한 글자짜리나 일반 단어("고기"·"거니" 등)는 잡지 않도록 2음절 이상만 허용한다.
+ *    (호출어 판별은 VAD로 잡은 짧은 발화에만 돌기 때문에 일상 대화 오탐 가능성은 낮다.) */
 static bool contains_wake_word(const char *text)
 {
     if (text == NULL) {
         return false;
     }
+    static const char *const pats[] = {"고니", "곤이", "코니", "goni", "gonni"};
     char norm[256];
     size_t o = 0;
-    for (const char *p = text; *p != '\0' && o < sizeof(norm) - 1; p++) {
-        if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+    for (const unsigned char *p = (const unsigned char *)text; *p != '\0' && o < sizeof(norm) - 1; p++) {
+        const unsigned char c = *p;
+        /* 영문·숫자만 남기고, 한글(UTF-8 3바이트, 0xE0~0xEF 시작)은 그대로 옮긴다 */
+        if (c < 0x80) {
+            if (isalnum(c)) {
+                norm[o++] = (char)tolower(c);
+            }
             continue;
         }
-        norm[o++] = (char)tolower((unsigned char)*p);
+        if (c >= 0xE0 && c <= 0xEF && o + 3 < sizeof(norm)) {
+            norm[o++] = (char)c;
+            continue;
+        }
+        /* 한글 음절의 나머지 두 바이트(0x80~0xBF)를 그대로 옮긴다 */
+        if (c >= 0x80 && c <= 0xBF && o > 0 && o < sizeof(norm) - 1) {
+            norm[o++] = (char)c;
+        }
     }
     norm[o] = '\0';
-    return strstr(norm, "고니") != NULL || strstr(norm, "goni") != NULL;
+    for (size_t i = 0; i < sizeof(pats) / sizeof(pats[0]); i++) {
+        if (strstr(norm, pats[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* 마이크를 열어 VAD로 발화를 잡고, Whisper로 호출어를 확인한다.
@@ -487,6 +546,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
 {
     const int pre_samples = AUDIO_REC_RATE * WAKE_PRE_MS / 1000;
     const int post_samples = AUDIO_REC_RATE * WAKE_POST_MS / 1000;
+    const int min_post_samples = AUDIO_REC_RATE * WAKE_MIN_POST_MS / 1000;
     const int wake_max = pre_samples + post_samples + HOTWORD_FRAME_SAMPLES;
     int16_t *ring = s_pre_ring;
     int16_t *wake_pcm = (int16_t *)(s_wake_buf + 44);
@@ -495,7 +555,9 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
     int ring_fill = 0;
     int noise_rms = 300;
     int loud_frames = 0;
-    int cooldown_until = 0;
+    int peak_rms = 0;      /* v0.4.7 진단: 최근 1초 최대 RMS */
+    int threshold = VOICE_VAD_MIN_RMS;
+    TickType_t cooldown_until = 0;
 
     if (!audio_mic_open()) {
         st_set_error(audio_last_error());
@@ -537,11 +599,11 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
             }
         }
 
-        int threshold = noise_rms * 3;
+        /* v0.4.7: 바탕 소음의 2.5배를 발화 기준으로 (기존 3배 → 원거리 말소리가 더 잘 걸린다) */
+        threshold = (noise_rms * 5) / 2;
         if (threshold < VOICE_VAD_MIN_RMS) {
             threshold = VOICE_VAD_MIN_RMS;
         }
-        const int now = (int)xTaskGetTickCount();
         if (rms > threshold) {
             loud_frames++;
         } else {
@@ -549,11 +611,22 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
             noise_rms = (noise_rms * 63 + rms) >> 6;
         }
 
-        if (loud_frames < 2 || now < cooldown_until) {
+        /* 최근 1초 정도의 최대치 (프레임마다 조금씩 줄어든다) */
+        if (rms > peak_rms) {
+            peak_rms = rms;
+        } else {
+            peak_rms -= peak_rms >> 5; /* 30ms × 32 ≈ 1초 */
+        }
+        st_set_mic(rms, peak_rms, noise_rms, threshold);
+
+        if (loud_frames < 2 || xTaskGetTickCount() < cooldown_until) {
             continue;
         }
+        st_bump_vad();
 
-        /* 호출어 후보 발화 캡처: 직전 400ms(링 버퍼) + 다음 1400ms */
+        /* 호출어 후보 발화 캡처: 직전 400ms(링 버퍼) + 다음 최대 900ms.
+         * v0.4.7: 400ms는 무조건 채우고, 그 뒤로 450ms 연속 무음이면 기다리지 않고 바로 STT로 넘긴다
+         *         (기존에는 무조건 1400ms를 다 기다려 "고니야" 뒤 반응이 느렸다). */
         int total = 0;
         if (ring_fill >= pre_samples) {
             for (int i = 0; i < pre_samples && total < wake_max; i++) {
@@ -564,17 +637,35 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
                 wake_pcm[total++] = ring[i];
             }
         }
-        int extra = post_samples;
-        while (extra > 0 && total < wake_max) {
-            const int want = (extra < HOTWORD_FRAME_SAMPLES) ? extra : HOTWORD_FRAME_SAMPLES;
+        const int post_base = total;
+        int quiet_ms = 0;
+        while ((total - post_base) < post_samples && total < wake_max) {
+            const int want = (post_samples - (total - post_base) < HOTWORD_FRAME_SAMPLES)
+                                 ? (post_samples - (total - post_base))
+                                 : HOTWORD_FRAME_SAMPLES;
             const int r = audio_mic_read(frame, want);
             if (r <= 0) {
                 break;
             }
+            int64_t s2 = 0;
+            for (int i = 0; i < r; i++) {
+                s2 += (int64_t)frame[i] * frame[i];
+            }
+            const int frms = (int)sqrtf((float)s2 / (float)r);
             for (int i = 0; i < r && total < wake_max; i++) {
                 wake_pcm[total++] = frame[i];
             }
-            extra -= r;
+            if (frms > threshold) {
+                quiet_ms = 0;
+            } else {
+                quiet_ms += (r * 1000) / AUDIO_REC_RATE;
+            }
+            if (frms > peak_rms) {
+                peak_rms = frms;
+            }
+            if ((total - post_base) >= min_post_samples && quiet_ms >= WAKE_SILENCE_MS) {
+                break;
+            }
         }
         audio_mic_close();
 
@@ -587,22 +678,25 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         if (!ok) {
             st_set_error(err[0] != '\0' ? err : "호출어 확인 실패");
         } else if (contains_wake_word(text)) {
-            ESP_LOGI(TAG, "호출어 감지: \"%s\"", text);
+            ESP_LOGI(TAG, "호출어 감지: \"%s\" (%dms 녹음)", text, total * 1000 / AUDIO_REC_RATE);
+            st_set_heard(text, true);
             st_set_error("");
             do_record_cmd(VOICE_WAKE_REC_SEC, true);
             return false; /* 다음 루프에서 마이크를 다시 연다 */
         } else {
             ESP_LOGI(TAG, "호출어 아님: \"%s\"", text);
+            st_set_heard(text, false);
         }
 
-        vTaskDelay(pdMS_TO_TICKS(700));
+        /* 호출어가 아니면 빠르게 다시 듣는다 (v0.4.7: 700ms + 1.5초 → 300ms + 0.8초) */
+        vTaskDelay(pdMS_TO_TICKS(300));
         if (!audio_mic_open()) {
             break;
         }
         ring_pos = 0;
         ring_fill = 0;
         loud_frames = 0;
-        cooldown_until = (int)xTaskGetTickCount() + 1500;
+        cooldown_until = xTaskGetTickCount() + pdMS_TO_TICKS(WAKE_COOLDOWN_MS);
         st_set_state("hotword", false);
     }
 

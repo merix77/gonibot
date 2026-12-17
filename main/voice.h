@@ -26,6 +26,15 @@ typedef struct {
     int last_memo_id;
     char last_text[MEMO_TEXT_MAX];  /* 마지막 STT 결과 */
     char last_error[128];
+    /* v0.4.7 진단 — 마이크가 소리를 실제로 얼마 크기로 듣는지 (/api/info, /api/voice/status) */
+    int mic_rms;                    /* 최근 30ms 프레임 RMS */
+    int mic_rms_peak;               /* 최근 약 1초 최대 RMS */
+    int noise_rms;                  /* 추정 바탕 소음 */
+    int vad_thresh;                 /* 지금 발화로 보는 기준 */
+    int mic_gain_db;                /* 마이크 입력 게인(dB) */
+    unsigned vad_hits;              /* 발화로 잡힌 횟수 */
+    unsigned wake_hits;             /* 호출어로 인정된 횟수 */
+    char last_heard[128];           /* 호출어 판별용으로 변환된 글 (Whisper가 뭐라고 들었는지) */
 } voice_status_t;
 
 void voice_init(void);

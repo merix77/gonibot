@@ -369,6 +369,15 @@ static esp_err_t api_info_get(httpd_req_t *req)
         cJSON_AddStringToObject(v, "last_error", vs.last_error);
         cJSON_AddBoolToObject(v, "oai_key_set", vs.oai_key_set);
         cJSON_AddBoolToObject(v, "hotword", vs.hotword);
+        /* v0.4.7 진단 — 마이크가 실제로 얼마 크기로 듣는지, VAD가 언제 걸렸는지 */
+        cJSON_AddNumberToObject(v, "mic_rms", vs.mic_rms);
+        cJSON_AddNumberToObject(v, "mic_rms_peak", vs.mic_rms_peak);
+        cJSON_AddNumberToObject(v, "noise_rms", vs.noise_rms);
+        cJSON_AddNumberToObject(v, "vad_thresh", vs.vad_thresh);
+        cJSON_AddNumberToObject(v, "mic_gain_db", vs.mic_gain_db);
+        cJSON_AddNumberToObject(v, "vad_hits", (double)vs.vad_hits);
+        cJSON_AddNumberToObject(v, "wake_hits", (double)vs.wake_hits);
+        cJSON_AddStringToObject(v, "last_heard", vs.last_heard);
     }
 
     cJSON *slots = cJSON_AddArrayToObject(o, "slots");
@@ -732,6 +741,15 @@ static esp_err_t api_voice_status_get(httpd_req_t *req)
     cJSON_AddStringToObject(v, "last_error", vs.last_error);
     cJSON_AddBoolToObject(v, "oai_key_set", vs.oai_key_set);
     cJSON_AddBoolToObject(v, "hotword", vs.hotword);
+    /* v0.4.7 진단 — 마이크가 실제로 얼마 크기로 듣는지, VAD가 언제 걸렸는지 */
+    cJSON_AddNumberToObject(v, "mic_rms", vs.mic_rms);
+    cJSON_AddNumberToObject(v, "mic_rms_peak", vs.mic_rms_peak);
+    cJSON_AddNumberToObject(v, "noise_rms", vs.noise_rms);
+    cJSON_AddNumberToObject(v, "vad_thresh", vs.vad_thresh);
+    cJSON_AddNumberToObject(v, "mic_gain_db", vs.mic_gain_db);
+    cJSON_AddNumberToObject(v, "vad_hits", (double)vs.vad_hits);
+    cJSON_AddNumberToObject(v, "wake_hits", (double)vs.wake_hits);
+    cJSON_AddStringToObject(v, "last_heard", vs.last_heard);
     const esp_err_t send = send_json(req, o);
     cJSON_Delete(o);
     return send;

@@ -903,7 +903,11 @@ bool audio_mic_open(void)
         set_err("마이크 열기 실패 (%d)", r);
         return false;
     }
-    esp_codec_dev_set_in_gain(mic, 30.0f); /* ES7210 기본 게인 30dB */
+    /* v0.4.7: 2~3m 원거리 수음용 게인. ES7210 PGA는 0~37.5dB(3dB 단계)이고,
+       33dB는 바로 앞에서 말할 때 클리핑이 생기지 않는 선에서 가장 큰 단계다. */
+    if (esp_codec_dev_set_in_gain(mic, AUDIO_MIC_GAIN_DB) != ESP_CODEC_DEV_OK) {
+        set_err("마이크 게인 설정 실패 (%.1fdB)", (double)AUDIO_MIC_GAIN_DB);
+    }
     return true;
 }
 

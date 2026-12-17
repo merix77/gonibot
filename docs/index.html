@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.4.6</div>
+    <div class="tag" id="ver">v0.4.7</div>
   </header>
 
   <div class="card">
@@ -61,18 +61,20 @@
   </div>
 
   <div class="card">
-    <h2>v0.4.6 시계·배지 갱신 멈춤(ESP_ERR_NO_MEM 257) 해결</h2>
+    <h2>v0.4.7 자동 회전 기본 ON·축 보정(90° 수정) + “고니야” 반응 개선</h2>
     <ul>
-      <li><b>시계 <code>--:--</code>·배지 갱신 안 됨 수정</b>: v0.4.5에서 Wi-Fi·시각·날씨·알림 데이터는 정상인데도
-        화면 조각 전송이 내부 DMA RAM 부족(<code>ESP_ERR_NO_MEM</code> 257, 476회)으로 실패해 화면이 씹혔습니다.
-        부팅 때 내부 DMA RAM에 48,000B 전송 버퍼를 미리 확보해, PSRAM 버퍼를 보낼 때마다 SPI 드라이버가
-        최대 32KB 임시 버퍼를 새로 잡지 않게 했습니다.</li>
-      <li><b>내부 RAM 확보</b>: 오디오 정적 버퍼 6개(약 16.5KB)와 날씨·알림·자동 회전·DNS·KEY3 태스크 스택(약 27KB)을
-        PSRAM으로 옮기고, DMA·내부 전용 풀 64KB를 떼어 두고 Wi-Fi 내부 버퍼 수를 줄였습니다.</li>
-      <li><b>진단 강화</b>: <code>/api/info</code>에 <code>heap_int</code>·<code>heap_int_max</code>·<code>heap_dma</code>·
-        <code>heap_psram</code>·<code>rot_dma_ok</code>·<code>rot_dma_bytes</code>·<code>rot_dma_tiles</code>를 추가했습니다.</li>
-      <li>v0.4.5의 날짜 잔상(흰 줄) 수정·빠른 재시도, v0.4.4의 전체 폭 밴드 갱신·HTTP Date 시계 동기화,
-        v0.4.3의 연분홍 화면 수정, v0.4.0의 스피커/마이크·브리핑·음성메모·&quot;고니야&quot;는 그대로입니다.</li>
+      <li><b>자동 회전 기본 ON</b>: 웹에서 방향을 고르지 않아도 기기를 돌리는 대로 화면이 따라 돕니다.
+        설정 키를 <code>auto_rot2</code>로 올려, v0.4.6에서 auto_rot가 꺼져 있던 기기도 업데이트 후 한 번은 자동으로 켜집니다.
+        (웹에서 끄면 그 뒤로는 꺼진 채 유지)</li>
+      <li><b>축 보정 — 정확히 90° 어긋나 있던 문제</b>: 정방향 실측이 <code>imu_ay = +1.012g</code>였습니다.
+        이제 <code>ay&gt;+0.6g → 0°</code>, <code>ay&lt;-0.6g → 180°</code>, <code>ax&lt;-0.6g → 90°</code>,
+        <code>ax&gt;+0.6g → 270°</code>. 옆으로 눕혀 좌우가 반대로 보이면 웹 <b>[90°↔270° 바꾸기]</b> 한 번.</li>
+      <li><b>“고니야” 반응 속도</b>: 호출어 뒤 대기 1.4초 → 최대 0.9초(무음이 0.45초 이어지면 즉시 전송),
+        재청취 쿨다운 1.5초 → 0.8초로 줄였습니다.</li>
+      <li><b>원거리 수음</b>: 마이크 게인 30 → 33dB, 발화 기준를 낮추고(노이즈의 2.5배, 최소 400)
+        2~3m 거리에서 부르는 것을 기준으로 잡았습니다. <code>/api/info</code>의 <code>voice.mic_rms</code>·
+        <code>vad_hits</code>·<code>wake_hits</code>·<code>last_heard</code>로 실제 수음 크기를 볼 수 있습니다.</li>
+      <li>v0.4.6의 화면 전송 <code>ESP_ERR_NO_MEM</code>(257) 해결·내부 RAM 확보, v0.4.5의 날짜 잔상 수정은 그대로입니다.</li>
     </ul>
     <div class="warn">
       <b>v0.4.0~v0.4.5에서 업데이트:</b> 웹페이지의 <b>GitHub 최신 버전으로 업데이트</b> 버튼 한 번이면 됩니다.<br>
@@ -130,7 +132,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.4.6 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.4.7 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

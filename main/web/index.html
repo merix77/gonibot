@@ -147,7 +147,7 @@
       <button data-deg="270">270°</button>
     </div>
     <div class="muted" id="rotMsg" style="margin-top:10px">
-      자동 회전이 켜져 있으면 기기를 돌리는 대로 중력 방향을 읽어 0°/90°/180°/270°가 0.6초 유지 후 바뀝니다.
+      자동 회전은 기본으로 켜져 있습니다. 기기를 돌리는 대로 중력 방향을 읽어 0°/90°/180°/270°가 0.6초 유지 후 바뀝니다.
       수동 버튼을 누르면 자동 회전은 꺼집니다. 값은 기기에 저장됩니다.
       기기를 돌렸는데 90°/270°가 반대로 보이면 [90°↔270° 바꾸기]를 한 번 눌러 주세요.
     </div>
@@ -174,6 +174,8 @@
     <h2>음성메모 · "고니야" 호출어</h2>
     <div class="row"><span>상태</span><b id="voiceState">-</b></div>
     <div class="row"><span>최근 변환 글</span><b id="voiceText" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="row"><span>마이크</span><b id="voiceMic" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="muted" id="voiceHeard" style="margin-top:4px"></div>
     <div class="muted" id="voiceErr" style="color:#ff8b7d;margin-top:4px"></div>
     <div class="btns" style="margin-top:10px">
       <button class="primary" id="btnRec">음성 녹음</button>
@@ -190,8 +192,9 @@
       <button class="mini" id="btnHotword">상시 호출어 "고니야": -</button>
     </div>
     <div class="muted" id="hotMsg" style="margin-top:8px">
-      켜면 짧은 발화(약 1.5초)를 Whisper로 확인해 "고니야"가 들어 있을 때만 딩동 소리와 큰 눈("듣고 있어요")으로 깨어나
+      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 Whisper로 확인해 "고니야"·"고니"·"곤이"·"코니"가 들어 있을 때만 딩동 소리와 큰 눈("듣고 있어요")으로 깨어나
       8초 동안 명령을 녹음·저장합니다. OpenAI 키가 필요하고 호출어 확인마다 API 사용료가 발생합니다.
+      마이크 게인 33dB·발화 기준은 2~3m 거리에서 부르는 것을 기준으로 잡았습니다. 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
     </div>
 
     <div style="height:14px"></div>
@@ -405,6 +408,16 @@ function renderVoice(i){
   setText($('#voiceState'), st);
   setText($('#voiceText'), v.last_text || '-');
   setText($('#voiceErr'), v.last_error || '');
+  /* v0.4.7: 마이크가 실제로 얼마 크기로 듣는지 — 멀리서 불러도 여기 숫자가 올라가야 합니다 */
+  if (v.mic_rms != null && (i.hotword || v.mic_rms > 0)) {
+    setText($('#voiceMic'), 'RMS ' + v.mic_rms + ' (최근 최대 ' + (v.mic_rms_peak || 0) + ')'
+      + ' · 기준 ' + (v.vad_thresh || 0) + ' · 게인 ' + (v.mic_gain_db != null ? v.mic_gain_db : 30) + 'dB');
+  } else {
+    setText($('#voiceMic'), '-');
+  }
+  setText($('#voiceHeard'), v.last_heard
+      ? '들은 말: "' + v.last_heard + '" · 발화 감지 ' + (v.vad_hits || 0) + '회 · 호출어 인정 ' + (v.wake_hits || 0) + '회'
+      : '');
   const rec = (v.state === 'recording');
   $('#btnRec').style.display = rec ? 'none' : '';
   $('#btnRec').disabled = (v.state === 'transcribing');
