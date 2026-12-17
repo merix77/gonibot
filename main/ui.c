@@ -1,11 +1,13 @@
 /*
- * 고니봇 화면 두 모드
- *   시계 모드 : 탁상시계 화면(작은 눈 + 큰 시계 + 날짜 + 날씨)
+ * 고니봇 화면 세 모드 (v0.3.0)
+ *   시계 모드 : 탁상시계 화면(작은 눈 + 큰 시계 + 날짜 + 날씨 + 알림 배지)
  *   큰 눈 모드: v0.1.0처럼 화면 가득 큰 눈 2개 + 터치마다 표정
+ *   알림 상세 : 미입력 매출·예정 납품 내역 (배지를 누르면 열림)
  *
- * - 시계 모드에서 화면을 누르면 큰 눈 모드로 깨어난다.
- * - 큰 눈 모드에서 10초 동안 터치가 없으면 시계 모드로 돌아간다.
- * - 상단 상태줄(OK/SETUP, 버전, 배터리)은 두 모드 모두에서 보인다.
+ * - 시계 모드에서 배지를 누르면 알림 상세, 그 밖을 누르면 큰 눈 모드로 깨어난다.
+ * - 큰 눈 모드·알림 상세에서 10초 동안 터치가 없으면 시계 모드로 돌아간다.
+ * - 알림 상세에서 화면을 누르면 바로 시계 모드로 돌아간다.
+ * - 상단 상태줄(OK/SETUP, 버전, 배터리)은 모든 모드에서 보인다.
  */
 #include "ui.h"
 
@@ -17,6 +19,7 @@
 #include "esp_log.h"
 #include "lvgl.h"
 
+#include "alerts.h"
 #include "app_config.h"
 #include "deskclock.h"
 #include "eye.h"
@@ -29,6 +32,7 @@ static const char *TAG = "ui";
 
 static lv_obj_t *s_clock;
 static lv_obj_t *s_face;
+static lv_obj_t *s_alert;
 
 static lv_obj_t *s_lbl_link;
 static lv_obj_t *s_lbl_bat;
@@ -42,17 +46,18 @@ static uint32_t s_last_touch;
 
 static void apply_mode(void)
 {
-    if (s_clock == NULL || s_face == NULL) {
+    if (s_clock == NULL || s_face == NULL || s_alert == NULL) {
         return;
     }
+    lv_obj_set_hidden(s_clock, s_mode != UI_MODE_CLOCK);
+    lv_obj_set_hidden(s_face, s_mode != UI_MODE_FACE);
+    lv_obj_set_hidden(s_alert, s_mode != UI_MODE_ALERT);
     if (s_mode == UI_MODE_FACE) {
-        lv_obj_set_hidden(s_clock, true);
-        lv_obj_set_hidden(s_face, false);
         eye_wake();
         ESP_LOGI(TAG, "큰 눈 모드 (터치하면 표정이 바뀝니다)");
+    } else if (s_mode == UI_MODE_ALERT) {
+        ESP_LOGI(TAG, "알림 상세 화면");
     } else {
-        lv_obj_set_hidden(s_face, true);
-        lv_obj_set_hidden(s_clock, false);
         ESP_LOGI(TAG, "탁상시계 모드");
     }
 }
@@ -73,21 +78,50 @@ ui_mode_t ui_get_mode(void)
     return s_mode;
 }
 
-static void screen_pressed_cb(lv_event_t *e)
+const char *ui_mode_key(void)
+{
+    switch (s_mode) {
+    case UI_MODE_FACE:
+        return "face";
+    case UI_MODE_ALERT:
+        return "alert";
+    default:
+        return "clock";
+    }
+}
+
+/* 알약 배지를 누르면 알림 상세 화면으로 */
+static void badge_pressed_cb(lv_event_t *e)
 {
     (void)e;
     s_last_touch = lv_tick_get();
     if (s_mode == UI_MODE_CLOCK) {
+        ui_set_mode(UI_MODE_ALERT);
+    }
+}
+
+static void screen_pressed_cb(lv_event_t *e)
+{
+    /* 배지(알약) 등 자식 위젯에서 올라온 이벤트는 무시하고 화면 자체 터치만 처리 */
+    if (lv_event_get_target(e) != lv_screen_active()) {
+        return;
+    }
+    s_last_touch = lv_tick_get();
+    if (s_mode == UI_MODE_CLOCK) {
         ui_set_mode(UI_MODE_FACE);
-    } else {
+    } else if (s_mode == UI_MODE_FACE) {
         eye_react();
+    } else {
+        /* 알림 상세: 아무 곳이나 누르면 시계로 복귀 */
+        ui_set_mode(UI_MODE_CLOCK);
     }
 }
 
 static void idle_timer_cb(lv_timer_t *t)
 {
     (void)t;
-    if (s_mode == UI_MODE_FACE && (lv_tick_get() - s_last_touch) >= IDLE_BACK_MS) {
+    if ((s_mode == UI_MODE_FACE || s_mode == UI_MODE_ALERT) &&
+        (lv_tick_get() - s_last_touch) >= IDLE_BACK_MS) {
         ui_set_mode(UI_MODE_CLOCK);
     }
 }
@@ -117,6 +151,13 @@ void ui_init(void)
     s_clock = make_layer(scr);
     deskclock_init(s_clock);
     eye_mini_init(s_clock);
+
+    /* 알림 상세 레이어 (처음에는 숨김) */
+    s_alert = make_layer(scr);
+    lv_obj_set_hidden(s_alert, true);
+
+    /* 시계 화면 배지 + 알림 상세 내용 */
+    alerts_init(s_clock, s_alert, badge_pressed_cb);
 
     /* 큰 눈 모드 레이어 (처음에는 숨김) */
     s_face = make_layer(scr);
@@ -209,6 +250,11 @@ void ui_set_battery(int percent, bool charging)
 void ui_set_ip(const char *ip)
 {
     deskclock_set_link(ip, wifi_mgr_state() != WIFI_MGR_CONNECTED);
+}
+
+void ui_set_status(const status_snapshot_t *st)
+{
+    alerts_update(st);
 }
 
 void ui_set_note(const char *note)
@@ -322,6 +368,25 @@ bool ui_apply_mode(int mode)
     }
     ESP_LOGW(TAG, "LVGL 락 500ms 시간 초과 → lv_async_call로 예약");
     return post_cmd(-1, -1, mode, NULL);
+}
+
+static void redraw_async_cb(void *arg)
+{
+    (void)arg;
+    lv_obj_invalidate(lv_screen_active());
+}
+
+bool ui_redraw_all(void)
+{
+    if (ui_lock(500)) {
+        lv_obj_invalidate(lv_screen_active());
+        ui_unlock();
+        return true;
+    }
+    lv_lock();
+    const lv_result_t r = lv_async_call(redraw_async_cb, NULL);
+    lv_unlock();
+    return r == LV_RESULT_OK;
 }
 
 void ui_post_note(const char *note)

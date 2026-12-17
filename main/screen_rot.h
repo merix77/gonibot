@@ -1,0 +1,32 @@
+#pragma once
+
+#include <stdbool.h>
+
+#include "lvgl.h"
+
+/*
+ * 화면 방향 0° / 90° / 180° / 270° (v0.3.0)
+ *
+ * 이 보드의 AMOLED 컨트롤러 CO5300은 MADCTL에 좌우·상하 뒤집기(MX/MY)만 있고
+ * 행·열 맞바꿈(MV)이 없다. 즉 하드웨어만으로 90°/270° 회전은 불가능하고,
+ * Waveshare BSP의 bsp_display_rotation_set()도 MADCTL만 바꿀 뿐
+ * 터치(CST9220) 좌표는 회전시켜 주지 않는다. (bsp_display_rotate()는 선언만 있고 구현 없음)
+ * esp_lv_adapter도 ESP_LV_ADAPTER_PANEL_IF_OTHER(QSPI CO5300)에서는 회전을 적용하지 않는다.
+ *
+ * 그래서 펌웨어에서 소프트웨어로 처리한다:
+ *   1) LVGL flush 콜백을 감싸서, 그려진 픽셀 영역을 회전·이동해 패널로 보낸다.
+ *   2) 터치 read 콜백을 감싸서, 터치 좌표를 화면 회전의 역변환으로 되돌린다.
+ * 두 변환은 서로 정확히 역함수라서, 어느 버튼을 눌러도 "보이는 곳 = 눌리는 곳"이 맞는다.
+ * (90°/270° 의 회전 방향은 기기에서 90°/270° 버튼을 바꿔 가며 원하는 방향을 고르면 된다)
+ *
+ * 설정 값은 NVS(키 "rot")에 저장되어 부팅 후에도 유지된다. 0°는 v0.2.0과 완전히 같다.
+ */
+
+/* bsp_display_start() 직후, LVGL 락을 잡은 상태에서 한 번 호출 */
+void screen_rot_init(lv_display_t *disp);
+
+/* 0 / 90 / 180 / 270 중 하나로 설정 (NVS 저장 + 화면 전체 다시 그리기).
+ * 다른 태스크(웹 서버)에서 호출해도 된다. */
+bool screen_rot_set(int deg);
+
+int screen_rot_get(void);

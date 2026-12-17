@@ -71,6 +71,13 @@
   .slot .name small{display:block;font-size:11.5px;color:var(--dim)}
   .tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(61,220,132,.14);
     color:var(--ok);border:1px solid rgba(61,220,132,.4);margin-left:4px}
+  .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;margin-right:6px}
+  .pill.miss{background:rgba(255,138,30,.16);color:#ffb05c;border:1px solid rgba(255,138,30,.45)}
+  .pill.deliv{background:rgba(30,136,229,.18);color:#7cc6ff;border:1px solid rgba(30,136,229,.5)}
+  .pill.ok{background:rgba(46,158,91,.18);color:#7fe0a6;border:1px solid rgba(46,158,91,.5)}
+  .seg{display:flex;gap:8px;flex-wrap:wrap}
+  .seg button{flex:1 1 80px;text-align:center}
+  .seg button.on{background:linear-gradient(180deg,#ff9c33,#f07700);border-color:#ff9c33;color:#1a0d00}
 </style>
 </head>
 <body>
@@ -97,6 +104,39 @@
     <div class="row"><span>배터리</span><b id="stBat">-</b></div>
     <div class="row"><span>펌웨어 슬롯</span><b id="stSlot">-</b></div>
     <div class="row"><span>빌드</span><b id="stBuilt" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
+  </div>
+
+  <div class="card">
+    <h2>마감·납품 알림</h2>
+    <div class="row"><span>미입력 매출</span><b id="alMiss">-</b></div>
+    <div class="row"><span>예정 납품</span><b id="alDeliv" style="text-align:right">-</b></div>
+    <div class="row"><span>기준</span><b id="alUpdated" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
+    <div class="row"><span>마지막 확인</span><b id="alFetched" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
+    <div class="btns" style="margin-top:10px">
+      <button class="primary" id="btnStatusRefresh">지금 새로고침</button>
+    </div>
+    <div class="muted" id="statusMsg" style="margin-top:8px">기기 시계 화면의 배지와 같은 내용입니다. 5분마다 자동으로 받아옵니다.</div>
+
+    <div style="height:14px"></div>
+    <div class="muted" style="margin-bottom:6px">알림 JSON 주소 (비워 두면 기본 Gist 주소)</div>
+    <input type="text" id="statusUrl" placeholder="https://gist.githubusercontent.com/…/gonibot-status.json">
+    <div class="btns">
+      <button class="mini" id="btnStatusUrlSave">주소 저장</button>
+      <button class="mini" id="btnStatusUrlReset">기본 주소로</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>화면 방향</h2>
+    <div class="seg" id="rotBtns">
+      <button data-deg="0">0°</button>
+      <button data-deg="90">90°</button>
+      <button data-deg="180">180°</button>
+      <button data-deg="270">270°</button>
+    </div>
+    <div class="muted" id="rotMsg" style="margin-top:10px">
+      충전잭이 아래에 있어 어느 방향으로 세워도 정면이 맞도록 화면과 터치 좌표를 함께 돌립니다. 값은 기기에 저장됩니다.
+    </div>
   </div>
 
   <div class="card">
@@ -179,7 +219,7 @@
   </div>
 
   <div class="foot">
-    고니봇 v0.2.0 · 이 페이지는 고니봇이 직접 제공합니다.<br>
+    고니봇 v0.3.0 · 이 페이지는 고니봇이 직접 제공합니다.<br>
     같은 Wi-Fi에서 표시된 IP로 접속할 수 있습니다.
   </div>
 </div>
@@ -237,7 +277,7 @@ function renderInfo(i){
   $('#sub').textContent = connected
       ? (i.ssid ? i.ssid + ' 에 연결됨' : '연결됨')
       : 'Wi-Fi 설정 모드';
-  setText($('#stScreen'), i.screen === 'face' ? '큰 눈 모드' : '탁상시계 모드');
+  setText($('#stScreen'), i.screen === 'face' ? '큰 눈 모드' : (i.screen === 'alert' ? '알림 상세' : '탁상시계 모드'));
   $('#stWifi').innerHTML = connected
       ? '<span class="dot ok"></span>' + esc(i.ssid || '연결됨') +
         (i.slot ? ' <small class="muted">(' + i.slot + '번 슬롯)</small>' : '') +
@@ -251,6 +291,9 @@ function renderInfo(i){
   $('#setupBanner').style.display = connected ? 'none' : 'block';
 
   renderSlots(i.slots);
+
+  renderStatus(i.status, i.rotate);
+  renderRotate(i.rotate);
 
   if (i.color) {
     document.querySelectorAll('.sw').forEach(el => el.classList.toggle('on', el.dataset.color === i.color));
@@ -272,6 +315,49 @@ function renderInfo(i){
     $('#btnGh').disabled = (st === 1 || st === 2 || st === 5);
     if (st === 1 || st === 2) { startPoll(); } else { stopPoll(); }
   }
+}
+
+function fmtKst(epoch){
+  if (!epoch) return '';
+  const d = new Date((epoch + 9*3600) * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getUTCMonth()+1) + '-' + p(d.getUTCDate()) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+}
+
+function renderStatus(s, rotate){
+  if (!s) return;
+  const missEl = $('#alMiss'), delivEl = $('#alDeliv');
+  if (!s.valid){
+    missEl.innerHTML = '<span class="muted">아직 받은 데이터 없음</span>';
+  } else if ((s.missing_total || 0) > 0){
+    missEl.innerHTML = '<span class="pill miss">마감 미입력 ' + s.missing_total + '</span>';
+  } else {
+    missEl.innerHTML = '<span class="pill ok">없음</span>';
+  }
+  if (!s.valid){
+    delivEl.innerHTML = '<span class="muted">-</span>';
+  } else if ((s.delivery_total || 0) > 0 && (s.deliveries || []).length){
+    delivEl.innerHTML = (s.deliveries || []).map(d =>
+      '<div><span class="pill deliv">' + esc(d.date) + ' ' + esc(d.client) + ' · ' +
+      (d.count > 0 ? d.count + '건 · ' : '') + Number(d.kg).toFixed(1) + 'kg</span></div>'
+    ).join('') + ((s.delivery_total > (s.deliveries || []).length) ?
+      '<div class="muted">외 ' + (s.delivery_total - s.deliveries.length) + '건</div>' : '');
+  } else {
+    delivEl.innerHTML = '<span class="pill ok">없음</span>';
+  }
+  setText($('#alUpdated'), s.updated || '-');
+  let f = '-';
+  if (s.fetching) f = '받는 중…';
+  else if (s.last_ok) f = fmtKst(s.fetched) + ' 성공';
+  else if (s.error) f = '실패: ' + s.error;
+  setText($('#alFetched'), f);
+  if (document.activeElement !== $('#statusUrl')) $('#statusUrl').value = s.url || '';
+}
+
+function renderRotate(deg){
+  document.querySelectorAll('#rotBtns button').forEach(b => {
+    b.classList.toggle('on', String(b.dataset.deg) === String(deg));
+  });
 }
 
 async function refresh(){
@@ -419,6 +505,52 @@ $('#btnReboot').onclick = async () => {
   await fetch('/api/reboot', {method:'POST'});
   $('#sub').textContent = '재부팅 중…';
 };
+
+$('#btnStatusRefresh').onclick = async () => {
+  $('#statusMsg').textContent = '새로고침 요청 중…';
+  await postJson('/api/status/refresh', $('#statusMsg'), '새로고침 요청을 보냈습니다. 잠시 후 결과가 반영됩니다.');
+  // 최대 12초 동안 0.7초 간격으로 결과를 지켜본다
+  let n = 0;
+  const timer = setInterval(async () => {
+    n++;
+    await refresh();
+    if (!info.status || !info.status.fetching || n > 17){
+      clearInterval(timer);
+      if (info.status && info.status.last_ok) setText($('#statusMsg'), '새로고침 완료 (' + fmtKst(info.status.fetched) + ')');
+      else if (info.status && info.status.error) setText($('#statusMsg'), '새로고침 실패: ' + info.status.error);
+    }
+  }, 700);
+};
+
+$('#btnStatusUrlSave').onclick = async () => {
+  const url = ($('#statusUrl').value || '').trim();
+  try{
+    const r = await fetch('/api/status/url', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url})});
+    const j = await r.json();
+    if (j.ok){ setText($('#statusMsg'), '주소를 저장했습니다. 곧 새 주소에서 받아옵니다.'); refresh(); }
+    else setText($('#statusMsg'), '저장 실패: ' + (j.error || ''));
+  }catch(e){ setText($('#statusMsg'), '요청 실패: ' + (e && e.message ? e.message : '')); }
+};
+$('#btnStatusUrlReset').onclick = async () => {
+  try{
+    const r = await fetch('/api/status/url', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url:''})});
+    const j = await r.json();
+    if (j.ok){ setText($('#statusMsg'), '기본 Gist 주소로 되돌렸습니다.'); refresh(); }
+    else setText($('#statusMsg'), '실패: ' + (j.error || ''));
+  }catch(e){ setText($('#statusMsg'), '요청 실패'); }
+};
+
+document.querySelectorAll('#rotBtns button').forEach(b => {
+  b.onclick = async () => {
+    const deg = b.dataset.deg;
+    try{
+      const r = await fetch('/api/rotate?deg=' + deg, {method:'POST'});
+      const j = await r.json();
+      if (j.ok){ setText($('#rotMsg'), '화면 방향을 ' + j.deg + '°로 바꿨습니다.'); refresh(); }
+      else setText($('#rotMsg'), '실패: ' + (j.error || ''));
+    }catch(e){ setText($('#rotMsg'), '요청 실패'); }
+  };
+});
 
 refresh();
 setInterval(() => { if (!pollTimer) refresh(); }, 3000);

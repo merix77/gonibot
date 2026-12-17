@@ -1,0 +1,381 @@
+/*
+ * 마감·납품 알림 상태 클라이언트 (비공개 Gist JSON 폴링)
+ *
+ * - Wi-Fi 연결 직후 1회 + 5분마다 폴링 (실패하면 1분 뒤)
+ * - esp_http_client + esp_crt_bundle(HTTPS) + cJSON으로 최소 요약만 읽는다.
+ */
+#include "status_client.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs.h"
+
+#include "app_config.h"
+#include "timesync.h"
+#include "wifi_mgr.h"
+
+static const char *TAG = "status";
+
+#define REFRESH_OK_MS   (5 * 60 * 1000)
+#define REFRESH_ERR_MS  (60 * 1000)
+#define WAIT_WIFI_MS    1000
+#define WAIT_STEP_MS    500
+#define BODY_MAX        2048
+
+static status_snapshot_t s_snap;
+static SemaphoreHandle_t s_mtx = NULL;
+static TaskHandle_t s_task = NULL;
+static char s_url[STATUS_URL_MAX];
+static bool s_started = false;
+
+/* UTF-8 문자열을 cap 바이트 안에 안전하게 복사 (멀티바이트 글자를 반 토막 내지 않는다) */
+static void copy_utf8(char *dst, size_t cap, const char *src)
+{
+    if (dst == NULL || cap == 0) {
+        return;
+    }
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    const size_t n = strlen(src);
+    if (n < cap) {
+        memcpy(dst, src, n + 1);
+        return;
+    }
+    size_t k = cap - 1;
+    /* 잘린 마지막 바이트가 UTF-8 연속 바이트(10xxxxxx)면 글자 시작까지 되돌린다 */
+    while (k > 0 && ((unsigned char)src[k] & 0xC0) == 0x80) {
+        k--;
+    }
+    memcpy(dst, src, k);
+    dst[k] = '\0';
+}
+
+const char *status_client_default_url(void)
+{
+    return STATUS_URL_DEFAULT;
+}
+
+static void url_load(void)
+{
+    char stored[STATUS_URL_MAX];
+    size_t len = sizeof(stored);
+    stored[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_str(h, NVS_KEY_STATUS_URL, stored, &len) != ESP_OK) {
+            stored[0] = '\0';
+        }
+        nvs_close(h);
+    }
+    if (stored[0] != '\0' && (strncmp(stored, "https://", 8) == 0 || strncmp(stored, "http://", 7) == 0)) {
+        snprintf(s_url, sizeof(s_url), "%s", stored);
+    } else {
+        snprintf(s_url, sizeof(s_url), "%s", STATUS_URL_DEFAULT);
+    }
+}
+
+void status_client_get_url(char *out, size_t len)
+{
+    if (out == NULL || len == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        snprintf(out, len, "%s", s_url);
+        xSemaphoreGive(s_mtx);
+    } else {
+        snprintf(out, len, "%s", s_url);
+    }
+}
+
+bool status_client_set_url(const char *url)
+{
+    if (s_mtx == NULL) {
+        return false;
+    }
+    char next[STATUS_URL_MAX];
+    const bool reset = (url == NULL || url[0] == '\0');
+    if (reset) {
+        snprintf(next, sizeof(next), "%s", STATUS_URL_DEFAULT);
+    } else {
+        if (strlen(url) >= sizeof(next)) {
+            return false;
+        }
+        if (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0) {
+            return false;
+        }
+        snprintf(next, sizeof(next), "%s", url);
+    }
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        esp_err_t err;
+        if (reset) {
+            err = nvs_erase_key(h, NVS_KEY_STATUS_URL);
+            if (err == ESP_ERR_NVS_NOT_FOUND) {
+                err = ESP_OK;
+            }
+        } else {
+            err = nvs_set_str(h, NVS_KEY_STATUS_URL, next);
+        }
+        if (err == ESP_OK) {
+            nvs_commit(h);
+        }
+        nvs_close(h);
+        if (err != ESP_OK) {
+            return false;
+        }
+    }
+
+    if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+        snprintf(s_url, sizeof(s_url), "%s", next);
+        xSemaphoreGive(s_mtx);
+    }
+    ESP_LOGI(TAG, "알림 주소 %s: %.80s", reset ? "기본값으로 되돌림" : "저장", next);
+    status_client_request_refresh();
+    return true;
+}
+
+void status_client_get(status_snapshot_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        memcpy(out, &s_snap, sizeof(*out));
+        xSemaphoreGive(s_mtx);
+    }
+}
+
+void status_client_request_refresh(void)
+{
+    if (s_task != NULL) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
+/* JSON 본문을 tmp로 해석. 성공하면 true */
+static bool parse_status_json(const char *body, status_snapshot_t *tmp)
+{
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return false;
+    }
+    memset(tmp, 0, sizeof(*tmp));
+
+    const cJSON *miss = cJSON_GetObjectItemCaseSensitive(root, "sales_missing");
+    if (cJSON_IsArray(miss)) {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, miss) {
+            if (!cJSON_IsString(it) || it->valuestring == NULL) {
+                continue;
+            }
+            tmp->missing_total++;
+            if (tmp->missing_count < STATUS_MAX_MISSING) {
+                copy_utf8(tmp->missing[tmp->missing_count], sizeof(tmp->missing[0]), it->valuestring);
+                tmp->missing_count++;
+            }
+        }
+    }
+
+    const cJSON *dels = cJSON_GetObjectItemCaseSensitive(root, "deliveries");
+    if (cJSON_IsArray(dels)) {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, dels) {
+            if (!cJSON_IsObject(it)) {
+                continue;
+            }
+            tmp->delivery_total++;
+            if (tmp->delivery_count >= STATUS_MAX_DELIVERY) {
+                continue;
+            }
+            status_delivery_t *d = &tmp->deliveries[tmp->delivery_count];
+            memset(d, 0, sizeof(*d));
+            const cJSON *jd = cJSON_GetObjectItemCaseSensitive(it, "date");
+            const cJSON *jc = cJSON_GetObjectItemCaseSensitive(it, "client");
+            const cJSON *jn = cJSON_GetObjectItemCaseSensitive(it, "count");
+            const cJSON *jk = cJSON_GetObjectItemCaseSensitive(it, "kg");
+            if (cJSON_IsString(jd) && jd->valuestring != NULL) {
+                copy_utf8(d->date, sizeof(d->date), jd->valuestring);
+            }
+            if (cJSON_IsString(jc) && jc->valuestring != NULL) {
+                copy_utf8(d->client, sizeof(d->client), jc->valuestring);
+            }
+            if (cJSON_IsNumber(jn)) {
+                d->count = jn->valueint;
+            }
+            if (cJSON_IsNumber(jk)) {
+                d->kg = (float)jk->valuedouble;
+            }
+            tmp->delivery_count++;
+        }
+    }
+
+    const cJSON *ju = cJSON_GetObjectItemCaseSensitive(root, "updated");
+    if (cJSON_IsString(ju) && ju->valuestring != NULL) {
+        copy_utf8(tmp->updated, sizeof(tmp->updated), ju->valuestring);
+    }
+
+    cJSON_Delete(root);
+    tmp->valid = true;
+    return true;
+}
+
+static bool fetch_once(void)
+{
+    char url[STATUS_URL_MAX];
+    status_client_get_url(url, sizeof(url));
+
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        s_snap.fetching = true;
+        xSemaphoreGive(s_mtx);
+    }
+
+    /* CDN 캐시(max-age=300)를 피하려고 타임스탬프를 붙인다 */
+    char full[STATUS_URL_MAX + 32];
+    const time_t now = time(NULL);
+    snprintf(full, sizeof(full), "%s%ct=%lu", url, (strchr(url, '?') != NULL) ? '&' : '?',
+             (unsigned long)now);
+
+    char body[BODY_MAX];
+    int len = 0;
+    int status = 0;
+    char errmsg[64] = "";
+
+    esp_http_client_config_t cfg = {
+        .url = full,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 8000,
+        .buffer_size = 1024,
+        .user_agent = "gonibot/" FW_VERSION,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (cli == NULL) {
+        snprintf(errmsg, sizeof(errmsg), "HTTP 클라이언트 생성 실패");
+        goto done;
+    }
+
+    if (esp_http_client_open(cli, 0) != ESP_OK) {
+        snprintf(errmsg, sizeof(errmsg), "연결 실패");
+        esp_http_client_cleanup(cli);
+        goto done;
+    }
+    esp_http_client_fetch_headers(cli);
+    status = esp_http_client_get_status_code(cli);
+    while (len < (int)sizeof(body) - 1) {
+        const int r = esp_http_client_read(cli, body + len, (int)sizeof(body) - 1 - len);
+        if (r <= 0) {
+            break;
+        }
+        len += r;
+    }
+    body[len] = '\0';
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+
+    if (status != 200 || len == 0) {
+        snprintf(errmsg, sizeof(errmsg), "HTTP %d (본문 %d바이트)", status, len);
+        goto done;
+    }
+
+    status_snapshot_t tmp;
+    if (!parse_status_json(body, &tmp)) {
+        snprintf(errmsg, sizeof(errmsg), "JSON 해석 실패");
+        goto done;
+    }
+
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+        const uint32_t gen = s_snap.gen + 1;
+        const bool fetching = s_snap.fetching;
+        s_snap = tmp;
+        s_snap.gen = gen;
+        s_snap.fetching = fetching;
+        s_snap.last_ok = true;
+        s_snap.last_status = status;
+        s_snap.fetched_epoch = (int64_t)now;
+        s_snap.error[0] = '\0';
+        xSemaphoreGive(s_mtx);
+    }
+    ESP_LOGI(TAG, "알림 갱신: 미입력 %d개, 납품 %d건 (%s)", tmp.missing_total, tmp.delivery_total,
+             tmp.updated[0] != '\0' ? tmp.updated : "-");
+    return true;
+
+done:
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+        s_snap.fetching = false;
+        s_snap.last_ok = false;
+        s_snap.last_status = status;
+        snprintf(s_snap.error, sizeof(s_snap.error), "%s", errmsg);
+        xSemaphoreGive(s_mtx);
+    }
+    ESP_LOGW(TAG, "알림 요청 실패: %s", errmsg);
+    return false;
+}
+
+static void status_task(void *arg)
+{
+    (void)arg;
+    bool was_connected = false;
+
+    while (true) {
+        if (wifi_mgr_state() != WIFI_MGR_CONNECTED) {
+            was_connected = false;
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WAIT_WIFI_MS));
+            continue;
+        }
+        if (!was_connected) {
+            was_connected = true;
+            /* IP를 받은 직후에는 DNS가 아직일 수 있어 조금 기다린다 */
+            vTaskDelay(pdMS_TO_TICKS(1500));
+        }
+
+        const bool ok = fetch_once();
+
+        /* 성공 5분, 실패 1분. 새로고침 요청이 오거나 Wi-Fi가 끊기면 일찍 깬다 */
+        const uint32_t wait_ms = ok ? REFRESH_OK_MS : REFRESH_ERR_MS;
+        uint32_t slept = 0;
+        while (slept < wait_ms) {
+            if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WAIT_STEP_MS)) > 0) {
+                break; /* 지금 새로고침 요청 */
+            }
+            slept += WAIT_STEP_MS;
+            if (wifi_mgr_state() != WIFI_MGR_CONNECTED) {
+                break; /* 바깥 루프에서 끊김 처리 후 재연결 시 바로 폴링 */
+            }
+        }
+    }
+}
+
+void status_client_start(void)
+{
+    if (s_started) {
+        return;
+    }
+    s_started = true;
+
+    if (s_mtx == NULL) {
+        s_mtx = xSemaphoreCreateMutex();
+    }
+    url_load();
+    memset(&s_snap, 0, sizeof(s_snap));
+    ESP_LOGI(TAG, "알림 폴링 시작 (5분마다): %.80s", s_url);
+
+    if (xTaskCreate(status_task, "status", 8192, NULL, 3, &s_task) != pdPASS) {
+        ESP_LOGE(TAG, "알림 태스크 생성 실패");
+        s_task = NULL;
+        s_started = false;
+    }
+}

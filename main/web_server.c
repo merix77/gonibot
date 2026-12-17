@@ -1,6 +1,8 @@
 /*
  * 고니봇 로컬 웹 (http://<IP>/)
  *  - 눈 표정/색상 테스트
+ *  - 마감·납품 알림 상태 확인 / 지금 새로고침 / 알림 주소 변경 (v0.3.0)
+ *  - 화면 방향 0°/90°/180°/270° 설정 (v0.3.0)
  *  - .bin 파일 업로드 OTA
  *  - GitHub Releases 최신 릴리스 원클릭 OTA
  *  - Wi-Fi(SSID/비밀번호) 변경
@@ -30,6 +32,9 @@
 #include "eye.h"
 #include "ota_github.h"
 #include "power.h"
+#include "screen_rot.h"
+#include "status_client.h"
+#include "timesync.h"
 #include "ui.h"
 #include "wifi_mgr.h"
 
@@ -163,6 +168,123 @@ static esp_err_t favicon_get(httpd_req_t *req)
     return httpd_resp_send(req, NULL, 0);
 }
 
+static esp_err_t read_json_body(httpd_req_t *req, char *body, size_t body_len);
+
+/* ---------- 마감·납품 알림 상태 ---------- */
+static cJSON *status_to_json(void)
+{
+    status_snapshot_t st;
+    status_client_get(&st);
+    char url[STATUS_URL_MAX];
+    status_client_get_url(url, sizeof(url));
+
+    cJSON *s = cJSON_CreateObject();
+    cJSON_AddBoolToObject(s, "valid", st.valid);
+    cJSON_AddBoolToObject(s, "fetching", st.fetching);
+    cJSON_AddBoolToObject(s, "last_ok", st.last_ok);
+    cJSON_AddNumberToObject(s, "last_status", st.last_status);
+    cJSON_AddStringToObject(s, "updated", st.updated);
+    cJSON_AddNumberToObject(s, "fetched", (double)st.fetched_epoch);
+    cJSON_AddNumberToObject(s, "now", (double)timesync_epoch());
+    cJSON_AddStringToObject(s, "error", st.error);
+    cJSON_AddStringToObject(s, "url", url);
+    cJSON_AddNumberToObject(s, "missing_total", st.missing_total);
+    cJSON_AddNumberToObject(s, "delivery_total", st.delivery_total);
+
+    cJSON *miss = cJSON_AddArrayToObject(s, "missing");
+    for (int i = 0; i < st.missing_count; i++) {
+        cJSON_AddItemToArray(miss, cJSON_CreateString(st.missing[i]));
+    }
+    cJSON *dels = cJSON_AddArrayToObject(s, "deliveries");
+    for (int i = 0; i < st.delivery_count; i++) {
+        cJSON *it = cJSON_CreateObject();
+        cJSON_AddStringToObject(it, "date", st.deliveries[i].date);
+        cJSON_AddStringToObject(it, "client", st.deliveries[i].client);
+        cJSON_AddNumberToObject(it, "count", st.deliveries[i].count);
+        cJSON_AddNumberToObject(it, "kg", (double)st.deliveries[i].kg);
+        cJSON_AddItemToArray(dels, it);
+    }
+    return s;
+}
+
+static esp_err_t api_status_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON *s = status_to_json();
+    cJSON_AddItemToObject(o, "status", s);
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
+/* POST /api/status/refresh — 지금 바로 Gist를 다시 받는다 */
+static esp_err_t api_status_refresh_post(httpd_req_t *req)
+{
+    status_client_request_refresh();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
+/* POST /api/status/url  {"url":"https://..."}  (빈 문자열이면 기본 Gist 주소) */
+static esp_err_t api_status_url_post(httpd_req_t *req)
+{
+    char body[512];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    const cJSON *ju = cJSON_GetObjectItemCaseSensitive(root, "url");
+    const char *url = (cJSON_IsString(ju) && ju->valuestring != NULL) ? ju->valuestring : "";
+    const bool ok = status_client_set_url(url);
+    cJSON_Delete(root);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "url must start with http(s):// and be < 200 chars");
+    }
+    char cur[STATUS_URL_MAX];
+    status_client_get_url(cur, sizeof(cur));
+    cJSON_AddStringToObject(o, "url", cur);
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
+/* ---------- 화면 방향 (0/90/180/270) ---------- */
+/* POST /api/rotate?deg=90 */
+static esp_err_t api_rotate_post(httpd_req_t *req)
+{
+    char query[64];
+    char val[16];
+    int deg = -1;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "deg", val, sizeof(val)) == ESP_OK) {
+        deg = atoi(val);
+    }
+    if (deg != 0 && deg != 90 && deg != 180 && deg != 270) {
+        return send_err(req, "deg=0|90|180|270 required");
+    }
+    const bool ok = screen_rot_set(deg);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddNumberToObject(o, "deg", screen_rot_get());
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "rotation unavailable");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
 /* ---------- 상태 ---------- */
 static esp_err_t api_info_get(httpd_req_t *req)
 {
@@ -182,8 +304,10 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "ap_ssid", AP_SSID);
     cJSON_AddStringToObject(o, "expr", eye_expr_key(eye_get_expression()));
     cJSON_AddStringToObject(o, "color", eye_color_key(eye_get_color()));
-    cJSON_AddStringToObject(o, "screen", (ui_get_mode() == UI_MODE_FACE) ? "face" : "clock");
+    cJSON_AddStringToObject(o, "screen", ui_mode_key());
     cJSON_AddNumberToObject(o, "slot", wifi_mgr_active_slot() + 1); /* 0 = 없음 */
+    cJSON_AddNumberToObject(o, "rotate", screen_rot_get());
+    cJSON_AddItemToObject(o, "status", status_to_json());
 
     cJSON *slots = cJSON_AddArrayToObject(o, "slots");
     for (int i = 0; i < wifi_mgr_slot_count(); i++) {
@@ -256,7 +380,7 @@ static esp_err_t api_face_post(httpd_req_t *req)
     cJSON_AddBoolToObject(o, "ok", applied);
     cJSON_AddStringToObject(o, "expr", eye_expr_key(eye_get_expression()));
     cJSON_AddStringToObject(o, "color", eye_color_key(eye_get_color()));
-    cJSON_AddStringToObject(o, "screen", (ui_get_mode() == UI_MODE_FACE) ? "face" : "clock");
+    cJSON_AddStringToObject(o, "screen", ui_mode_key());
     if (!applied) {
         cJSON_AddStringToObject(o, "error", "display busy");
     }
@@ -551,6 +675,10 @@ void web_server_start(void)
         {.uri = "/api/wifi/slot/delete", .method = HTTP_POST, .handler = api_wifi_slot_delete_post},
         {.uri = "/api/wifi/connect", .method = HTTP_POST, .handler = api_wifi_connect_post},
         {.uri = "/api/mode", .method = HTTP_POST, .handler = api_mode_post},
+        {.uri = "/api/status", .method = HTTP_GET, .handler = api_status_get},
+        {.uri = "/api/status/refresh", .method = HTTP_POST, .handler = api_status_refresh_post},
+        {.uri = "/api/status/url", .method = HTTP_POST, .handler = api_status_url_post},
+        {.uri = "/api/rotate", .method = HTTP_POST, .handler = api_rotate_post},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = api_ota_post},
         {.uri = "/api/ota/github", .method = HTTP_POST, .handler = api_ota_github_post},
         {.uri = "/api/reboot", .method = HTTP_POST, .handler = api_reboot_post},

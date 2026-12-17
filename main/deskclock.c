@@ -1,14 +1,15 @@
 /*
- * 고니봇 탁상시계 화면 (사용자가 고른 3안)
+ * 고니봇 탁상시계 화면 (사용자가 고른 3안, v0.3.0에서 큰 시계로 확대)
  *
- *   상단 상태줄: OK / v0.2.0 / 배터리 %        (ui.c가 그림)
- *   중앙 위     : 작은 루나 눈 2개              (eye.c의 mini 눈)
- *   중앙        : 큰 디지털 시계 HH:MM (KST)
- *   그 아래     : 12월 17일 목요일
- *   그 아래     : 공릉동 5°C · 비
- *   맨 아래     : 터치 안내 ↔ 접속 IP
+ *   상단 상태줄: OK / v0.3.0 / 배터리 %        (ui.c가 그림, y 10~30)
+ *   그 아래     : 알림 배지 알약               (alerts.c가 그림, y 38~74)
+ *   중앙 위     : 작은 루나 눈 2개              (eye.c의 mini 눈, y 88~152)
+ *   중앙        : 큰 디지털 시계 HH:MM (KST, 140px 글리프 잉크 y 190~297)
+ *   그 아래     : 12월 17일 목요일              (y 320~342)
+ *   그 아래     : 공릉동 5°C · 비               (y 364~385)
+ *   맨 아래     : 터치 안내 ↔ 접속 IP           (y 436~456)
  *
- * 좌표는 480x480 AMOLED 실측 배치에 맞춘 값이다(미리보기 clock_preview_3.png 기준).
+ * 좌표는 480x480 AMOLED 실측 배치(미리보기 gonibot_v030_preview.png)에 맞춘 값이다.
  * 폰트는 한글이 들어 있는 main/fonts 아래 C 파일을 쓴다.
  */
 #include "deskclock.h"
@@ -27,11 +28,11 @@
 
 static const char *TAG = "clock";
 
-/* 미리보기(clock_preview_3.png) 실측 좌표 */
-#define Y_CLOCK   192
-#define Y_DATE    322
-#define Y_WEATHER 369
-#define Y_HINT    (-36)
+/* 140px 시계 폰트(글리프 높이 107px, 라벨 위쪽 여백 35px)를 기준으로 맞춘 좌표 */
+#define Y_CLOCK   155
+#define Y_DATE    316
+#define Y_WEATHER 361
+#define Y_HINT    (-24)
 
 #define COLOR_CLOCK   0xF2E2B0
 #define COLOR_DATE    0xD8D8DE
@@ -66,7 +67,7 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
 
 void deskclock_init(lv_obj_t *parent)
 {
-    s_lbl_clock = make_label(parent, &gonibot_font_clock96, COLOR_CLOCK);
+    s_lbl_clock = make_label(parent, &gonibot_font_clock140, COLOR_CLOCK);
     lv_label_set_text(s_lbl_clock, "--:--");
     lv_obj_align(s_lbl_clock, LV_ALIGN_TOP_MID, 0, Y_CLOCK);
 

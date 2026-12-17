@@ -1,0 +1,69 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+
+/*
+ * 마감·납품 알림 상태 — 비공개 GitHub Gist(gonibot-status.json)를 폴링한다.
+ *
+ *   GET https://gist.githubusercontent.com/merix77/<gist_id>/raw/gonibot-status.json
+ *
+ * JSON 예:
+ * {
+ *   "sales_missing": ["제일 12/16", "곤이네 12/14~16"],
+ *   "deliveries": [
+ *     {"date": "12/18", "client": "오늘, 한식뷔페", "count": 4, "kg": 45.0}
+ *   ],
+ *   "updated": "12-17 11:08"
+ * }
+ *
+ * - Wi-Fi가 붙은 직후 1회, 그 뒤 5분마다 (실패하면 1분 뒤) 폴링한다.
+ * - 금액·원가 같은 민감한 값은 넣지 않는다(저장소가 공개라 최소 요약만).
+ * - 주소는 NVS(키 "st_url")에 저장한 값으로 바꿀 수 있고, 비우면 기본 Gist 주소를 쓴다.
+ */
+
+#define STATUS_URL_MAX      200
+#define STATUS_MAX_MISSING  6   /* 화면에 저장해 두는 최대 개수 */
+#define STATUS_MAX_DELIVERY 4
+
+typedef struct {
+    char date[12];
+    char client[40];
+    int count;
+    float kg;
+} status_delivery_t;
+
+typedef struct {
+    uint32_t gen;          /* 데이터가 갱신될 때마다 +1 (화면 다시 그리기 판단용) */
+    bool valid;            /* 한 번이라도 정상 데이터를 받았는지 */
+    bool fetching;         /* 지금 요청 중인지 */
+    bool last_ok;          /* 마지막 요청 성공 여부 */
+    int last_status;       /* 마지막 HTTP 상태 코드 (0 = 연결 실패) */
+    int64_t fetched_epoch; /* 마지막 성공 UNIX 시각 (0 = 모름) */
+    int missing_total;     /* sales_missing 배열 전체 개수 */
+    int missing_count;     /* missing[]에 저장된 개수 */
+    char missing[STATUS_MAX_MISSING][40];
+    int delivery_total;    /* deliveries 배열 전체 개수 */
+    int delivery_count;    /* deliveries[]에 저장된 개수 */
+    status_delivery_t deliveries[STATUS_MAX_DELIVERY];
+    char updated[24];      /* gist의 updated 문자열 (예: "12-17 11:08") */
+    char error[64];        /* 마지막 실패 사유 (성공하면 "") */
+} status_snapshot_t;
+
+void status_client_start(void);
+
+/* 지금 바로 새로고침 요청 (폴링 태스크를 깨운다) */
+void status_client_request_refresh(void);
+
+/* 현재 스냅샷 복사 (뮤텍스 보호) */
+void status_client_get(status_snapshot_t *out);
+
+/* 기본(내장) gist RAW 주소 */
+const char *status_client_default_url(void);
+
+/* 사용할 주소 변경. "" 또는 NULL이면 기본 Gist 주소로 되돌린다. NVS에 저장. */
+bool status_client_set_url(const char *url);
+
+/* 지금 쓰는 주소 */
+void status_client_get_url(char *out, size_t len);

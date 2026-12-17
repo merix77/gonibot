@@ -8,8 +8,11 @@ LVGL 기본 Montserrat 폰트에는 한글이 없어 네모(□)로 깨진다.
 사용 예:
   python3 tools/gen_font.py \
       --ttf /usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf \
-      --size 96 --name gonibot_font_clock96 \
-      --chars "0123456789:°C-+" --out main/fonts/gonibot_font_clock96.c
+      --size 140 --name gonibot_font_clock140 \
+      --chars "0123456789:- " --out main/fonts/gonibot_font_clock140.c
+
+  한글 전체가 필요하면 --chars "range:0x20-0x7E,ks1001:hangul,·°" 처럼 ks1001:hangul 토큰을 쓴다
+  (KS X 1001 한글 2,350자).
 
 글리프 배치 규칙(LVGL lv_font_conv와 동일):
   - bitmap_index: glyph_bitmap 배열 내 바이트 오프셋 (글리프마다 바이트 정렬)
@@ -24,8 +27,25 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 
+def ks1001_hangul():
+    """KS X 1001 한글 2,350자(가~힣 상용 음절). EUC-KR 0xB0A1~0xC8FE."""
+    out = set()
+    for hi in range(0xB0, 0xC9):
+        for lo in range(0xA1, 0xFF):
+            try:
+                ch = bytes([hi, lo]).decode("euc_kr")
+            except UnicodeDecodeError:
+                continue
+            if 0xAC00 <= ord(ch) <= 0xD7A3:
+                out.add(ord(ch))
+    return out
+
+
 def parse_chars(spec):
-    """문자열 또는 'U+0020-0x007E' 형태 범위를 코드포인트 집합으로."""
+    """문자열 또는 'U+0020-0x007E' 형태 범위를 코드포인트 집합으로.
+
+    'ks1001:hangul' 토큰은 KS X 1001 한글 2,350자(상용 음절)를 뜻한다.
+    """
     chars = set()
     if spec is None:
         return chars
@@ -38,6 +58,8 @@ def parse_chars(spec):
             a = int(a, 0)
             b = int(b, 0)
             chars.update(range(a, b + 1))
+        elif part == "ks1001:hangul":
+            chars.update(ks1001_hangul())
         else:
             chars.update(ord(c) for c in part)
     return chars

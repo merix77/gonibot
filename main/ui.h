@@ -3,9 +3,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "status_client.h"
+
 typedef enum {
-    UI_MODE_CLOCK = 0, /* 탁상시계 + 작은 눈 */
+    UI_MODE_CLOCK = 0, /* 탁상시계 + 작은 눈 + 알림 배지 */
     UI_MODE_FACE = 1,  /* 큰 눈 */
+    UI_MODE_ALERT = 2, /* 마감·납품 알림 상세 */
 } ui_mode_t;
 
 /* 모든 함수는 LVGL 락을 잡은 상태에서 호출한다 */
@@ -17,9 +20,13 @@ void ui_set_battery(int percent, bool charging);
 void ui_set_ip(const char *ip);
 void ui_set_note(const char *note); /* 화면 하단 한 줄 (OTA 진행 등) */
 
-/* 시계 모드 ↔ 큰 눈 모드 */
+/* 마감·납품 알림 스냅샷 반영 (1초 타이머에서 호출) */
+void ui_set_status(const status_snapshot_t *st);
+
+/* 시계 모드 ↔ 큰 눈 모드 ↔ 알림 상세 */
 void ui_set_mode(ui_mode_t mode);
 ui_mode_t ui_get_mode(void);
+const char *ui_mode_key(void); /* "clock" | "face" | "alert" */
 
 /* ---- 다른 태스크(웹 서버 등)에서 화면을 건드릴 때 쓰는 안전한 창구 ----
  *
@@ -36,3 +43,4 @@ void ui_unlock(void);
 bool ui_apply_face(int expr, int color); /* expr/color: -1이면 그대로 */
 bool ui_apply_mode(int mode);
 void ui_post_note(const char *note);
+bool ui_redraw_all(void); /* 화면 전체를 다시 그린다 (화면 방향 바꾼 뒤) */

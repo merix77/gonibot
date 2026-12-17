@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 고니봇 LVGL 폰트 4종 생성 (한글 + 숫자 + 기호)
+# 고니봇 LVGL 폰트 5종 생성 (한글 + 숫자 + 기호)
 #
 # 기준 폰트: Noto Sans CJK KR Regular (SIL Open Font License 1.1)
 # 필요 패키지: python3 + Pillow
@@ -20,9 +20,9 @@ fi
 OUT=main/fonts
 mkdir -p "$OUT"
 
-# 1) 큰 시계 숫자 (HH:MM)
-python3 tools/gen_font.py --ttf "$TTF" --size 96 --name gonibot_font_clock96 \
-    --chars "0123456789:°C-+ " --out "$OUT/gonibot_font_clock96.c"
+# 1) 큰 시계 숫자 (HH:MM) — v0.3.0: 96px → 140px (숫자·콜론·대시만 있어 용량 증가 작음)
+python3 tools/gen_font.py --ttf "$TTF" --size 140 --name gonibot_font_clock140 \
+    --chars "0123456789:- " --out "$OUT/gonibot_font_clock140.c"
 
 # 2) 날짜 줄 (12월 17일 목요일) — 24px
 python3 tools/gen_font.py --ttf "$TTF" --size 24 --name gonibot_font_date24 \
@@ -34,8 +34,14 @@ python3 tools/gen_font.py --ttf "$TTF" --size 22 --name gonibot_font_weather22 \
     --out "$OUT/gonibot_font_weather22.c"
 
 # 4) 작은 안내줄 (터치하면 눈이 크게 깨어나요 / Wi-Fi SETUP · 192.168.4.1) — 16px
+#    v0.3.0: 알림 상세 화면의 작은 글씨(기준·없음·화면을 누르면 시계로 돌아갑니다)도 담는다.
 python3 tools/gen_font.py --ttf "$TTF" --size 16 --name gonibot_font_hint16 \
-    --chars "range:0x20-0x7E,터치하면눈이크게깨어나요연결중°·" \
+    --chars "range:0x20-0x7E,터치하면눈이크게깨어나요연결중°·기준없음화면을누르면시계로돌아갑니다" \
     --out "$OUT/gonibot_font_hint16.c"
+
+# 5) 알림 배지·상세 화면 — 22px, ASCII + KS X 1001 한글 2,350자(상용 음절 전체) + ·°
+#    gist JSON의 매장명·거래처명·날짜가 바뀌어도 네모(□)로 깨지지 않게 한다.
+python3 tools/gen_font.py --ttf "$TTF" --size 22 --name gonibot_font_alert22 \
+    --chars "range:0x20-0x7E,ks1001:hangul,·°" --out "$OUT/gonibot_font_alert22.c"
 
 ls -l "$OUT"

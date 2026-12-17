@@ -1,9 +1,12 @@
 /*
- * 고니봇 v0.2.0 펌웨어 메인
- *  - 탁상시계 모드(작은 눈 + 큰 시계 + 날짜 + 공릉동 날씨) ↔ 큰 눈 모드
+ * 고니봇 v0.3.0 펌웨어 메인
+ *  - 탁상시계 모드(작은 눈 + 140px 큰 시계 + 날짜 + 공릉동 날씨 + 알림 배지)
+ *    ↔ 큰 눈 모드 ↔ 알림 상세 화면
+ *  - 마감·납품 알림: 비공개 Gist JSON을 5분마다 폴링(Wi-Fi 연결 직후 1회)
+ *  - 화면 방향 0° / 90° / 180° / 270° (소프트웨어 회전 + 터치 좌표 변환, NVS 저장)
  *  - KST 시각(SNTP + NVS에 마지막 시각 저장)
  *  - 멀티 Wi-Fi 3슬롯(집·가게·핫스팟) / SoftAP 설정 모드
- *  - 로컬 웹(표정·모드 테스트, .bin 업로드 OTA, GitHub 원클릭 OTA)
+ *  - 로컬 웹(표정·모드 테스트, 알림 상태·새로고침, 화면 방향, .bin 업로드 OTA, GitHub 원클릭 OTA)
  */
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +23,8 @@
 #include "deskclock.h"
 #include "eye.h"
 #include "power.h"
+#include "screen_rot.h"
+#include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
 #include "weather.h"
@@ -51,6 +56,12 @@ static void status_timer_cb(lv_timer_t *t)
     }
 
     deskclock_tick();
+
+    /* 마감·납품 알림 스냅샷 → 시계 배지·알림 상세 갱신 (1초마다, 바뀐 것만 그림) */
+    status_snapshot_t st;
+    status_client_get(&st);
+    ui_set_status(&st);
+
     timesync_save_throttled();
 }
 
@@ -59,7 +70,7 @@ void app_main(void)
     ESP_LOGI(TAG, "================================");
     ESP_LOGI(TAG, " 고니봇 펌웨어 v%s", FW_VERSION);
     ESP_LOGI(TAG, " 보드: Waveshare ESP32-S3-Touch-AMOLED-2.16 (480x480)");
-    ESP_LOGI(TAG, " 모드: 탁상시계(작은 눈) + 큰 눈, Wi-Fi 3슬롯");
+    ESP_LOGI(TAG, " 모드: 탁상시계(작은 눈)+큰 눈+알림 상세, Wi-Fi 3슬롯");
     ESP_LOGI(TAG, "================================");
 
     esp_err_t ret = nvs_flash_init();
@@ -74,10 +85,12 @@ void app_main(void)
 
     power_init();
 
-    bsp_display_start();
+    lv_display_t *disp = bsp_display_start();
     /* BSP의 bsp_display_lock()은 esp_err_t(0=성공)를 bool로 선언해 성공이 false로 보인다.
        ui_lock()은 0=성공으로 판정한다. (portMAX_DELAY라 실패하지 않는다) */
     if (ui_lock(UINT32_MAX)) {
+        /* 화면 방향(저장값) 복원 + flush/터치 래퍼 설치 → 그 다음 UI 생성 */
+        screen_rot_init(disp);
         ui_init();
         lv_timer_create(status_timer_cb, 1000, NULL);
         ui_unlock();
@@ -88,6 +101,7 @@ void app_main(void)
     wifi_mgr_start();
     timesync_start();
     weather_start();
+    status_client_start();
     web_server_start();
 
     ESP_LOGI(TAG, "준비 완료 (v%s)", FW_VERSION);
