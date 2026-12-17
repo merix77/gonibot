@@ -22,7 +22,7 @@ idf_component_register(
         "memo_store.c"
         "oai_key.c"
         "voice.c"
-        "fonts/gonibot_font_clock140.c"
+        "fonts/gonibot_font_clock184.c"
         "fonts/gonibot_font_date24.c"
         "fonts/gonibot_font_weather22.c"
         "fonts/gonibot_font_hint16.c"

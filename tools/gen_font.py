@@ -8,8 +8,8 @@ LVGL 기본 Montserrat 폰트에는 한글이 없어 네모(□)로 깨진다.
 사용 예:
   python3 tools/gen_font.py \
       --ttf /usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf \
-      --size 140 --name gonibot_font_clock140 \
-      --chars "0123456789:- " --out main/fonts/gonibot_font_clock140.c
+      --size 184 --name gonibot_font_clock184 \
+      --chars "0123456789:- " --out main/fonts/gonibot_font_clock184.c
 
   한글 전체가 필요하면 --chars "range:0x20-0x7E,ks1001:hangul,·°" 처럼 ks1001:hangul 토큰을 쓴다
   (KS X 1001 한글 2,350자).
