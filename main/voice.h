@@ -11,7 +11,7 @@
  *    → SPIFFS /storage/memo_NNNN.wav 저장 → OpenAI 키가 있으면 Whisper로 텍스트 변환
  *  - 웹 [녹음 중지/취소] · 재생 · 다운로드
  *  - 아침 브리핑(gonibot-status.json의 briefing_audio_url 또는 briefing_text) 낭독
- *  - 상시 호출어 "고니야": VAD로 발화를 잡아 Whisper로 호출어 판별 → 딩동 + 큰 눈
+ *  - 상시 호출어 "자비스" (v0.4.10, 이전 "고니야"): VAD로 발화를 잡아 Whisper로 호출어 판별 → 딩동 + 큰 눈
  *    ("듣고 있어요") + 8초 명령 녹음 → 메모 저장 (OpenAI 키가 있을 때만)
  *
  * 모든 명령은 큐로 voice 태스크에 넘긴다 (어느 태스크에서 호출해도 안전).

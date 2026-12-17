@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.9"
+#define FW_VERSION "0.4.10"
 #endif
 
 #define FW_NAME "고니봇"
@@ -37,7 +37,7 @@
 #define NVS_KEY_AUTO_ROT2 "auto_rot2" /* v0.4.7: 자동 회전 설정 (없으면 ON — v0.4.6까지 auto_rot=0이었어도 1회 ON으로 시작) */
 #define NVS_KEY_VOL       "vol"    /* v0.4.0: 스피커 볼륨 0~100 (없으면 70) */
 #define NVS_KEY_OAI_KEY   "oai_key" /* v0.4.0: OpenAI API 키 (없으면 비활성) */
-#define NVS_KEY_HOTWORD   "hotword" /* v0.4.0: 상시 호출어 "고니야" (없으면 OFF) */
+#define NVS_KEY_HOTWORD   "hotword" /* v0.4.0: 상시 호출어 (v0.4.10부터 호출어는 "자비스", 없으면 OFF) */
 #define NVS_KEY_BRIEF_HASH "brief_hash" /* v0.4.0: 마지막으로 읽어 준 브리핑 해시 */
 
 /* v0.4.0 — 자동 회전 (QMI8658 6축 IMU, 주소 0x6B, 공유 I2C GPIO14/15)
@@ -54,7 +54,7 @@
 #define AUDIO_MIC_GAIN_DB 33.0f /* v0.4.7: 30→33dB (2~3m 원거리 수음. ES7210 PGA는 0~37.5dB, 3dB 단계) */
 #define AUDIO_REC_RATE    16000 /* 16kHz 16bit mono WAV */
 #define AUDIO_REC_MAX_SEC 10    /* 최대 녹음 길이 (약 10초, PSRAM 320KB) */
-#define VOICE_WAKE_REC_SEC 8    /* "고니야" 호출 후 명령 녹음 최대 길이 */
+#define VOICE_WAKE_REC_SEC 8    /* "자비스" 호출 후 명령 녹음 최대 길이 */
 
 /* v0.4.0 — OpenAI (키는 웹에서 입력해 NVS "oai_key"에만 저장. 저장소·코드에 절대 넣지 않는다) */
 #define OAI_STT_URL   "https://api.openai.com/v1/audio/transcriptions"
@@ -75,7 +75,7 @@
 #define MEMO_TEXT_MAX    512
 #define MEMO_SPACE_HEADROOM (8 * 1024) /* 저장 전에 남겨 둘 여유 바이트 */
 
-/* v0.4.8 — "고니야" 호출에 말로 대답("네, 말씀하세요!").
+/* v0.4.8 — "자비스" 호출에 말로 대답("네, 말씀하세요!").
  *  부팅 뒤 한 번만 TTS로 받아 SPIFFS에 캐시하고, 호출될 때는 캐시를 바로 재생한다. */
 #define WAKE_REPLY_TEXT  "네, 말씀하세요!"
 #define WAKE_REPLY_PATH  MEMO_MOUNT_POINT "/wake_reply.wav"
@@ -83,10 +83,10 @@
 
 /* v0.4.9 — Whisper에 함께 보내는 한국어 힌트(고유명사·매장 용어). 본 명령 녹음에만 쓴다.
  *  호출어 감시(hotword) STT에는 힌트를 보내지 않는다(audio_stt_wav(..., NULL)) —
- *  v0.4.8에서 힌트 첫 단어 "고니야"를 Whisper가 소음에 메아리로 뱉어 저절로 녹음되던 원인.
- *  그래서 여기서도 "고니야"는 빼고 매장 용어만 남겼다. */
+ *  v0.4.8에서 힌트 첫 단어가 호출어라 Whisper가 소음에 메아리로 뱉어 저절로 녹음되던 원인.
+ *  v0.4.10: 호출어가 "자비스"로 바뀌었고, 이 힌트 맨 뒤에 "자비스"를 덧붙였다(본 명령만). */
 #define STT_PROMPT_KO \
-    "고니봇, 알람, 세금계산서, 납품, 마감, 삼겹살, 목살, 갈비, 정육."
+    "고니봇, 알람, 세금계산서, 납품, 마감, 삼겹살, 목살, 갈비, 정육, 자비스."
 
 /* 표시 문자열 */
 #define TEXT_WIFI_OK    "Wi-Fi"

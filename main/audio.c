@@ -637,7 +637,7 @@ static size_t json_escape(char *dst, size_t cap, const char *src)
 /* ---------- OpenAI TTS (브리핑 글 → WAV 스트림 → 스피커) ---------- */
 
 /* TTS 요청을 보내고 응답 본문을 읽을 수 있는 상태로 연다. 실패하면 NULL (s_err에 사유).
- * v0.4.8: 브리핑 낭독(스트리밍 재생)과 "고니야" 응답 캐시(메모리로 받기)가 같이 쓴다. */
+ * v0.4.8: 브리핑 낭독(스트리밍 재생)과 호출어 응답 캐시(메모리로 받기)가 같이 쓴다. */
 static esp_http_client_handle_t tts_http_open(const char *text)
 {
     if (text == NULL || text[0] == '\0') {
@@ -812,8 +812,8 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
 
     char *prefix = s_stt_prefix;
     /* v0.4.9: 호출어 감시는 prompt 없이(NULL), 본 명령 녹음만 힌트를 넣는다.
-     *  v0.4.8은 무조건 STT_PROMPT_KO("고니야, 고니봇, …")를 넣었는데, 가게 소음·작은 잡음에서
-     *  Whisper가 힌트 첫 단어 "고니야"를 그대로 메아리로 반환해 저절로 녹음이 시작되는 오탐이 있었다. */
+     *  v0.4.8은 무조건 STT_PROMPT_KO를 넣었는데, 가게 소음·작은 잡음에서
+     *  Whisper가 힌트 첫 단어를 그대로 메아리로 반환해 저절로 녹음이 시작되는 오탐이 있었다. */
     const char *prompt_part = (prompt != NULL && prompt[0] != '\0') ? prompt : NULL;
     static const char prefix_head[] =
         "--" STT_BOUNDARY "\r\n"

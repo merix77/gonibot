@@ -40,9 +40,9 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
  *
  * v0.4.9: prompt 는 Whisper에 함께 보내는 한국어 힌트(고유명사·매장 용어)다.
  *   - NULL 또는 빈 문자열이면 prompt 필드 자체를 넣지 않는다 → 호출어 감시(hotword)용.
- *     힌트에 "고니야"가 들어 있으면 가게 소음·작은 잡음에도 Whisper가 힌트 첫 단어를
+ *     힌트에 호출어가 들어 있으면 가게 소음·작은 잡음에도 Whisper가 힌트 첫 단어를
  *     메아리처럼 뱉어 저절로 녹음이 시작되는 오탐이 생기므로, 감시 단계는 힌트 없이 보낸다.
- *   - 본 명령 녹음에는 STT_PROMPT_KO 를 넘겨 인식률만 높인다. */
+ *   - 본 명령 녹음에는 STT_PROMPT_KO 를 넘겨 인식률만 높인다. (v0.4.10 호출어: "자비스") */
 bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_len, char *err_out,
                    size_t err_len, const char *prompt);
 

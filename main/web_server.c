@@ -4,7 +4,7 @@
  *  - 마감·납품 알림 상태 확인 / 지금 새로고침 / 알림 주소 변경 (v0.3.0)
  *  - 화면 방향 0°/90°/180°/270° 설정 + 자동 회전 ON/OFF (v0.4.0)
  *  - 스피커 볼륨 · 브리핑 듣기 · 딩동 테스트 · 음성메모 녹음/목록/재생/다운로드 (v0.4.0)
- *  - OpenAI API 키 설정(NVS에만 저장) · 상시 호출어 "고니야" ON/OFF (v0.4.0)
+ *  - OpenAI API 키 설정(NVS에만 저장) · 상시 호출어 "자비스" ON/OFF (v0.4.0, v0.4.10 호출어 변경)
  *  - .bin 파일 업로드 OTA
  *  - GitHub Releases 최신 릴리스 원클릭 OTA
  *  - Wi-Fi(SSID/비밀번호) 변경
@@ -807,7 +807,7 @@ static esp_err_t api_voice_cancel_post(httpd_req_t *req)
     return send;
 }
 
-/* POST /api/voice/hotword?on=1|0 — 상시 호출어 "고니야" ON/OFF */
+/* POST /api/voice/hotword?on=1|0 — 상시 호출어 "자비스" ON/OFF */
 static esp_err_t api_voice_hotword_post(httpd_req_t *req)
 {
     static const char *keys[] = {"on", "v"};
