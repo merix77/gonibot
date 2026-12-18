@@ -15,7 +15,9 @@
 | **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 큰 눈(터치·"자비스") — v0.4.12부터 시계 화면에는 눈이 없다 |
 | **탁상시계 · 날짜 · 날씨 · 하단 IP 줄** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184` |
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
-| **"자비스" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.11: 자비스/자비쓰/자비즈/쟈비스 + 차비스/차비쓰/짜비스/사비스/샤비스 + jarvis/javis/jarbis/jervis, "자비"·"차비" 두 음절 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 4건(`/storage/memo_NNNN.wav`) |
+| **"자비스" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.11: 자비스/자비쓰/자비즈/쟈비스 + 차비스/차비쓰/짜비스/사비스/샤비스 + jarvis/javis/jarbis/jervis, "자비"·"차비" 두 음절 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 3건(`/storage/memo_NNNN.wav`, v0.4.13: 4→3·여유 256KB·ENOSPC 시 오래된 메모 정리 후 재시도) |
+| **브리핑 재생 · 스피커 게인 (v0.4.13)** | `main/audio.c`, `main/app_config.h` | `audio_tts_speak()`·`audio_play_wav_url()`은 WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤 `audio_play_wav_memory()`로 재생(끊김 제거). `wav_stream_play()`·`play_tone()`에 Q8 소프트 게인(볼륨 100% ×2.4, `AUDIO_SOFT_GAIN_MAX_Q8 614`, 75% 위 소프트 니 + ±32767 클램프) |
+| **Gist 즉시 새로고침 (v0.4.13)** | `main/status_client.c`, `main/web_server.c`, `main/web/index.html` | `status_client_refresh_now()` → 폴링 태스크 즉시 깨움. 요청 시에만 `?t=<epoch>`(매번 증가) + `Cache-Control: no-cache`/`Pragma: no-cache`. 웹 `소리 · 아침 브리핑` 카드 [상태 새로고침]. `briefing_text` 1024바이트 |
 | **호출 응답 음성 캐시("네, 말씀하세요!")** | `main/voice.c`, `main/audio.c` | `wake_cache_task` → TTS 1회 → `/storage/wake_reply.wav` + PSRAM |
 | **음성 상태 표시(큰 눈 · 결과 문구 · 시계 복귀)** | `main/ui.c`, `main/eye.c` | `ui_voice_listen()`, `ui_voice_listen_done()` |
 | **공릉동 날씨 · 시간 동기화** | `main/weather.c`, `main/timesync.c` | Open-Meteo HTTPS + `Date` 헤더 백업 + SNTP |
@@ -57,7 +59,17 @@
    - **두 음절(예: `자비`, `차비`)은 넣지 마세요** — `자비(慈悲)`·`차비(교통비)` 같은 보통 말에 걸립니다. 세 음절 이상만 인정합니다.
    - 초성 혼동은 Whisper가 자주 바꿔 적습니다(v0.4.11 실측: "자비스!" → `"차비스!"`). ㅈ/ㅊ/ㅉ/ㅅ 계열 표기를 함께 넣어 두면 같은 일이 줄어듭니다.
    - 안내 문구는 `main/web/index.html`(카드 제목·버튼·설명·켤 때 안내), 로그는 `voice.c`(`상시 호출어(자비스)`), 본 명령 힌트는 `app_config.h`의 `STT_PROMPT_KO`.
-10. **VAD 감도 (v0.4.11 — 집/가게 적응)**:
+10. **오디오 버퍼 재생·소프트 게인 (v0.4.13)**:
+    - `audio_tts_speak()`·`audio_play_wav_url()`는 **WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤** `audio_play_wav_memory()`로 재생합니다. 스트리밍 재생으로 되돌리면 Wi-Fi가 출렁일 때 브리핑이 다시 끊깁니다.
+    - 소프트 게인은 `wav_stream_play()`·`play_tone()` 두 경로에만 있습니다 — 새 PCM 재생 경로를 추가하면 `audio_apply_gain()`을 거쳐야 볼륨이 일관됩니다.
+    - 게인은 `audio_volume_get()`에 비례합니다(0% ×1.0 ~ 100% ×2.4, `AUDIO_SOFT_GAIN_MAX_Q8 614`). 볼륨 0은 코덱 자체가 무음.
+11. **SPIFFS 메모 저장 재시도 (v0.4.13)**:
+    - 보관 `MEMO_MAX_FILES` 3건, 저장 전 여유 `MEMO_SPACE_HEADROOM` 256KB. SPIFFS는 남은 바이트가 있어도 ENOSPC(28)를 낼 수 있으므로 실패 시 반쪽 파일 삭제 → 오래된 메모 1~2건 정리 → 최대 2회 재시도(총 3번)를 유지합니다.
+    - `wake_reply.wav`는 `memo_NNNN.wav` 패턴이 아니라 정리 대상에 안 들어갑니다.
+12. **Gist 캐시 우회 (v0.4.13)**:
+    - `status_client.c` 요청 시에만 `?t=<epoch>`(매번 증가하는 값)을 붙이고 `Cache-Control: no-cache`·`Pragma: no-cache` 헤더를 보냅니다. `status_client_default_url()` 값 자체에는 쿼리를 넣지 않습니다.
+    - 웹 [상태 새로고침] → `POST /api/status/refresh` → `status_client_refresh_now()`.
+13. **VAD 감도 (v0.4.11 — 집/가게 적응)**:
    - 문턱은 `noise_rms × VOICE_VAD_NOISE_MULT(3) + VOICE_VAD_NOISE_ADD(40)`, 최소 `VOICE_VAD_MIN_RMS(200)`입니다. 별도 설정 없이 장소가 바뀌면 몇 초 안에 따라갑니다.
    - 집 실측 유휴 `mic_rms 17`(peak 31) → 문턱 200, 가게 바탕 소음 200 → 문턱 640. `noise_rms`는 발화가 아닌 프레임에서만 `(n×63 + rms) >> 6`으로 갱신합니다.
    - 조용한 방에선 후보가 늘어 Whisper 호출이 늘 수 있으니, `VOICE_STT_MIN_PEAK`(220)·`WAKE_COOLDOWN_MS`(800)로 과금을 막습니다. 값을 더 낮추면 API 사용료와 오탐이 함께 늘어납니다.

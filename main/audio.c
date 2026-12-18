@@ -25,7 +25,7 @@ static const char *TAG = "audio";
 #define HTTP_BUF 4096
 #define WAV_DATA_UNKNOWN 0xFFFFFFFFu
 #define TONE_BUF_SAMPLES 2048
-#define TTS_BODY_MAX     1800
+#define TTS_BODY_MAX     2200 /* v0.4.13: 1800 → 2200 (briefing_text 1024바이트 + JSON 머리말) */
 #define STT_PREFIX_MAX   640   /* v0.4.8: prompt(한국어 힌트) 필드 추가로 384 → 640 */
 #define STT_RESP_MAX     2048
 
@@ -197,6 +197,52 @@ static void spk_close(void)
     }
 }
 
+/* ---------- v0.4.13: 소프트웨어 디지털 게인 ----------
+ *  ESP-IDF esp_codec_dev의 기본 볼륨 곡선은 0~100% → -50~0dB이고, BSP 하드웨어 게인 보정(-3.6dB)을
+ *  빼면 볼륨 100%에서도 ES8311 DAC 레지스터는 +3.6dB(0xC6)에 머문다. 사용자가 볼륨 100%에서도
+ *  작다고 해서, 재생 PCM 경로에 볼륨 비례 소프트 게인(100%에서 ×2.4)을 더한다.
+ *  int32로 곱한 뒤 풀스케일의 75%를 넘는 부분은 기울기를 1/4로 눌러(소프트 니) 찢어지는 소리를
+ *  줄이고, 마지막에 -32768..32767로 클램프한다. */
+static int32_t audio_gain_q8(void)
+{
+    int vol = audio_volume_get();
+    if (vol < 0) {
+        vol = 0;
+    }
+    if (vol > 100) {
+        vol = 100;
+    }
+    return 256 + ((AUDIO_SOFT_GAIN_MAX_Q8 - 256) * vol) / 100;
+}
+
+static inline int16_t audio_soft_limit(int32_t v)
+{
+    const int32_t knee = 24576; /* 32767의 약 75% */
+    if (v > knee) {
+        v = knee + (v - knee) / 4;
+        if (v > 32767) {
+            v = 32767;
+        }
+    } else if (v < -knee) {
+        v = -knee + (v + knee) / 4;
+        if (v < -32768) {
+            v = -32768;
+        }
+    }
+    return (int16_t)v;
+}
+
+static void audio_apply_gain(int16_t *buf, int samples, int32_t gain_q8)
+{
+    if (buf == NULL || samples <= 0 || gain_q8 <= 256) {
+        return;
+    }
+    for (int i = 0; i < samples; i++) {
+        const int32_t v = ((int32_t)buf[i] * gain_q8 + 128) >> 8;
+        buf[i] = audio_soft_limit(v);
+    }
+}
+
 /* ---------- 효과음 (16kHz 16bit mono PCM 직접 생성) ---------- */
 
 static bool play_tone(int freq_hz, int ms, float amp)
@@ -211,6 +257,7 @@ static bool play_tone(int freq_hz, int ms, float amp)
     }
     const int total = AUDIO_REC_RATE * ms / 1000;
     const int fade = AUDIO_REC_RATE * 8 / 1000; /* 8ms 페이드 */
+    const int32_t gain_q8 = audio_gain_q8(); /* v0.4.13: 딩동·응답음도 소프트 게인 */
     int pos = 0;
     bool ok = true;
     while (pos < total) {
@@ -230,6 +277,7 @@ static bool play_tone(int freq_hz, int ms, float amp)
                             amp * env;
             s_tone_buf[i] = (int16_t)(v * 32767.0f);
         }
+        audio_apply_gain(s_tone_buf, chunk, gain_q8);
         if (esp_codec_dev_write(spk, s_tone_buf, chunk * 2) != ESP_CODEC_DEV_OK) {
             set_err("스피커 쓰기 실패");
             ok = false;
@@ -413,6 +461,7 @@ static bool wav_stream_play(wav_src_t *src)
     const int bytes_per_sample = w.bits / 8;
     const int frame = (int)w.channels * bytes_per_sample;
     const int want_max = (HTTP_BUF / frame) * frame;
+    const int32_t gain_q8 = audio_gain_q8(); /* v0.4.13: PCM 출력 전 소프트 게인 */
     uint32_t played_frames = 0;
     bool ok = true;
 
@@ -431,11 +480,11 @@ static bool wav_stream_play(wav_src_t *src)
             break;
         }
         const int frames = r / frame;
-        const int16_t *out16 = NULL;
+        int16_t *out16 = NULL;
         int out_bytes = 0;
 
         if (w.bits == 16 && w.channels == 1) {
-            out16 = (const int16_t *)s_in;
+            out16 = (int16_t *)s_in;
             out_bytes = frames * 2;
         } else if (w.bits == 16) { /* stereo 16bit → mono */
             const int16_t *in = (const int16_t *)s_in;
@@ -459,6 +508,8 @@ static bool wav_stream_play(wav_src_t *src)
             out16 = s_mono;
             out_bytes = frames * 2;
         }
+
+        audio_apply_gain(out16, frames, gain_q8);
 
         if (esp_codec_dev_write(spk, (void *)out16, out_bytes) != ESP_CODEC_DEV_OK) {
             set_err("스피커 쓰기 실패");
@@ -555,17 +606,48 @@ static esp_http_client_handle_t http_get_open(const char *url, int timeout_ms)
 
 bool audio_play_wav_url(const char *url, int timeout_ms)
 {
+    /* v0.4.13: 네트워크에서 받으면서 바로 재생하면 Wi-Fi가 잠깐 출렁일 때 I2S 버퍼가 비어 끊긴다.
+     *  WAV 전체를 PSRAM에 먼저 받아 두고 메모리에서 매끄럽게 재생한다. */
     esp_http_client_handle_t cli = http_get_open(url, timeout_ms);
     if (cli == NULL) {
         return false;
     }
-    wav_src_t src;
-    memset(&src, 0, sizeof(src));
-    src.kind = 2;
-    src.http = cli;
-    const bool ok = wav_stream_play(&src);
+    uint8_t *buf = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
+    if (buf == NULL) {
+        set_err("오디오 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        return false;
+    }
+    size_t got = 0;
+    bool ok = true;
+    while (got < AUDIO_WAV_BUF_MAX) {
+        const int r = esp_http_client_read(cli, (char *)(buf + got), (int)(AUDIO_WAV_BUF_MAX - got));
+        if (r < 0) {
+            set_err("오디오 응답 수신 실패");
+            ok = false;
+            break;
+        }
+        if (r == 0) {
+            break;
+        }
+        got += (size_t)r;
+    }
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
+    if (ok && (got < 64 || memcmp(buf, "RIFF", 4) != 0)) {
+        set_err("오디오 응답이 WAV가 아닙니다");
+        ok = false;
+    }
+    if (ok) {
+        if (got >= AUDIO_WAV_BUF_MAX) {
+            ESP_LOGW(TAG, "WAV가 버퍼 상한(%uKB)에 닿아 뒷부분이 잘렸습니다",
+                     (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+        }
+        ESP_LOGI(TAG, "WAV %uKB 받음 → 메모리 재생", (unsigned)(got / 1024));
+        ok = audio_play_wav_memory(buf, got);
+    }
+    heap_caps_free(buf);
     return ok;
 }
 
@@ -722,17 +804,27 @@ static esp_http_client_handle_t tts_http_open(const char *text)
 
 bool audio_tts_speak(const char *text)
 {
-    esp_http_client_handle_t cli = tts_http_open(text);
-    if (cli == NULL) {
+    /* v0.4.13: 브리핑 목소리 끊김 제거.
+     *  예전에는 TTS HTTP 응답을 실시간으로 재생(wav_stream_play)해서 Wi-Fi가 잠깐 출렁여도
+     *  I2S 버퍼가 비어 뚝뚝 끊겼다. 이제 TTS WAV 전체(30~40초 ≈ 1.8MB)를 PSRAM에 먼저 받은 뒤
+     *  audio_play_wav_memory()로 메모리에서 매끄럽게 재생하고 버퍼를 해제한다. */
+    uint8_t *buf = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
+    if (buf == NULL) {
+        set_err("브리핑 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
         return false;
     }
-    wav_src_t src;
-    memset(&src, 0, sizeof(src));
-    src.kind = 2;
-    src.http = cli;
-    const bool ok = wav_stream_play(&src);
-    esp_http_client_close(cli);
-    esp_http_client_cleanup(cli);
+    size_t len = 0;
+    if (!audio_tts_wav_buffer(text, buf, AUDIO_WAV_BUF_MAX, &len)) {
+        heap_caps_free(buf);
+        return false;
+    }
+    if (len >= AUDIO_WAV_BUF_MAX) {
+        ESP_LOGW(TAG, "TTS WAV가 버퍼 상한(%uKB)에 닿아 뒷부분이 잘렸습니다",
+                 (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+    }
+    ESP_LOGI(TAG, "TTS WAV %uKB 받음 → 메모리 재생", (unsigned)(len / 1024));
+    const bool ok = audio_play_wav_memory(buf, len);
+    heap_caps_free(buf);
     return ok;
 }
 

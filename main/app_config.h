@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.12"
+#define FW_VERSION "0.4.13"
 #endif
 
 #define FW_NAME "고니봇"
@@ -51,6 +51,12 @@
 
 /* v0.4.0 — ES8311 스피커 + ES7210 마이크 */
 #define AUDIO_VOL_DEFAULT 70
+/* v0.4.13: 체감 음량을 키우는 소프트웨어 디지털 게인. 볼륨 100%에서 ×2.4 (Q8: 256 = ×1.0)
+ *  - ESP-IDF esp_codec_dev 기본 볼륨 곡선은 0~100% = -50~0dB(하드웨어 게인 보정 후 DAC +3.6dB)라
+ *    최대여도 작다. 재생 PCM에 int32 곱 + 소프트 니/클램프로 게인을 더한다. */
+#define AUDIO_SOFT_GAIN_MAX_Q8 614
+/* v0.4.13: TTS·URL WAV를 통째로 PSRAM에 받은 뒤 재생할 때의 버퍼 상한 (약 52초 @24kHz 16bit) */
+#define AUDIO_WAV_BUF_MAX (2500 * 1024)
 #define AUDIO_MIC_GAIN_DB 33.0f /* v0.4.7: 30→33dB (2~3m 원거리 수음. ES7210 PGA는 0~37.5dB, 3dB 단계) */
 #define AUDIO_REC_RATE    16000 /* 16kHz 16bit mono WAV */
 #define AUDIO_REC_MAX_SEC 10    /* 최대 녹음 길이 (약 10초, PSRAM 320KB) */
@@ -71,9 +77,9 @@
 #define MEMO_PARTITION   "storage"
 #define MEMO_MOUNT_POINT "/storage"
 #define MEMO_DIR         MEMO_MOUNT_POINT
-#define MEMO_MAX_FILES   4
+#define MEMO_MAX_FILES   3 /* v0.4.13: 4 → 3 (SPIFFS 여유 확보 — ENOSPC 방지) */
 #define MEMO_TEXT_MAX    512
-#define MEMO_SPACE_HEADROOM (8 * 1024) /* 저장 전에 남겨 둘 여유 바이트 */
+#define MEMO_SPACE_HEADROOM (256 * 1024) /* v0.4.13: 8KB → 256KB (저장 전 여유 바이트, SPIFFS GC 고려) */
 
 /* v0.4.8 — "자비스" 호출에 말로 대답("네, 말씀하세요!").
  *  부팅 뒤 한 번만 TTS로 받아 SPIFFS에 캐시하고, 호출될 때는 캐시를 바로 재생한다. */

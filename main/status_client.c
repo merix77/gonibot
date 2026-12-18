@@ -171,6 +171,11 @@ void status_client_request_refresh(void)
     }
 }
 
+void status_client_refresh_now(void)
+{
+    status_client_request_refresh();
+}
+
 /* JSON 본문을 tmp로 해석. 성공하면 true */
 static bool parse_status_json(const char *body, status_snapshot_t *tmp)
 {
@@ -266,6 +271,9 @@ static esp_err_t status_http_event(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
+/* v0.4.13: 같은 초에 두 번 요청해도 CDN 캐시 키(?t=)가 반드시 달라지게 */
+static unsigned long s_cache_bust = 0;
+
 static bool fetch_once(void)
 {
     char url[STATUS_URL_MAX];
@@ -276,11 +284,19 @@ static bool fetch_once(void)
         xSemaphoreGive(s_mtx);
     }
 
-    /* CDN 캐시(max-age=300)를 피하려고 타임스탬프를 붙인다 */
+    /* v0.4.13: Gist RAW CDN 캐시(max-age=300) 우회.
+     *  - 요청 URL은 기본 주소 그대로 두고, 요청 시에만 ?t=<epoch>을 붙인다 (기존 쿼리가 있으면 &t=)
+     *  - time()이 아직 안 맞았거나 같은 초에 연속 요청돼도 매번 커지게 보정
+     *  - 헤더에도 Cache-Control: no-cache / Pragma: no-cache */
     char full[STATUS_URL_MAX + 32];
-    const time_t now = time(NULL);
-    snprintf(full, sizeof(full), "%s%ct=%lu", url, (strchr(url, '?') != NULL) ? '&' : '?',
-             (unsigned long)now);
+    const time_t now_t = time(NULL);
+    unsigned long bust = (now_t > 0) ? (unsigned long)now_t : 0;
+    if (bust <= s_cache_bust) {
+        bust = s_cache_bust + 1;
+    }
+    s_cache_bust = bust;
+    snprintf(full, sizeof(full), "%s%ct=%lu", url, (strchr(url, '?') != NULL) ? '&' : '?', bust);
+    const time_t now = now_t;
 
     char body[BODY_MAX];
     int len = 0;
@@ -303,6 +319,9 @@ static bool fetch_once(void)
         snprintf(errmsg, sizeof(errmsg), "HTTP 클라이언트 생성 실패");
         goto done;
     }
+    /* v0.4.13: CDN이 낡은 응답을 돌려주지 않게 재검증을 요청한다 */
+    esp_http_client_set_header(cli, "Cache-Control", "no-cache");
+    esp_http_client_set_header(cli, "Pragma", "no-cache");
 
     if (esp_http_client_open(cli, 0) != ESP_OK) {
         snprintf(errmsg, sizeof(errmsg), "연결 실패");

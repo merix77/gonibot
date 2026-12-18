@@ -198,6 +198,18 @@ bool memo_store_get(int index, memo_info_t *out)
     return true;
 }
 
+static void drop_oldest(int count)
+{
+    for (int k = 0; k < count; k++) {
+        int ids[32];
+        const int n = scan_ids(ids, 32);
+        if (n <= 0) {
+            break;
+        }
+        remove_memo(ids[0]);
+    }
+}
+
 int memo_store_save(const uint8_t *wav, size_t len, const char *text)
 {
     if (!s_mounted) {
@@ -216,65 +228,98 @@ int memo_store_save(const uint8_t *wav, size_t len, const char *text)
         return -1;
     }
 
-    int ids[32];
-    int n = scan_ids(ids, 32);
-    /* 오래된 것부터 지워 자리 확보 */
-    while (n >= MEMO_MAX_FILES) {
-        remove_memo(ids[0]);
-        for (int i = 1; i < n; i++) {
-            ids[i - 1] = ids[i];
-        }
-        n--;
-    }
-
-    /* v0.4.8: SPIFFS 남은 공간이 모자라면(예: 8초 WAV 256KB) 오래된 메모를 더 지워 확보한다 */
-    size_t total = 0, used = 0;
-    if (spiffs_usage(&total, &used)) {
-        const size_t need = len + MEMO_SPACE_HEADROOM;
-        for (int guard = 0; guard < 8 && n > 0 && used + need > total; guard++) {
+    /* v0.4.13: SPIFFS ENOSPC(errno 28) 대응.
+     *  esp_spiffs_info상 남은 바이트가 있어도 SPIFFS 페이지/GC 여유가 부족하면 fwrite가
+     *  `메모 파일 쓰기 실패 (0/118444바이트, errno 28)`로 실패했다.
+     *  (1) 최대 보관 4 → 3건, 저장 전 여유분 8KB → 256KB
+     *  (2) 실패하면 반쪽 파일을 지우고 오래된 메모를 1~2건 더 지운 뒤 최대 2회 다시 시도 */
+    const int max_attempts = 3; /* 첫 시도 + 재시도 2회 */
+    for (int attempt = 0; attempt < max_attempts; attempt++) {
+        int ids[32];
+        int n = scan_ids(ids, 32);
+        /* 오래된 것부터 지워 자리 확보 */
+        while (n >= MEMO_MAX_FILES) {
             remove_memo(ids[0]);
             for (int i = 1; i < n; i++) {
                 ids[i - 1] = ids[i];
             }
             n--;
-            if (!spiffs_usage(&total, &used)) {
-                break;
+        }
+
+        /* SPIFFS 남은 공간이 모자라면 오래된 메모를 더 지워 확보한다 (여유분 256KB) */
+        size_t total = 0, used = 0;
+        if (spiffs_usage(&total, &used)) {
+            const size_t need = len + MEMO_SPACE_HEADROOM;
+            for (int guard = 0; guard < 8 && n > 0 && used + need > total; guard++) {
+                remove_memo(ids[0]);
+                for (int i = 1; i < n; i++) {
+                    ids[i - 1] = ids[i];
+                }
+                n--;
+                if (!spiffs_usage(&total, &used)) {
+                    break;
+                }
+            }
+            if (total > 0 && used + need > total) {
+                set_err("저장 공간 부족 (%uKB 필요 / %uKB 남음)", (unsigned)(need / 1024),
+                        (unsigned)((used < total) ? (total - used) / 1024 : 0));
+                return -1;
             }
         }
-        if (total > 0 && used + need > total) {
-            set_err("저장 공간 부족 (%uKB 필요 / %uKB 남음)", (unsigned)(need / 1024),
-                    (unsigned)((used < total) ? (total - used) / 1024 : 0));
+
+        const int next_id = (n > 0) ? ids[n - 1] + 1 : 1;
+
+        char path[64];
+        if (!memo_store_path(next_id, "wav", path, sizeof(path))) {
+            set_err("메모 경로를 만들지 못했습니다");
             return -1;
         }
-    }
+        errno = 0;
+        FILE *fp = fopen(path, "wb");
+        if (fp == NULL) {
+            const int fe = errno;
+            remove(path);
+            if (attempt + 1 < max_attempts && n > 0) {
+                ESP_LOGW(TAG, "메모 파일 열기 실패 (시도 %d/%d, errno %d) — 오래된 메모를 지우고 재시도",
+                         attempt + 1, max_attempts, fe);
+                drop_oldest(2);
+                continue;
+            }
+            set_err("메모 파일 열기 실패: %s (errno %d)", path, fe);
+            return -1;
+        }
 
-    const int next_id = (n > 0) ? ids[n - 1] + 1 : 1;
+        errno = 0;
+        const size_t w = fwrite(wav, 1, len, fp);
+        int e = (w != len) ? errno : 0;
+        errno = 0;
+        const int cerr = fclose(fp);
+        if (cerr != 0 && e == 0) {
+            e = errno;
+        }
+        if (w != len || cerr != 0) {
+            /* 실패한 반쪽 파일을 남기지 않는다 */
+            remove(path);
+            ESP_LOGW(TAG, "메모 쓰기 실패 (시도 %d/%d, %u/%u바이트, errno %d) — 오래된 메모를 지우고 재시도",
+                     attempt + 1, max_attempts, (unsigned)w, (unsigned)len, e);
+            if (attempt + 1 < max_attempts && memo_store_count() > 0) {
+                drop_oldest(2); /* 오래된 메모 1~2건 정리 */
+                continue;
+            }
+            set_err("메모 파일 쓰기 실패 (%u/%u바이트, errno %d)", (unsigned)w, (unsigned)len, e);
+            return -1;
+        }
 
-    char path[64];
-    if (!memo_store_path(next_id, "wav", path, sizeof(path))) {
-        set_err("메모 경로를 만들지 못했습니다");
-        return -1;
+        if (text != NULL && text[0] != '\0') {
+            memo_store_set_text(next_id, text);
+        }
+        s_last_err[0] = '\0';
+        ESP_LOGI(TAG, "음성메모 저장: id=%d, %u바이트 (남은 공간 %uKB, 시도 %d회)", next_id, (unsigned)len,
+                 (unsigned)(memo_store_free_bytes() / 1024), attempt + 1);
+        return next_id;
     }
-    FILE *fp = fopen(path, "wb");
-    if (fp == NULL) {
-        set_err("메모 파일 열기 실패: %s (errno %d)", path, errno);
-        return -1;
-    }
-    const size_t w = fwrite(wav, 1, len, fp);
-    const int cerr = fclose(fp);
-    if (w != len || cerr != 0) {
-        set_err("메모 파일 쓰기 실패 (%u/%u바이트, errno %d)", (unsigned)w, (unsigned)len, errno);
-        remove(path);
-        return -1;
-    }
-
-    if (text != NULL && text[0] != '\0') {
-        memo_store_set_text(next_id, text);
-    }
-    s_last_err[0] = '\0';
-    ESP_LOGI(TAG, "음성메모 저장: id=%d, %u바이트 (남은 공간 %uKB)", next_id, (unsigned)len,
-             (unsigned)(memo_store_free_bytes() / 1024));
-    return next_id;
+    set_err("메모 파일 쓰기 실패");
+    return -1;
 }
 
 bool memo_store_set_text(int id, const char *text)

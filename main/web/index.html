@@ -160,11 +160,13 @@
     <div class="btns" style="margin-top:10px">
       <button class="mini primary" id="btnVolSave">볼륨 저장</button>
       <button class="mini" id="btnBriefing">브리핑 듣기</button>
+      <button class="mini" id="btnBriefRefresh">상태 새로고침</button>
       <button class="mini" id="btnDing">스피커 테스트 딩동</button>
     </div>
     <div class="muted" id="audioMsg" style="margin-top:10px">
       ES8311 스피커로 브리핑(gonibot-status.json의 briefing_text / briefing_audio_url)을 읽어 줍니다.
       briefing_text는 OpenAI 키가 있을 때 TTS로 읽습니다.
+      Gist에 새 브리핑을 올린 직후에는 [상태 새로고침]을 한 번 누르면 5분을 기다리지 않고 바로 받아옵니다.
     </div>
     <div class="row" style="margin-top:10px"><span>브리핑 글</span></div>
     <div class="muted" id="briefText" style="margin-top:-2px">-</div>
@@ -692,19 +694,8 @@ $('#btnReboot').onclick = async () => {
 };
 
 $('#btnStatusRefresh').onclick = async () => {
-  $('#statusMsg').textContent = '새로고침 요청 중…';
-  await postJson('/api/status/refresh', $('#statusMsg'), '새로고침 요청을 보냈습니다. 잠시 후 결과가 반영됩니다.');
-  // 최대 12초 동안 0.7초 간격으로 결과를 지켜본다
-  let n = 0;
-  const timer = setInterval(async () => {
-    n++;
-    await refresh();
-    if (!info.status || !info.status.fetching || n > 17){
-      clearInterval(timer);
-      if (info.status && info.status.last_ok) setText($('#statusMsg'), '새로고침 완료 (' + fmtKst(info.status.fetched) + ')');
-      else if (info.status && info.status.error) setText($('#statusMsg'), '새로고침 실패: ' + info.status.error);
-    }
-  }, 700);
+  await refreshStatusNow($('#statusMsg'), '새로고침 완료');
+  await refresh();
 };
 
 $('#btnStatusUrlSave').onclick = async () => {
@@ -772,6 +763,36 @@ $('#btnVolSave').onclick = async () => {
     if (j.ok){ setText($('#audioMsg'), '볼륨을 ' + j.vol + '%로 저장했습니다.'); refresh(); }
     else setText($('#audioMsg'), '실패: ' + (j.error || ''));
   }catch(e){ setText($('#audioMsg'), '요청 실패'); }
+};
+// v0.4.13: Gist를 지금 바로 다시 받아오고 화면을 갱신한다 (알림·브리핑 카드 공용)
+async function refreshStatusNow(msgEl, okPrefix){
+  const before = (info.status && info.status.fetched) || 0;
+  const beforeErr = (info.status && info.status.error) || '';
+  const okPost = await postJson('/api/status/refresh', msgEl, '상태를 새로 불러오는 중…');
+  if (!okPost) return false;
+  // 1~2초 뒤 화면 갱신 — 폴링 태스크가 Gist를 받아올 시간을 준다
+  await new Promise(r => setTimeout(r, 1200));
+  await refresh();
+  // 최대 12초 더 기다리며 결과가 들어오면 멈춘다 (0.6초 간격)
+  let sawFetching = false;
+  for (let i = 0; i < 20; i++) {
+    const s = info.status || {};
+    if (s.fetching) sawFetching = true;
+    const changed = (s.fetched !== before) || (s.error !== beforeErr);
+    if (!s.fetching && (changed || sawFetching)) break;
+    await new Promise(r => setTimeout(r, 600));
+    await refresh();
+  }
+  const s = info.status || {};
+  if (s.last_ok) { setText(msgEl, okPrefix + ' (' + fmtKst(s.fetched) + ')'); return true; }
+  if (s.error) { setText(msgEl, '새로고침 실패: ' + s.error); return false; }
+  setText(msgEl, okPrefix);
+  return true;
+}
+
+$('#btnBriefRefresh').onclick = async () => {
+  await refreshStatusNow($('#audioMsg'), '상태를 새로 불러왔습니다');
+  await refresh();
 };
 $('#btnBriefing').onclick = async () => {
   $('#audioMsg').textContent = '브리핑 재생 요청 중…';

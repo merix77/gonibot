@@ -51,7 +51,7 @@ typedef struct {
     status_delivery_t deliveries[STATUS_MAX_DELIVERY];
     char updated[24];      /* gist의 updated 문자열 (예: "12-17 11:08") */
     char error[64];        /* 마지막 실패 사유 (성공하면 "") */
-    char briefing_text[512];       /* v0.4.0: 아침 브리핑 글 (선택 필드) */
+    char briefing_text[1024];      /* v0.4.0: 아침 브리핑 글 (선택 필드, v0.4.13: 512→1024바이트 — 한글 170자 넘는 브리핑 잘림 수정) */
     char briefing_audio_url[STATUS_URL_MAX]; /* v0.4.0: 브리핑 WAV 주소 (선택 필드) */
 } status_snapshot_t;
 
@@ -59,6 +59,8 @@ void status_client_start(void);
 
 /* 지금 바로 새로고침 요청 (폴링 태스크를 깨운다) */
 void status_client_request_refresh(void);
+/* v0.4.13: 웹 [상태 새로고침] 버튼용 — 즉시 Gist를 다시 받는다 */
+void status_client_refresh_now(void);
 
 /* 현재 스냅샷 복사 (뮤텍스 보호) */
 void status_client_get(status_snapshot_t *out);

@@ -23,12 +23,16 @@ bool audio_play_dingdong(void); /* 딩(1318Hz) → 동(1046Hz) */
 bool audio_play_beep(int freq_hz, int ms);
 
 /* WAV(PCM 16bit/8bit, mono/stereo → mono 다운믹스) 재생.
- * 지원 샘플레이트 8~48kHz. 스트리밍이라 메모리에 전부 올리지 않는다. */
+ * 지원 샘플레이트 8~48kHz.
+ * v0.4.13: 출력 PCM에는 볼륨 비례 소프트 게인(100%에서 ×2.4, 소프트 니+클램프)이 들어간다.
+ *  - memory: 메모리에서 바로 재생 (TTS·브리핑·응답 캐시)
+ *  - url: WAV 전체를 PSRAM(최대 AUDIO_WAV_BUF_MAX)에 받은 뒤 메모리에서 재생 (끊김 방지) */
 bool audio_play_wav_memory(const uint8_t *wav, size_t len);
 bool audio_play_wav_file(const char *path);
 bool audio_play_wav_url(const char *url, int timeout_ms);
 
-/* OpenAI TTS(/v1/audio/speech, response_format=wav)로 글을 읽어 준다. 키 없으면 false */
+/* OpenAI TTS(/v1/audio/speech, response_format=wav)로 글을 읽어 준다. 키 없으면 false.
+ * v0.4.13: WAV 전체를 PSRAM에 받은 뒤 audio_play_wav_memory()로 재생 (스트리밍 끊김 제거). */
 bool audio_tts_speak(const char *text);
 
 /* v0.4.8: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 말씀하세요" 캐시용).

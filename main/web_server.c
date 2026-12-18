@@ -233,10 +233,10 @@ static esp_err_t api_status_get(httpd_req_t *req)
     return err;
 }
 
-/* POST /api/status/refresh — 지금 바로 Gist를 다시 받는다 */
+/* POST /api/status/refresh — 지금 바로 Gist를 다시 받는다 (v0.4.13: status_client_refresh_now) */
 static esp_err_t api_status_refresh_post(httpd_req_t *req)
 {
-    status_client_request_refresh();
+    status_client_refresh_now();
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     const esp_err_t err = send_json(req, o);

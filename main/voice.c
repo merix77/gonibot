@@ -752,7 +752,9 @@ static void do_play_memo_index(int index)
 
 static void do_briefing(void)
 {
-    status_snapshot_t st;
+    /* v0.4.13: 스냅샷이 2KB를 넘으므로 voice 태스크 스택(10KB)을 아끼려고 static으로 둔다.
+     *  do_briefing은 voice 태스크 한 곳에서만 호출된다. */
+    static status_snapshot_t st;
     status_client_get(&st);
     st_set_error("");
     st_set_state("playing", false);
