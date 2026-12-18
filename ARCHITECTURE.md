@@ -17,7 +17,7 @@
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
 | **"자비스" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.11: 자비스/자비쓰/자비즈/쟈비스 + 차비스/차비쓰/짜비스/사비스/샤비스 + jarvis/javis/jarbis/jervis, "자비"·"차비" 두 음절 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 3건(`/storage/memo_NNNN.wav`, v0.4.13: 4→3·여유 256KB·ENOSPC 시 오래된 메모 정리 후 재시도) |
 | **브리핑 재생 · 스피커 게인 (v0.4.13)** | `main/audio.c`, `main/app_config.h` | `audio_tts_speak()`·`audio_play_wav_url()`은 WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤 `audio_play_wav_memory()`로 재생(끊김 제거). `wav_stream_play()`·`play_tone()`에 Q8 소프트 게인(볼륨 100% ×2.4, `AUDIO_SOFT_GAIN_MAX_Q8 614`, 75% 위 소프트 니 + ±32767 클램프) |
-| **Gist 즉시 새로고침 (v0.4.13)** | `main/status_client.c`, `main/web_server.c`, `main/web/index.html` | `status_client_refresh_now()` → 폴링 태스크 즉시 깨움. 요청 시에만 `?t=<epoch>`(매번 증가) + `Cache-Control: no-cache`/`Pragma: no-cache`. 웹 `소리 · 아침 브리핑` 카드 [상태 새로고침]. `briefing_text` 1024바이트 |
+| **Gist 즉시 새로고침 (v0.4.13)** | `main/status_client.c`, `main/web_server.c`, `main/web/index.html` | `status_client_refresh_now()` → 폴링 태스크 즉시 깨움. 요청 시에만 `?t=<epoch>`(매번 증가) + `Cache-Control: no-cache`/`Pragma: no-cache`. 웹 `소리 · 아침 브리핑` 카드 [상태 새로고침]. `briefing_text` 1024바이트. **v0.4.15**: 요청 버퍼(`status_fetch_buf_t` — 스냅샷+본문 3KB)는 PSRAM 힙, `status` 태스크 스택 12KB, `status_to_json()`도 힙 — **`status_snapshot_t`를 절대 지역변수로 두지 않는다** |
 | **호출 응답 음성 캐시("네, 말씀하세요!")** | `main/voice.c`, `main/audio.c` | `wake_cache_task` → TTS 1회 → `/storage/wake_reply.wav` + PSRAM |
 | **음성 상태 표시(큰 눈 · 결과 문구 · 시계 복귀)** | `main/ui.c`, `main/eye.c` | `ui_voice_listen()`, `ui_voice_listen_done()` |
 | **공릉동 날씨 · 시간 동기화** | `main/weather.c`, `main/timesync.c` | Open-Meteo HTTPS + `Date` 헤더 백업 + SNTP |
@@ -77,3 +77,8 @@
     - `deskclock.c`의 막대는 시계 화면 레이어(`s_clock`)에 만들고, `y=80..89` · `x=115..364`(250×10) · LED 8칸(26×8, 간격 6)입니다. 배지(`y 38~74`)와 초대형 시계 잉크(`y 103~244`) 사이의 빈 띠라 겹치지 않습니다. 좌표를 옮길 때는 배지 아래 최소 6px·시계 잉크 위 최소 14px 여백을 유지하세요.
     - 40ms `lv_timer`(25fps)로 Q8 위치를 굴리고, 바뀐 칸의 `bg_color`만 바꿔 막대 영역만 `lv_obj_invalidate()`합니다. `screen_rot.c`의 전체 폭 밴드 규칙으로 매 프레임 **480×12×2 ≈ 11.5KB**만 SPI로 나갑니다 — 막대 높이(`KITT_H=10`)를 키우면 전송량이 그대로 비례해 늘어납니다.
     - 숨은 화면(큰 눈·알림 상세)에서는 `lv_obj_is_hidden` 부모 체인 확인으로 그리기를 건너뜁니다. 활발 모드는 `voice_is_active()`(녹음·변환·재생/브리핑) → `deskclock_set_lively()`로 조절합니다(평소 1.6초 1왕복·88%, 활발 0.8초 1왕복·100%).
+15. **`status_snapshot_t`는 스택에 올리지 않는다 (v0.4.15 — 무한 재부팅 원인)**:
+    - 이 구조체는 `briefing_text` 1024 + `briefing_audio_url` 200 + 미입력/납품 배열까지 **1,832바이트**입니다. v0.4.13에서 512→1024로 늘린 뒤 `fetch_once()` 지역변수로 두었더니 `status` 태스크(8KB) 프레임이 **5,672바이트**가 되어, Wi-Fi 연결 1.5초 뒤 Gist HTTPS 요청의 TLS 핸드셰이크가 스택을 넘어 부팅 직후 패닉 재부팅을 반복했습니다.
+    - 지금은 `status_client.c`의 **PSRAM 힙 버퍼**(`status_fetch_buf_t`, 첫 요청 때 `heap_caps_calloc`, PSRAM 실패 시 내부 RAM 폴백)를 폴링 태스크가 혼자 씬다. `status_task` 프레임은 **792바이트**.
+    - `web_server.c`의 `status_to_json()`처럼 httpd 태스크에서 스냅샷이 필요하면 **힙에 잡고 바로 해제**합니다. `main.c`·`voice.c`처럼 반복 호출되는 곳은 `static`(태스크 하나에서만 호출되는지 확인 후).
+    - 새 코드에서 `status_snapshot_t`·`weather` 버퍼 같은 큰 구조체를 선언할 때는 `-fstack-usage`로 프레임 크기를 확인하세요(`scratch/gonibot-check/check.sh`가 문법을 먼저 본다). 실물에서 "부팅 직후 재부팅 반복"이 나오면 맨 먼저 이 클래스를 의심합니다.

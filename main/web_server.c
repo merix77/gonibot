@@ -182,39 +182,50 @@ static esp_err_t read_json_body(httpd_req_t *req, char *body, size_t body_len);
 /* ---------- 마감·납품 알림 상태 ---------- */
 static cJSON *status_to_json(void)
 {
-    status_snapshot_t st;
-    status_client_get(&st);
+    /* v0.4.15 (긴급): 스냅샷이 1.8KB를 넘어 httpd 태스크 스택(8KB)에 올리면 위험하다.
+     *  PSRAM 힙에 잡고 다 쓰면 바로 돌려준다. (PSRAM이 막히면 내부 RAM으로 한 번 더 시도) */
+    status_snapshot_t *st = (status_snapshot_t *)heap_caps_calloc(1, sizeof(*st),
+                                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (st == NULL) {
+        st = (status_snapshot_t *)heap_caps_calloc(1, sizeof(*st), MALLOC_CAP_8BIT);
+    }
+    if (st == NULL) {
+        ESP_LOGE(TAG, "상태 스냅샷 버퍼 할당 실패");
+        return NULL;
+    }
+    status_client_get(st);
     char url[STATUS_URL_MAX];
     status_client_get_url(url, sizeof(url));
 
     cJSON *s = cJSON_CreateObject();
-    cJSON_AddBoolToObject(s, "valid", st.valid);
-    cJSON_AddBoolToObject(s, "fetching", st.fetching);
-    cJSON_AddBoolToObject(s, "last_ok", st.last_ok);
-    cJSON_AddNumberToObject(s, "last_status", st.last_status);
-    cJSON_AddStringToObject(s, "updated", st.updated);
-    cJSON_AddNumberToObject(s, "fetched", (double)st.fetched_epoch);
+    cJSON_AddBoolToObject(s, "valid", st->valid);
+    cJSON_AddBoolToObject(s, "fetching", st->fetching);
+    cJSON_AddBoolToObject(s, "last_ok", st->last_ok);
+    cJSON_AddNumberToObject(s, "last_status", st->last_status);
+    cJSON_AddStringToObject(s, "updated", st->updated);
+    cJSON_AddNumberToObject(s, "fetched", (double)st->fetched_epoch);
     cJSON_AddNumberToObject(s, "now", (double)timesync_epoch());
-    cJSON_AddStringToObject(s, "error", st.error);
+    cJSON_AddStringToObject(s, "error", st->error);
     cJSON_AddStringToObject(s, "url", url);
-    cJSON_AddNumberToObject(s, "missing_total", st.missing_total);
-    cJSON_AddNumberToObject(s, "delivery_total", st.delivery_total);
-    cJSON_AddStringToObject(s, "briefing_text", st.briefing_text);
-    cJSON_AddStringToObject(s, "briefing_audio_url", st.briefing_audio_url);
+    cJSON_AddNumberToObject(s, "missing_total", st->missing_total);
+    cJSON_AddNumberToObject(s, "delivery_total", st->delivery_total);
+    cJSON_AddStringToObject(s, "briefing_text", st->briefing_text);
+    cJSON_AddStringToObject(s, "briefing_audio_url", st->briefing_audio_url);
 
     cJSON *miss = cJSON_AddArrayToObject(s, "missing");
-    for (int i = 0; i < st.missing_count; i++) {
-        cJSON_AddItemToArray(miss, cJSON_CreateString(st.missing[i]));
+    for (int i = 0; i < st->missing_count; i++) {
+        cJSON_AddItemToArray(miss, cJSON_CreateString(st->missing[i]));
     }
     cJSON *dels = cJSON_AddArrayToObject(s, "deliveries");
-    for (int i = 0; i < st.delivery_count; i++) {
+    for (int i = 0; i < st->delivery_count; i++) {
         cJSON *it = cJSON_CreateObject();
-        cJSON_AddStringToObject(it, "date", st.deliveries[i].date);
-        cJSON_AddStringToObject(it, "client", st.deliveries[i].client);
-        cJSON_AddNumberToObject(it, "count", st.deliveries[i].count);
-        cJSON_AddNumberToObject(it, "kg", (double)st.deliveries[i].kg);
+        cJSON_AddStringToObject(it, "date", st->deliveries[i].date);
+        cJSON_AddStringToObject(it, "client", st->deliveries[i].client);
+        cJSON_AddNumberToObject(it, "count", st->deliveries[i].count);
+        cJSON_AddNumberToObject(it, "kg", (double)st->deliveries[i].kg);
         cJSON_AddItemToArray(dels, it);
     }
+    heap_caps_free(st);
     return s;
 }
 

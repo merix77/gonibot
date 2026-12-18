@@ -1,3 +1,42 @@
+## 고니봇 v0.4.15 — 🚑 긴급 수정: Wi-Fi가 붙자마자 무한 재부팅(스택 오버플로) 해결
+
+**v0.4.13 / v0.4.14를 올린 보드가 부팅 → 시계 표시 → Wi-Fi 연결(`http://172.30.1.94` 표시) → 화면 꺼짐 → 재부팅을 끝없이 반복**하던 문제를 고쳤습니다.
+사용자 제보: *"무한 반복중"* (2026-12-18 10:07 영상 — 상단 `v0.4.13`, IP가 뜬 2~3초 뒤 검은 화면 → 다시 부팅).
+
+### 원인
+
+- v0.4.13에서 `status_snapshot_t.briefing_text`를 **512 → 1024바이트**로 늘리면서 이 구조체가 **1,320 → 1,832바이트(약 1.8KB)** 가 되었습니다.
+- 그 구조체를 `fetch_once()`의 **지역변수**로 스택에 두고 있었고(`status_client.c:353`), 같은 함수에 본문 버퍼 `char body[3072]`도 있었습니다.
+  → `status` 태스크(스택 8KB, PSRAM)의 **프레임이 5,672바이트**(`-fstack-usage` 측정)로 커져, Gist HTTPS 요청의 **TLS 핸드셰이크가 남은 스택을 넘어** 패닉 재부팅.
+- Wi-Fi가 붙고 **1.5초 뒤** 폴링 요청이 시작되므로, 부팅할 때마다 **같은 자리에서** 반복되었습니다. (v0.4.11의 1.3KB 시절에는 8KB로 아슬아슬하게 버티던 여유가 512바이트 늘어나며 넘어졌습니다.)
+
+### 수정
+
+1. **`main/status_client.c` — 요청 버퍼를 스택에서 PSRAM 힙으로**
+   - `status_snapshot_t`(1.8KB)와 `char body[3072]`를 `status_fetch_buf_t`(약 4.9KB)로 묶어 **부팅 후 첫 요청 때 PSRAM에 한 번만 할당**하고 계속 재사용합니다(`heap_caps_calloc(MALLOC_CAP_SPIRAM)`, PSRAM이 막히면 내부 RAM으로 폴백).
+   - `fetch_once()`는 그 포인터만 쓰므로 **`status_task` 프레임 5,672 → 792바이트**(약 4.9KB 절감).
+   - `fetch_once()`는 `status_task` 한 곳에서만 불립니다(웹 [상태 새로고침]은 태스크를 깨우기만 함) — 버퍼 하나를 공유해도 안전합니다.
+2. **`main/status_client.c` — 태스크 스택 8KB → 12KB** (PSRAM, 실패 시 내부 RAM 폴백 유지)
+   - 큰 버퍼를 걷어낸 뒤에도 TLS 핸드셰이크가 쓸 스택을 넉넉히 남깁니다.
+3. **`main/web_server.c` — `status_to_json()`의 `status_snapshot_t`도 힙으로**
+   - httpd 태스크 스택(8KB)에 1.8KB를 올리던 것을 `heap_caps_calloc`(PSRAM → 내부 RAM 폴백) + `heap_caps_free`로 바꿨습니다. 할당 실패 시 `status` 없이 나머지 진단 값만 돌려줍니다.
+4. **전수 점검** — `status_snapshot_t`를 스택에 올리는 곳은 이제 없습니다:
+   `main.c`(LVGL 타이머, static), `voice.c`(브리핑, static), `status_client.c`(정적 `s_snap` + PSRAM 버퍼), `web_server.c`(힙), 나머지(`ui.c`·`alerts.c`·`status_client_get`)는 포인터 전달.
+5. **브리핑 자동 낭독 끄기 (사용자 요청)** — *"자동으로읽지마 잠깨니까"*. 이제 새 브리핑이 도착해도 **스스로 소리 내지 않고**, 해시만 기록한 뒤 웹 **[브리핑 듣기]** 로 들을 때 읽습니다(`BRIEF_AUTOPLAY 0`).
+
+### 확인
+
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(19개 C 파일 + CMake 소스 목록).
+- `-fstack-usage` 측정: `status_task` **5,672 → 792바이트**, `status_to_json()` **약 1.9KB → 0바이트**(힙).
+- 실물 확인 필요: 부팅 후 IP가 떠도 재부팅하지 않고 시계가 유지되는지, 5분 폴링·[상태 새로고침]이 그대로인지.
+
+### 변경 파일
+
+`VERSION`, `main/app_config.h`, `main/status_client.c`, `main/web_server.c`, `main/main.c`,
+`RELEASE_NOTES.md`, `README.md`, `ARCHITECTURE.md`, `docs/index.html`.
+
+---
+
 ## 고니봇 v0.4.14 — 전격 Z작전 키트(KITT) 빨간 스캐너 불빛
 
 탁상시계 화면의 빈 띠(알림 배지 아래 · 초대형 시계 위)에 **전격 Z작전 키트(KITT) 빨간 스캐너 불빛**을 넣었습니다.

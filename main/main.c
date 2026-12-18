@@ -118,15 +118,19 @@ static void status_timer_cb(lv_timer_t *t)
     status_client_get(&st);
     ui_set_status(&st);
 
-    /* v0.4.0: 새 아침 브리핑이 도착하면 한 번만 자동으로 읽어 준다 (해시는 NVS에 저장) */
+    /* v0.4.0: 새 아침 브리핑이 도착하면 한 번만 자동으로 읽어 준다 (해시는 NVS에 저장)
+     * v0.4.15: 사용자 요청("자동으로읽지마 잠깨니까")으로 새 브리핑이 와도 스스로 소리 내지 않는다.
+     *          해시만 기록해 두고, 웹 [브리핑 듣기](voice_play_briefing)로 들을 때 읽는다. */
     if (st.valid && (st.briefing_text[0] != '\0' || st.briefing_audio_url[0] != '\0')) {
         uint32_t h = 2166136261u;
         h = fnv1a_str(st.briefing_audio_url, h);
         h = fnv1a_str(st.briefing_text, h);
         if (h != s_brief_hash) {
-            ESP_LOGI(TAG, "새 아침 브리핑 도착 → 낭독 요청");
+            ESP_LOGI(TAG, "새 아침 브리핑 도착 → 해시 기록%s", BRIEF_AUTOPLAY ? " 후 낭독" : " (자동 낭독 없음)");
             brief_hash_save(h);
+#if BRIEF_AUTOPLAY
             voice_play_briefing();
+#endif
         }
     }
 

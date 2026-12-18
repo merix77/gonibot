@@ -42,6 +42,40 @@ static TaskHandle_t s_task = NULL;
 static char s_url[STATUS_URL_MAX];
 static bool s_started = false;
 
+/* v0.4.15 (긴급): 요청 한 번에 쓰는 큰 버퍼(스냅샷 약 1.8KB + 본문 3KB)를 태스크 스택이 아니라
+ *  PSRAM 힙에 둔다.
+ *  v0.4.13에서 briefing_text를 512→1024바이트로 늘린 뒤로는 이 지역 변수들이 모두 스택에 오르면
+ *  status 태스크 프레임이 5.6KB를 넘어, Wi-Fi가 붙은 1.5초 뒤 Gist 요청의 TLS 핸드셰이크가
+ *  스택(8KB)을 넘겨 패닉 재부팅을 반복했다. (v0.4.14까지 status_client.c:353, web_server.c:185)
+ *  fetch_once()는 status_task 한 곳에서만 불리므로(웹 [새로고침]은 태스크를 깨우기만 한다)
+ *  버퍼 하나를 만들어 계속 재사용한다. */
+typedef struct {
+    status_snapshot_t snap;
+    char body[BODY_MAX];
+} status_fetch_buf_t;
+
+static status_fetch_buf_t *s_fbuf = NULL;
+
+static status_fetch_buf_t *fetch_buf_get(void)
+{
+    if (s_fbuf == NULL) {
+        bool in_psram = true;
+        s_fbuf = (status_fetch_buf_t *)heap_caps_calloc(1, sizeof(*s_fbuf),
+                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_fbuf == NULL) {
+            in_psram = false;
+            s_fbuf = (status_fetch_buf_t *)calloc(1, sizeof(*s_fbuf));
+        }
+        if (s_fbuf != NULL) {
+            ESP_LOGI(TAG, "요청 버퍼 %u바이트 준비 (%s)", (unsigned)sizeof(*s_fbuf),
+                     in_psram ? "PSRAM" : "내부RAM");
+        } else {
+            ESP_LOGE(TAG, "요청 버퍼 %u바이트 할당 실패", (unsigned)sizeof(*s_fbuf));
+        }
+    }
+    return s_fbuf;
+}
+
 /* UTF-8 문자열을 cap 바이트 안에 안전하게 복사 (멀티바이트 글자를 반 토막 내지 않는다) */
 static void copy_utf8(char *dst, size_t cap, const char *src)
 {
@@ -298,12 +332,20 @@ static bool fetch_once(void)
     snprintf(full, sizeof(full), "%s%ct=%lu", url, (strchr(url, '?') != NULL) ? '&' : '?', bust);
     const time_t now = now_t;
 
-    char body[BODY_MAX];
+    /* v0.4.15: 본문·스냅샷 버퍼는 PSRAM 힙(status_fetch_buf_t)에 있다 — 스택에 올리지 않는다 */
+    status_fetch_buf_t *fb = fetch_buf_get();
+    char *body = (fb != NULL) ? fb->body : NULL;
+    const int body_cap = (fb != NULL) ? (int)sizeof(fb->body) : 0;
     int len = 0;
     int status = 0;
     char errmsg[64] = "";
     status_hdr_t hdr;
     memset(&hdr, 0, sizeof(hdr));
+
+    if (body == NULL) { /* v0.4.15: PSRAM·내부RAM 모두에서 버퍼를 못 잡은 경우 */
+        snprintf(errmsg, sizeof(errmsg), "요청 버퍼 없음");
+        goto done;
+    }
 
     esp_http_client_config_t cfg = {
         .url = full,
@@ -334,8 +376,8 @@ static bool fetch_once(void)
     if (status == 200 && hdr.date[0] != '\0' && !timesync_valid()) {
         timesync_set_from_http_date(hdr.date);
     }
-    while (len < (int)sizeof(body) - 1) {
-        const int r = esp_http_client_read(cli, body + len, (int)sizeof(body) - 1 - len);
+    while (len < body_cap - 1) {
+        const int r = esp_http_client_read(cli, body + len, body_cap - 1 - len);
         if (r <= 0) {
             break;
         }
@@ -350,8 +392,8 @@ static bool fetch_once(void)
         goto done;
     }
 
-    status_snapshot_t tmp;
-    if (!parse_status_json(body, &tmp)) {
+    status_snapshot_t *tmp = &fb->snap; /* v0.4.15: 스택 지역변수 → PSRAM 버퍼 */
+    if (!parse_status_json(body, tmp)) {
         snprintf(errmsg, sizeof(errmsg), "JSON 해석 실패");
         goto done;
     }
@@ -359,7 +401,7 @@ static bool fetch_once(void)
     if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
         const uint32_t gen = s_snap.gen + 1;
         const bool fetching = s_snap.fetching;
-        s_snap = tmp;
+        s_snap = *tmp;
         s_snap.gen = gen;
         s_snap.fetching = fetching;
         s_snap.last_ok = true;
@@ -368,8 +410,8 @@ static bool fetch_once(void)
         s_snap.error[0] = '\0';
         xSemaphoreGive(s_mtx);
     }
-    ESP_LOGI(TAG, "알림 갱신: 미입력 %d개, 납품 %d건 (%s)", tmp.missing_total, tmp.delivery_total,
-             tmp.updated[0] != '\0' ? tmp.updated : "-");
+    ESP_LOGI(TAG, "알림 갱신: 미입력 %d개, 납품 %d건 (%s)", tmp->missing_total, tmp->delivery_total,
+             tmp->updated[0] != '\0' ? tmp->updated : "-");
     return true;
 
 done:
@@ -442,13 +484,15 @@ void status_client_start(void)
     memset(&s_snap, 0, sizeof(s_snap));
     ESP_LOGI(TAG, "알림 폴링 시작 (5분마다): %.80s", s_url);
 
-    /* v0.4.6: 내부 SRAM 절약 — 알림 폴링 태스크는 플래시(NVS/SPIFFS)를 쓰지 않으므로 스택 8KB를 PSRAM에 둔다.
-       (NVS 읽기 url_load()는 여기 메인 태스크에서 이미 끝난다.) 실패하면 내부 RAM으로 폴백한다. */
-    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(status_task, "status", 8192, NULL, 3, &s_task,
+    /* v0.4.6: 내부 SRAM 절약 — 알림 폴링 태스크는 플래시(NVS/SPIFFS)를 쓰지 않으므로 스택을 PSRAM에 둔다.
+       (NVS 읽기 url_load()는 여기 메인 태스크에서 이미 끝난다.) 실패하면 내부 RAM으로 폴백한다.
+       v0.4.15: 8KB → 12KB. 큰 지역 버퍼는 PSRAM 힙으로 옮겼지만, HTTPS(TLS) 핸드셰이크가
+       요청 중에만 쓰는 스택까지 넉넉히 남기기 위해서다. */
+    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(status_task, "status", 12288, NULL, 3, &s_task,
                                                     tskNO_AFFINITY,
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (tr != pdPASS) {
-        tr = xTaskCreate(status_task, "status", 8192, NULL, 3, &s_task);
+        tr = xTaskCreate(status_task, "status", 12288, NULL, 3, &s_task);
     }
     if (tr != pdPASS) {
         ESP_LOGE(TAG, "알림 태스크 생성 실패");

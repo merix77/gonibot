@@ -2,8 +2,12 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.14"
+#define FW_VERSION "0.4.15"
 #endif
+
+/* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
+ *  웹 [브리핑 듣기]·음성 명령으로만 들린다. 다시 자동 낭독을 쓰려면 1로 바꾼다. */
+#define BRIEF_AUTOPLAY 0
 
 #define FW_NAME "고니봇"
 

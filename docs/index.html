@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.4.14</div>
+    <div class="tag" id="ver">v0.4.15</div>
   </header>
 
   <div class="card">
@@ -61,6 +61,20 @@
   </div>
 
   <div class="card">
+    <h2>v0.4.15 긴급 수정 — Wi-Fi 연결 직후 무한 재부팅 해결</h2>
+    <ul>
+      <li><b>증상</b>: v0.4.13·v0.4.14에서 부팅 → 시계 → Wi-Fi 연결(IP 표시) → 화면 꺼짐 → 다시 부팅을 끝없이 반복했습니다.</li>
+      <li><b>원인</b>: v0.4.13에서 브리핑 글자 한도를 512→1024바이트로 늘리며 <code>status_snapshot_t</code>가 <b>1,832바이트</b>로 커졌는데, 그 구조체와 본문 버퍼 3KB를 요청 함수의 <b>지역변수(스택)</b>로 두고 있어 <code>status</code> 태스크 프레임이 <b>5,672바이트</b>가 되었고, Wi-Fi가 붙은 1.5초 뒤 Gist HTTPS 요청의 <b>TLS 핸드셰이크가 스택(8KB)을 넘어</b> 패닉했습니다.</li>
+      <li><b>수정</b>: 요청 본문·스냅샷을 <b>PSRAM 힙</b>(<code>status_fetch_buf_t</code>)으로 옴기고, <code>status</code> 태스크 스택을 <b>8KB → 12KB</b>로, 웹 API(<code>status_to_json</code>)의 스냅샷도 <b>힙 할당/해제</b>로 바꿨습니다 — <code>status_task</code> 프레임 <b>5,672 → 792바이트</b>.</li>
+      <li><b>브리핑 자동 낭독 끔</b>: 새 브리핑이 도착해도 스스로 소리 내지 않고, 웹 <b>[브리핑 듣기]</b> 로만 읽습니다(<code>BRIEF_AUTOPLAY 0</code>).</li>
+      <li>계속 유지: v0.4.14의 <b>KITT 빨간 스캐너 불빛</b>, v0.4.13의 브리핑 끊김 제거 · 스피커 소리 2배(×2.4) · 메모 ENOSPC 해결 · 상태 즉시 새로고침, v0.4.12의 시계 화면 작은 눈 제거 + 초대형 시계(184px), v0.4.11의 “차비스” 인식·적응형 VAD, v0.4.10의 호출어 “자비스”, v0.4.7의 자동 회전.</li>
+    </ul>
+    <div class="warn">
+      <b>v0.4.13·v0.4.14에서 무한 재부팅 중인 보드:</b> 재부팅하는 동안에는 웹페이지가 몇 초만 열리므로, 아래 <b>USB 설치(웹 플래셔)</b>로 한 번만 올려 주세요. 그 뒤부터는 원클릭 OTA가 정상 동작합니다.
+    </div>
+  </div>
+
+  <div class="card">
     <h2>v0.4.14 전격 Z작전 키트(KITT) 빨간 스캐너 불빛</h2>
     <ul>
       <li><b>KITT 스캐너 불빛</b>: 탁상시계 화면의 빈 띠(알림 배지 아래 · 초대형 시계 위, <code>y 80~89</code>)에 <b>둥근 LED 8칸 빨간 스캐너</b>(가운데 폭 250px, 어두운 붉은 막대 <code>#220404</code>).</li>
@@ -70,7 +84,7 @@
       <li>계속 유지: v0.4.13의 <b>브리핑 끊김 제거 · 스피커 소리 2배(×2.4) · 메모 ENOSPC 해결 · 상태 즉시 새로고침</b>, v0.4.12의 시계 화면 작은 눈 제거 + 초대형 시계(184px), v0.4.11의 “차비스” 인식·적응형 VAD, v0.4.10의 호출어 “자비스”, v0.4.7의 자동 회전.</li>
     </ul>
     <div class="warn">
-      <b>v0.4.0~v0.4.13에서 업데이트:</b> 웹페이지의 <b>GitHub 최신 버전으로 업데이트</b> 버튼 한 번이면 됩니다.<br>
+      <b>v0.4.0~v0.4.14에서 업데이트:</b> 웹페이지의 <b>GitHub 최신 버전으로 업데이트</b> 버튼 한 번이면 됩니다.<br>
       v0.1.0~v0.3.0에서 원클릭 OTA가 실패하는 보드는 아래 USB 설치(웹 플래셔)로 한 번 올려 주세요. 그 뒤부터는 원클릭 OTA가 정상 동작합니다.
     </div>
   </div>
@@ -125,7 +139,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.4.14 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.4.15 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 
