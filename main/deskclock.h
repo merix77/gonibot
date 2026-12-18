@@ -17,3 +17,7 @@ void deskclock_set_note(const char *note);
 
 /* 기본 안내줄에 쓸 IP (없으면 ""), SoftAP 설정 중이면 setup=true */
 void deskclock_set_link(const char *ip, bool setup);
+
+/* v0.4.14: KITT 스캐너 불빛을 활발하게(더 밝고 빠르게 — 브리핑 낭독·음성 처리 중).
+ * LVGL 락 없이 불리언만 바꾸므로 어느 태스크에서 불러도 된다. */
+void deskclock_set_lively(bool lively);

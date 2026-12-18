@@ -3,6 +3,7 @@
  *
  *   상단 상태줄: OK / v0.4.12 / 배터리 %      (ui.c가 그림, y 10~30)
  *   그 아래     : 알림 배지 알약               (alerts.c가 그림, y 38~74)
+ *   그 아래     : KITT 빨간 스캐너 불빛        (v0.4.14, y 80~89, 8칸 LED 왕복)
  *   중앙        : 초대형 디지털 시계 HH:MM (KST, 184px 글리프 잉크 y 103~244)
  *   그 아래     : 12월 18일 금요일              (y 294~316)
  *   그 아래     : 공릉동 3°C · 흐림             (y 364~385)
@@ -11,8 +12,16 @@
  * v0.4.12: 작은 눈(eye.c mini, y 88~152)을 시계 화면에서 뺐다. 침대에서 안 보인다는
  * 요청에 따라 그 자리를 시계에 내주고 140px → 184px로 키웠다(터치·"자비스"로 큰 눈을
  * 깨우는 동작은 ui.c가 그대로 맡는다).
- * 좌표는 480x480 AMOLED 배치(미리보기 gonibot_v0412_preview.png)에 맞춘 값이다.
+ * 좌표는 480x480 AMOLED 배치(미리보기 gonibot_v0414_kitt_preview.png)에 맞춘 값이다.
  * 폰트는 한글이 들어 있는 main/fonts 아래 C 파일을 쓴다.
+ *
+ * v0.4.14: 전격 Z작전 키트(KITT) 빨간 스캐너 불빛 — 배지(y 38~74) 아래·시계 잉크(y 103) 위의
+ * 빈 띠 y=80~89(배지와 6px, 시계 잉크와 14px 여백)에 250×10 둥근 막대(중앙 x=115~364)와
+ * 26×8 둥근 LED 8칸(간격 6px)을 둔다. 밝은 머리(#FF6666 코어 → #FF1E1E)가 왼쪽↔오른쪽으로
+ * 약 1.6초에 1왕복하며 지나간 자리 2~3칸에 점점 어두워지는 빨간 꼬리를 남긴다(25fps, 40ms).
+ * 이 막대는 시계 화면 레이어(s_clock) 안에만 있어 큰 눈·알림 상세 화면에서는 보이지 않는다.
+ * screen_rot.c의 무효화 규칙으로 갱신 밴드는 가로 480px가 되므로, 띠 높이를 10px로 얇게
+ * 유지한다(프레임당 480×12×2 ≈ 11.5KB 전송).
  */
 #include "deskclock.h"
 
@@ -47,10 +56,34 @@ static const char *TAG = "clock";
 #define COLOR_WEATHER 0xAFC8E8
 #define COLOR_HINT    0x6E6E78
 
+/* v0.4.14: KITT 스캐너 (배지 아래 y 80~89 · 시계 잉크 y 103 위, 가운데 정렬) */
+#define KITT_X        115
+#define KITT_Y        80
+#define KITT_W        250
+#define KITT_H        10
+#define KITT_SEG_N    8
+#define KITT_SEG_W    26
+#define KITT_SEG_H    8
+#define KITT_SEG_GAP  6
+#define KITT_TICK_MS  40
+#define KITT_MAX_POS  ((KITT_SEG_N - 1) * 256) /* Q8 고정소수점 0..7칸 */
+#define KITT_STEP_CALM   90                     /* 3584/40 → 약 1.6초에 1왕복 */
+#define KITT_STEP_LIVELY 180                    /* 약 0.8초에 1왕복 */
+#define KITT_COL_OFF  0x220404
+#define KITT_COL_RED  0xFF1E1E
+#define KITT_COL_CORE 0xFF6666
+
 static lv_obj_t *s_lbl_clock;
 static lv_obj_t *s_lbl_date;
 static lv_obj_t *s_lbl_weather;
 static lv_obj_t *s_lbl_hint;
+
+static lv_obj_t *s_kitt_bar;
+static lv_obj_t *s_kitt_seg[KITT_SEG_N];
+static uint32_t s_kitt_col[KITT_SEG_N];
+static int32_t s_kitt_pos; /* Q8 (1칸 = 256) */
+static int8_t s_kitt_dir = 1;
+static bool s_kitt_lively = false;
 
 static char s_last_clock[8];
 static char s_last_date[40];
@@ -71,6 +104,114 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
     lv_obj_set_style_text_letter_space(lbl, 0, 0);
     lv_obj_set_clickable(lbl, false);
     return lbl;
+}
+
+/* ---------- v0.4.14 KITT 스캐너 불빛 ---------- */
+
+static uint32_t kitt_lerp_color(uint32_t a, uint32_t b, int t) /* t 0..256 */
+{
+    const int ar = (int)((a >> 16) & 0xFF), ag = (int)((a >> 8) & 0xFF), ab = (int)(a & 0xFF);
+    const int br = (int)((b >> 16) & 0xFF), bg = (int)((b >> 8) & 0xFF), bb = (int)(b & 0xFF);
+    const int r = ar + ((br - ar) * t) / 256;
+    const int g = ag + ((bg - ag) * t) / 256;
+    const int bl = ab + ((bb - ab) * t) / 256;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
+}
+
+/* 밝기 b(0..256) → LED 색: 어두운 바탕(#220404) → 빨강(#FF1E1E), 아주 밝은 머리는 코어(#FF6666) */
+static uint32_t kitt_seg_color(int b)
+{
+    if (b <= 0) {
+        return KITT_COL_OFF;
+    }
+    uint32_t c = kitt_lerp_color(KITT_COL_OFF, KITT_COL_RED, b);
+    if (b > 192) {
+        c = kitt_lerp_color(c, KITT_COL_CORE, (b - 192) * 4);
+    }
+    return c;
+}
+
+/* 지금 위치(s_kitt_pos)로 8칸 밝기를 계산해 바뀐 칸만 색을 바꾸고 막대를 무효화한다.
+ * 머리 한 칸(dist ≤ 0.65칸)은 가득, 꼬리는 진행 반대쪽으로 2.6칸(활발할 때 3.2칸)에 걸쳐 (1-x)^2. */
+static void kitt_draw(bool force)
+{
+    if (s_kitt_bar == NULL) {
+        return;
+    }
+    const int32_t tail_len = s_kitt_lively ? 819 : 666; /* 3.2칸 / 2.6칸 (Q8) */
+    bool changed = false;
+
+    for (int i = 0; i < KITT_SEG_N; i++) {
+        const int32_t center = i * 256;
+        int32_t dist = s_kitt_pos - center;
+        if (dist < 0) {
+            dist = -dist;
+        }
+        int b;
+        if (dist <= 166) { /* 0.65칸 */
+            b = 256;
+        } else {
+            const bool behind = (s_kitt_dir > 0) ? (center < s_kitt_pos) : (center > s_kitt_pos);
+            if (!behind) {
+                b = 0;
+            } else {
+                const int32_t xq = ((dist - 166) * 256) / tail_len;
+                if (xq >= 256) {
+                    b = 0;
+                } else {
+                    const int32_t rem = 256 - xq;
+                    b = (int)((rem * rem) / 256);
+                }
+            }
+        }
+        if (!s_kitt_lively) {
+            b = (b * 225) / 256; /* 평소에는 88% 밝기로 차분하게 */
+        }
+        const uint32_t col = kitt_seg_color(b);
+        if (force || col != s_kitt_col[i]) {
+            s_kitt_col[i] = col;
+            lv_obj_set_style_bg_color(s_kitt_seg[i], lv_color_hex(col), 0);
+            changed = true;
+        }
+    }
+    if (changed) {
+        lv_obj_invalidate(s_kitt_bar);
+    }
+}
+
+/* 큰 눈·알림 상세 화면에서는 s_clock 레이어가 숨겨지므로 그동안은 그리지 않는다 */
+static bool obj_shown_in_tree(const lv_obj_t *o)
+{
+    while (o != NULL) {
+        if (lv_obj_is_hidden(o)) {
+            return false;
+        }
+        o = lv_obj_get_parent(o);
+    }
+    return true;
+}
+
+static void kitt_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_kitt_bar == NULL || !obj_shown_in_tree(s_kitt_bar)) {
+        return;
+    }
+    const int32_t step = s_kitt_lively ? KITT_STEP_LIVELY : KITT_STEP_CALM;
+    s_kitt_pos += (int32_t)s_kitt_dir * step;
+    if (s_kitt_pos >= KITT_MAX_POS) {
+        s_kitt_pos = 2 * KITT_MAX_POS - s_kitt_pos;
+        s_kitt_dir = -1;
+    } else if (s_kitt_pos <= 0) {
+        s_kitt_pos = -s_kitt_pos;
+        s_kitt_dir = 1;
+    }
+    if (s_kitt_pos < 0) {
+        s_kitt_pos = 0;
+    } else if (s_kitt_pos > KITT_MAX_POS) {
+        s_kitt_pos = KITT_MAX_POS;
+    }
+    kitt_draw(false);
 }
 
 void deskclock_init(lv_obj_t *parent)
@@ -94,6 +235,39 @@ void deskclock_init(lv_obj_t *parent)
     lv_label_set_text(s_lbl_hint, "");
     lv_obj_align(s_lbl_hint, LV_ALIGN_BOTTOM_MID, 0, Y_HINT);
 
+    /* v0.4.14: KITT 스캐너 — 어두운 붉은 바탕 막대 + 둥근 LED 8칸 */
+    s_kitt_bar = lv_obj_create(parent);
+    lv_obj_set_scrollable(s_kitt_bar, false);
+    lv_obj_set_clickable(s_kitt_bar, false);
+    lv_obj_set_style_radius(s_kitt_bar, KITT_H / 2, 0);
+    lv_obj_set_style_bg_color(s_kitt_bar, lv_color_hex(KITT_COL_OFF), 0);
+    lv_obj_set_style_bg_opa(s_kitt_bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_kitt_bar, 0, 0);
+    lv_obj_set_style_pad_all(s_kitt_bar, 0, 0);
+    lv_obj_set_style_shadow_width(s_kitt_bar, 0, 0);
+    lv_obj_set_size(s_kitt_bar, KITT_W, KITT_H);
+    lv_obj_set_pos(s_kitt_bar, KITT_X, KITT_Y);
+    for (int i = 0; i < KITT_SEG_N; i++) {
+        lv_obj_t *seg = lv_obj_create(s_kitt_bar);
+        lv_obj_set_scrollable(seg, false);
+        lv_obj_set_clickable(seg, false);
+        lv_obj_set_style_radius(seg, 4, 0);
+        lv_obj_set_style_bg_color(seg, lv_color_hex(KITT_COL_OFF), 0);
+        lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(seg, 0, 0);
+        lv_obj_set_style_pad_all(seg, 0, 0);
+        lv_obj_set_style_shadow_width(seg, 0, 0);
+        lv_obj_set_size(seg, KITT_SEG_W, KITT_SEG_H);
+        lv_obj_set_pos(seg, i * (KITT_SEG_W + KITT_SEG_GAP), 1);
+        s_kitt_seg[i] = seg;
+        s_kitt_col[i] = KITT_COL_OFF;
+    }
+    s_kitt_pos = 0;
+    s_kitt_dir = 1;
+    s_kitt_lively = false;
+    kitt_draw(true);
+    lv_timer_create(kitt_timer_cb, KITT_TICK_MS, NULL);
+
     s_last_clock[0] = '\0';
     s_last_date[0] = '\0';
     s_last_weather[0] = '\0';
@@ -116,6 +290,11 @@ void deskclock_set_link(const char *ip, bool setup)
     snprintf(s_ip, sizeof(s_ip), "%s", (ip == NULL) ? "" : ip);
     s_setup = setup;
     s_last_hint[0] = '\0';
+}
+
+void deskclock_set_lively(bool lively)
+{
+    s_kitt_lively = lively;
 }
 
 /* 하단 줄: OTA 같은 임시 안내 > 설정 모드 안내 > 터치 안내 ↔ IP 순환 */

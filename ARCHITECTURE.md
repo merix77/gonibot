@@ -13,7 +13,7 @@
 | **자동 회전 방향·각도 매핑** | `main/autorot.c`, `main/qmi8658.c` | 정방향 `ay ≈ +1.0g → 0°` (v0.4.7 실측 보정) |
 | **화면 회전·DMA 전송·캐시 동기화** | `main/screen_rot.c` | 부팅 시 48KB 내부 DMA 버퍼 영구 확보, `auto_rot2` NVS |
 | **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 큰 눈(터치·"자비스") — v0.4.12부터 시계 화면에는 눈이 없다 |
-| **탁상시계 · 날짜 · 날씨 · 하단 IP 줄** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184` |
+| **탁상시계 · 날짜 · 날씨 · 하단 IP 줄 · KITT 스캐너** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184`, v0.4.14 KITT 빨간 LED 막대(`KITT_Y=80`, 250×10, 8칸, 40ms 타이머) |
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
 | **"자비스" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.11: 자비스/자비쓰/자비즈/쟈비스 + 차비스/차비쓰/짜비스/사비스/샤비스 + jarvis/javis/jarbis/jervis, "자비"·"차비" 두 음절 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 3건(`/storage/memo_NNNN.wav`, v0.4.13: 4→3·여유 256KB·ENOSPC 시 오래된 메모 정리 후 재시도) |
 | **브리핑 재생 · 스피커 게인 (v0.4.13)** | `main/audio.c`, `main/app_config.h` | `audio_tts_speak()`·`audio_play_wav_url()`은 WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤 `audio_play_wav_memory()`로 재생(끊김 제거). `wav_stream_play()`·`play_tone()`에 Q8 소프트 게인(볼륨 100% ×2.4, `AUDIO_SOFT_GAIN_MAX_Q8 614`, 75% 위 소프트 니 + ±32767 클램프) |
@@ -73,3 +73,7 @@
    - 문턱은 `noise_rms × VOICE_VAD_NOISE_MULT(3) + VOICE_VAD_NOISE_ADD(40)`, 최소 `VOICE_VAD_MIN_RMS(200)`입니다. 별도 설정 없이 장소가 바뀌면 몇 초 안에 따라갑니다.
    - 집 실측 유휴 `mic_rms 17`(peak 31) → 문턱 200, 가게 바탕 소음 200 → 문턱 640. `noise_rms`는 발화가 아닌 프레임에서만 `(n×63 + rms) >> 6`으로 갱신합니다.
    - 조용한 방에선 후보가 늘어 Whisper 호출이 늘 수 있으니, `VOICE_STT_MIN_PEAK`(220)·`WAKE_COOLDOWN_MS`(800)로 과금을 막습니다. 값을 더 낮추면 API 사용료와 오탐이 함께 늘어납니다.
+14. **KITT 스캐너 불빛 (v0.4.14)**:
+    - `deskclock.c`의 막대는 시계 화면 레이어(`s_clock`)에 만들고, `y=80..89` · `x=115..364`(250×10) · LED 8칸(26×8, 간격 6)입니다. 배지(`y 38~74`)와 초대형 시계 잉크(`y 103~244`) 사이의 빈 띠라 겹치지 않습니다. 좌표를 옮길 때는 배지 아래 최소 6px·시계 잉크 위 최소 14px 여백을 유지하세요.
+    - 40ms `lv_timer`(25fps)로 Q8 위치를 굴리고, 바뀐 칸의 `bg_color`만 바꿔 막대 영역만 `lv_obj_invalidate()`합니다. `screen_rot.c`의 전체 폭 밴드 규칙으로 매 프레임 **480×12×2 ≈ 11.5KB**만 SPI로 나갑니다 — 막대 높이(`KITT_H=10`)를 키우면 전송량이 그대로 비례해 늘어납니다.
+    - 숨은 화면(큰 눈·알림 상세)에서는 `lv_obj_is_hidden` 부모 체인 확인으로 그리기를 건너뜁니다. 활발 모드는 `voice_is_active()`(녹음·변환·재생/브리핑) → `deskclock_set_lively()`로 조절합니다(평소 1.6초 1왕복·88%, 활발 0.8초 1왕복·100%).

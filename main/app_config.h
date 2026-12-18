@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.13"
+#define FW_VERSION "0.4.14"
 #endif
 
 #define FW_NAME "고니봇"

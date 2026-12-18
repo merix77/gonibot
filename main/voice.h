@@ -44,6 +44,8 @@ typedef struct {
 
 void voice_init(void);
 void voice_get_status(voice_status_t *out);
+/* v0.4.14: 녹음·변환·재생(브리핑 포함) 중인지 가벼운 상태 읽기 — KITT 스캐너 활성 판정용 */
+bool voice_is_active(void);
 
 bool voice_record_start(int max_sec); /* 0이면 최대 10초 */
 bool voice_record_stop(void);

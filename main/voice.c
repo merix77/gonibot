@@ -195,6 +195,21 @@ void voice_get_status(voice_status_t *out)
     snprintf(out->memo_error, sizeof(out->memo_error), "%s", memo_store_last_error());
 }
 
+/* v0.4.14: 브리핑 낭독·음성 처리 중이면 KITT 스캐너를 더 밝고 빠르게 — SPIFFS 조희 없이 상태만 읽는다 */
+bool voice_is_active(void)
+{
+    if (s_recording) {
+        return true;
+    }
+    bool active = false;
+    if (s_st_mtx != NULL && xSemaphoreTake(s_st_mtx, pdMS_TO_TICKS(5)) == pdTRUE) {
+        active = (strcmp(s_status.state, "playing") == 0) ||
+                 (strcmp(s_status.state, "transcribing") == 0);
+        xSemaphoreGive(s_st_mtx);
+    }
+    return active;
+}
+
 /* ---------- 큐 ---------- */
 
 static bool send_cmd(int cmd, int arg)
