@@ -17,7 +17,9 @@
  */
 
 /* 시계 레이어에 배지 3개(미입력·납품·OK)를, 알림 레이어에 상세 화면을 만든다.
- * badge_cb는 배지(알약)를 눌렀을 때 부를 LV_EVENT_PRESSED 콜백이다. */
+ * badge_cb는 배지(알약)를 눌렀을 때(LV_EVENT_CLICKED) 부를 콜백이고, user_data로 어느 배지인지
+ * 받는다: 0 = 매출 마감 미입력(왼쪽) · 1 = 오늘/내일 납품(오른쪽) · 2 = 오늘 일정 OK. (v0.6.0)
+ * 배지 터치 영역은 바깥 4px까지 늘린 44px 높이다. */
 void alerts_init(lv_obj_t *clock_layer, lv_obj_t *alert_layer, lv_event_cb_t badge_cb);
 
 /* 스냅샷을 반영해 배지와 상세 화면을 갱신한다 (1초마다 불러도 부담 없음) */

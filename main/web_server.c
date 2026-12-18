@@ -211,6 +211,15 @@ static cJSON *status_to_json(void)
     cJSON_AddNumberToObject(s, "delivery_total", st->delivery_total);
     cJSON_AddStringToObject(s, "briefing_text", st->briefing_text);
     cJSON_AddStringToObject(s, "briefing_audio_url", st->briefing_audio_url);
+    /* v0.6.0: 피클 명령 전달용 ntfy 토픽 (지금 쓰는 값 + 출처 nvs/gist) */
+    {
+        char ntfy_eff[NTFY_TOPIC_BUF];
+        char ntfy_src[8];
+        status_client_get_ntfy_topic_info(ntfy_eff, sizeof(ntfy_eff), ntfy_src, sizeof(ntfy_src));
+        cJSON_AddStringToObject(s, "ntfy_topic", ntfy_eff);
+        cJSON_AddStringToObject(s, "ntfy_source", ntfy_src);
+    }
+    cJSON_AddStringToObject(s, "ntfy_gist_topic", st->ntfy_topic);
 
     cJSON *miss = cJSON_AddArrayToObject(s, "missing");
     for (int i = 0; i < st->missing_count; i++) {
@@ -279,6 +288,37 @@ static esp_err_t api_status_url_post(httpd_req_t *req)
     char cur[STATUS_URL_MAX];
     status_client_get_url(cur, sizeof(cur));
     cJSON_AddStringToObject(o, "url", cur);
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
+/* POST /api/ntfy_topic  {"topic":"..."}  (빈 문자열이면 NVS 오버라이드 삭제 → Gist ntfy_topic 사용). v0.6.0 */
+static esp_err_t api_ntfy_topic_post(httpd_req_t *req)
+{
+    char body[256];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    const cJSON *jt = cJSON_GetObjectItemCaseSensitive(root, "topic");
+    const char *topic = (cJSON_IsString(jt) && jt->valuestring != NULL) ? jt->valuestring : "";
+    const bool ok = status_client_set_ntfy_topic(topic);
+    cJSON_Delete(root);
+
+    char eff[NTFY_TOPIC_BUF];
+    char src[8];
+    status_client_get_ntfy_topic_info(eff, sizeof(eff), src, sizeof(src));
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddStringToObject(o, "ntfy_topic", eff);
+    cJSON_AddStringToObject(o, "ntfy_source", src);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "topic must be 1~64 chars of letters, digits, - or _ (or https://ntfy.sh/<topic>)");
+    }
     const esp_err_t err = send_json(req, o);
     cJSON_Delete(o);
     return err;
@@ -367,6 +407,11 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "vol", audio_volume_get());
     cJSON_AddBoolToObject(o, "oai_key_set", oai_key_is_set());
     cJSON_AddBoolToObject(o, "hotword", voice_hotword_get());
+    {
+        char ntfy_eff[NTFY_TOPIC_BUF];
+        status_client_get_ntfy_topic(ntfy_eff, sizeof(ntfy_eff));
+        cJSON_AddBoolToObject(o, "ntfy_topic_set", ntfy_eff[0] != '\0'); /* v0.6.0: 피클 명령 토픽 설정됨 */
+    }
     cJSON_AddItemToObject(o, "status", status_to_json());
 
     {
@@ -1109,6 +1154,7 @@ void web_server_start(void)
         {.uri = "/api/status", .method = HTTP_GET, .handler = api_status_get},
         {.uri = "/api/status/refresh", .method = HTTP_POST, .handler = api_status_refresh_post},
         {.uri = "/api/status/url", .method = HTTP_POST, .handler = api_status_url_post},
+        {.uri = "/api/ntfy_topic", .method = HTTP_POST, .handler = api_ntfy_topic_post},
         {.uri = "/api/rotate", .method = HTTP_POST, .handler = api_rotate_post},
         {.uri = "/api/autorot", .method = HTTP_POST, .handler = api_autorot_post},
         {.uri = "/api/volume", .method = HTTP_POST, .handler = api_volume_post},

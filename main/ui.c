@@ -4,11 +4,11 @@
  *   큰 눈 모드: v0.1.0처럼 화면 가득 큰 눈 2개 + 터치마다 표정
  *   알림 상세 : 미입력 매출·예정 납품 내역 (배지를 누르면 열림)
  *
- * - 시계 모드에서 배지를 누르면 알림 상세, 그 밖을 누르면 큰 눈 모드로 깨어난다.
- *   (v0.4.12: 시계 화면의 작은 눈을 없애고 그 자리를 시계에 내줬다. 터치·"아리야"로
- *    큰 눈이 깨어나는 동작은 그대로다.)
- * - 큰 눈 모드·알림 상세에서 10초 동안 터치가 없으면 시계 모드로 돌아간다.
- * - 알림 상세에서 화면을 누르면 바로 시계 모드로 돌아간다.
+ * - v0.6.0: 시계 화면 터치로는 큰 눈으로 넘어가지 않는다. 큰 눈은 "아리야" 호출(voice.c → ui_voice_listen)이나
+ *   웹 [큰 눈 모드] 버튼으로만 깨어난다. 상단 알약 배지를 누르면 바로 그 화면으로 간다 —
+ *   왼쪽(마감 미입력) → 퇴근 전 마감 체크, 오른쪽(오늘/내일 납품)·OK → 알림 상세. (v0.5.0의 [마감 체크] 버튼 제거)
+ * - 큰 눈 모드·알림 상세·마감 체크에서 10초 동안 터치가 없으면 시계 모드로 돌아간다.
+ * - 알림 상세·마감 체크에서 항목 바깥을 누르면 바로 시계 모드로 돌아간다.
  * - 상단 상태줄(OK/SETUP, 버전, 배터리)은 모든 모드에서 보인다.
  */
 #include "ui.h"
@@ -46,7 +46,7 @@ static lv_obj_t *s_lbl_ver;
 static lv_obj_t *s_listen_lbl; /* 큰 눈 모드 아래 음성 상태 문구 (v0.4.0) */
 static lv_obj_t *s_heard_lbl;  /* v0.5.0: 즉석 음성 비서 — 들은 말 (화면 위쪽 작은 회색 줄) */
 static lv_obj_t *s_rec_btn;    /* 시계 화면 [녹음] 버튼 (v0.4.0) */
-static lv_obj_t *s_check_btn;  /* v0.5.0: 시계 화면 [마감 체크] 버튼 */
+/* v0.6.0: 시계 화면 오른쪽 아래 [마감 체크] 버튼(s_check_btn)은 없앴다 — 상단 '마감 미입력' 배지를 누르면 열린다 */
 
 #define LISTEN_LBL_W 456
 #define LISTEN_LBL_BOTTOM (-12)
@@ -119,19 +119,29 @@ const char *ui_mode_key(void)
     }
 }
 
-/* 알약 배지를 누르면 알림 상세 화면으로 */
-static void badge_pressed_cb(lv_event_t *e)
+/* v0.6.0: 상단 알약 배지 터치 — 왼쪽(마감 미입력, code 0)은 마감 체크, 오른쪽(납품, code 1)·OK(code 2)는 알림 상세 */
+static void badge_clicked_cb(lv_event_t *e)
 {
-    (void)e;
+    const int code = (int)(intptr_t)lv_event_get_user_data(e);
     s_last_touch = lv_tick_get();
-    if (s_mode == UI_MODE_CLOCK) {
+    if (s_mode != UI_MODE_CLOCK) {
+        return;
+    }
+    if (code == 0) {
+        ui_set_mode(UI_MODE_CHECK);
+    } else {
         ui_set_mode(UI_MODE_ALERT);
     }
+    ESP_LOGI(TAG, "상단 배지 터치(code=%d) → %s", code, ui_mode_key());
 }
 
+/* v0.6.0: 화면 자체 터치는 LV_EVENT_CLICKED로 통일한다(배지·녹음 버튼과 같은 이벤트 종류).
+ *  - 시계 화면 터치: 아무 일도 하지 않는다 — 실수로 만져도 눈 화면으로 넘어가지 않는다.
+ *  - 큰 눈: 표정을 바꾼다(eye_react).
+ *  - 알림 상세·마감 체크: 항목 바깥을 누르면 시계로 복귀. */
 static void screen_pressed_cb(lv_event_t *e)
 {
-    /* 배지(알약)·녹음 버튼 등 자식 위젯에서 올라온 이벤트는 무시하고 화면 자체 터치만 처리 */
+    /* 배지(알약)·녹음 버튼·마감 체크 카드 등 자식 위젯에서 올라온 클릭은 무시하고 화면 자체 터치만 처리 */
     if (lv_event_get_target(e) != lv_screen_active()) {
         return;
     }
@@ -139,14 +149,12 @@ static void screen_pressed_cb(lv_event_t *e)
     if (s_listening) {
         return; /* 음성 듣기 중에는 표정/모드를 바꾸지 않는다 */
     }
-    if (s_mode == UI_MODE_CLOCK) {
-        ui_set_mode(UI_MODE_FACE);
-    } else if (s_mode == UI_MODE_FACE) {
+    if (s_mode == UI_MODE_FACE) {
         eye_react();
-    } else {
-        /* 알림 상세·마감 체크: 항목 바깥을 누르면 시계로 복귀 */
+    } else if (s_mode == UI_MODE_ALERT || s_mode == UI_MODE_CHECK) {
         ui_set_mode(UI_MODE_CLOCK);
     }
+    /* UI_MODE_CLOCK: v0.6.0 — 터치로 눈을 깨우지 않는다. "아리야" 호출 때만 큰 눈이 깨어난다. */
 }
 
 /* 시계 화면 [녹음] 버튼 — 누를 때마다 녹음 시작/중지 */
@@ -156,14 +164,6 @@ static void rec_btn_cb(lv_event_t *e)
     s_last_touch = lv_tick_get();
     voice_record_toggle();
     ESP_LOGI(TAG, "화면 녹음 버튼 → 음성 태스크에 요청");
-}
-
-/* v0.5.0: 시계 화면 [마감 체크] 버튼 — 퇴근 전 마감 체크 화면 열기 */
-static void check_btn_cb(lv_event_t *e)
-{
-    (void)e;
-    s_last_touch = lv_tick_get();
-    ui_set_mode(UI_MODE_CHECK);
 }
 
 static void idle_timer_cb(lv_timer_t *t)
@@ -198,7 +198,7 @@ void ui_init(void)
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(scr, false);
-    lv_obj_add_event_cb(scr, screen_pressed_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(scr, screen_pressed_cb, LV_EVENT_CLICKED, NULL);
 
     /* 시계 모드 레이어 (v0.4.12: 작은 눈 없이 시계만 — 침대에서도 보이게 시계를 키웠다) */
     s_clock = make_layer(scr);
@@ -232,32 +232,9 @@ void ui_init(void)
     lv_obj_set_hidden(s_alert, true);
 
     /* 시계 화면 배지 + 알림 상세 내용 */
-    alerts_init(s_clock, s_alert, badge_pressed_cb);
+    alerts_init(s_clock, s_alert, badge_clicked_cb);
 
-    /* v0.5.0: 시계 화면 오른쪽 아래 [마감 체크] 버튼 — [녹음] 버튼 아래(x 390~462, y 394~430) */
-    s_check_btn = lv_obj_create(s_clock);
-    lv_obj_set_scrollable(s_check_btn, false);
-    lv_obj_set_clickable(s_check_btn, true);
-    lv_obj_set_style_radius(s_check_btn, 14, 0);
-    lv_obj_set_style_bg_color(s_check_btn, lv_color_hex(0x06202C), 0);
-    lv_obj_set_style_bg_opa(s_check_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_check_btn, 1, 0);
-    lv_obj_set_style_border_color(s_check_btn, lv_color_hex(0x55C8FF), 0);
-    lv_obj_set_style_pad_all(s_check_btn, 0, 0);
-    lv_obj_set_style_shadow_width(s_check_btn, 0, 0);
-    lv_obj_set_size(s_check_btn, 72, 36);
-    lv_obj_set_pos(s_check_btn, 390, 394);
-    lv_obj_add_event_cb(s_check_btn, check_btn_cb, LV_EVENT_CLICKED, NULL);
-    {
-        lv_obj_t *lbl = lv_label_create(s_check_btn);
-        lv_obj_set_style_text_font(lbl, &gonibot_font_hint16, 0);
-        lv_obj_set_style_text_color(lbl, lv_color_hex(0x9EDFFF), 0);
-        lv_obj_set_clickable(lbl, false);
-        lv_label_set_text(lbl, "마감 체크");
-        lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
-    }
-
-    /* v0.5.0: 퇴근 전 마감 체크 레이어 (처음에는 숨김) */
+    /* v0.6.0: 퇴근 전 마감 체크 레이어 (처음에는 숨김) — 시계 상단 '마감 미입력' 배지를 누르면 열린다 */
     s_check = make_layer(scr);
     lv_obj_set_hidden(s_check, true);
     closing_init(s_check);

@@ -13,17 +13,17 @@
 | **자동 회전 방향·각도 매핑** | `main/autorot.c`, `main/qmi8658.c` | 정방향 `ay ≈ +1.0g → 0°` (v0.4.7 실측 보정) |
 | **화면 회전·DMA 전송·캐시 동기화** | `main/screen_rot.c` | 부팅 시 48KB 내부 DMA 버퍼 영구 확보, `auto_rot2` NVS |
 | **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 큰 눈(터치·"아리야") — v0.4.12부터 시계 화면에는 눈이 없다 |
-| **탁상시계 · 날짜 · 날씨 · 하단 IP 줄 · KITT 스캐너** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184`, v0.4.14 KITT 빨간 LED 막대(`KITT_Y=80`, 250×10, 8칸, 40ms 타이머) |
-| **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
-| **퇴근 전 마감 체크 화면 (v0.5.0)** | `main/closing.c/.h`, `main/ui.c` | 시계 화면 [마감 체크] 버튼(x 390~462·y 394~430) → `UI_MODE_CHECK`. Gist `sales_missing` 날짜 범위로 제일/곤이네 오늘 미입력 판정, `deliveries` 오늘 합계, 터치 체크 3개(NVS `chk_date`/`chk_bits`, 날짜 바뀌면 초기화). 스냅샷은 PSRAM 힙 1개만 보관 |
+| **탁상시계 · 날짜 · 날씨 · 하단 IP 줄 · KITT 스캐너** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184`, v0.4.14 KITT 빨간 LED 막대(`KITT_Y=80`, v0.6.0 `KITT_X=33`·414×10, 14칸, 40ms 타이머) |
+| **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱(`ntfy_topic` 포함) + 배지 알약(터치 영역 44px·`LV_EVENT_CLICKED`, user_data 0/1/2) + 터치 시 직행(v0.6.0: 0 미입력→`UI_MODE_CHECK`, 1 납품·2 OK→`UI_MODE_ALERT`) |
+| **퇴근 전 마감 체크 화면 (v0.5.0, v0.6.0 배지 직행)** | `main/closing.c/.h`, `main/ui.c` | 시계 상단 왼쪽 `마감 미입력` 배지(→ `UI_MODE_CHECK`, v0.5.0의 [마감 체크] 버튼은 제거). Gist `sales_missing` 날짜 범위로 제일/곤이네 오늘 미입력 판정, `deliveries` 오늘 합계, 터치 체크 3개(NVS `chk_date`/`chk_bits`, 날짜 바뀌면 초기화). 스냅샷은 PSRAM 힙 1개만 보관 |
 | **SD카드 우선 저장소 (v0.5.0)** | `main/memo_store.c/.h`, `sdkconfig.defaults` | `bsp_sdcard_mount()`(SDMMC 1bit: CLK GPIO2·CMD GPIO1·D0 GPIO3) → `/sdcard`(FAT32, 최대 20건). 실패/없음이면 SPIFFS `/storage`(3건) 폴백. `wake_reply.wav`도 `memo_store_cache_path()`로 SD 우선. `CONFIG_FATFS_LFN_HEAP=y` 필요 |
-| **즉석 음성 비서 (v0.5.0)** | `main/audio.c`(`audio_chat_answer`), `main/voice.c`, `main/ui.c`(`ui_voice_qa`) | "아리야" 호출 뒤 STT 글 → `gpt-4o-mini`(정육 원가·마진 시스템 프롬프트: 1근=600g, 판매가 기준 마진율) → `audio_tts_speak()`(tts-1/alloy). 요청/응답 버퍼 각 4KB는 PSRAM 힙(`s_chat_body`/`s_chat_resp`). 화면: 위 `s_heard_lbl`(hint16, y 48) · 아래 `s_listen_lbl`(alert22, 폭 456, 최대 3줄·60자, bottom -12) |
-| **충전 표시 (v0.5.0)** | `main/ui.c`(`ui_set_battery`), `main/power.c`, `main/main.c` | AXP2101 `charging`/`vbus` → 배터리 라벨(`lv_font_montserrat_16`에 LV_SYMBOL_CHARGE 0xF0E7·LV_SYMBOL_USB 0xF287 포함 확인). 충전 중 초록 번개+%, vbus만 하늘색 USB표+%, 방전 중에는 잔량별 색 |
+| **즉석 음성 비서 (v0.5.0) · 피클 전달 (v0.6.0)** | `main/audio.c`(`audio_chat_answer`, `audio_ntfy_send`, `audio_chat_is_pickle`), `main/voice.c`, `main/ui.c`(`ui_voice_qa`) | "아리야" 호출 뒤 STT 글 → `gpt-4o-mini`(정육 원가·마진 시스템 프롬프트: 1근=600g, 판매가 기준 마진율) → `audio_tts_speak()`(tts-1/alloy). v0.6.0: 피클 실행 명령이면 모델이 `[PICKLE]`로 답하고 ntfy로 원문 JSON 전송 → "피클에 전달했어요!". 요청/응답 버퍼 각 4KB는 PSRAM 힙(`s_chat_body`/`s_chat_resp`). 화면: 위 `s_heard_lbl`(hint16, y 48) · 아래 `s_listen_lbl`(alert22, 폭 456, 최대 3줄·60자, bottom -12) |
+| **충전 표시 (v0.5.0) · 충전 전류 상향 (v0.6.0)** | `main/ui.c`(`ui_set_battery`), `main/power.c`, `main/main.c` | AXP2101 `charging`/`vbus` → 배터리 라벨(`lv_font_montserrat_16`에 LV_SYMBOL_CHARGE 0xF0E7·LV_SYMBOL_USB 0xF287 포함 확인). 충전 중 초록 번개+%, vbus만 하늘색 USB표+%, 방전 중에는 잔량별 색. v0.6.0 `power_init()`에서 REG 0x16=011b(1000mA) · REG 0x62[4:0]=01110b(800mA) · REG 0x18 bit1 chg_en=1 |
 | **USB 웹 플래셔 manifest (v0.5.0)** | `tools/make_manifest.py`, `docs/index.html` | 파티션별 4 parts(0x0/0x8000/0xF000/0x20000)로 nvs(0x9000) 보존. `new_install_prompt_erase: true` 유지(Erase 미체크 시 parts만 쓰기). `build/`에서 개별 bin을 manifest 옆 `firmware/`로 복사 — 워크플로 수정 불필요 |
 | **"아리야/아리아" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.16: 아리야/아리아/알이야/알리아/알리야/하리야/하리아 + ariya/aria/arya, 두 음절 "아리"·"리야"와 일상어 "아니야"·"아이야"·"아기야" 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 3건(`/storage/memo_NNNN.wav`, v0.4.13: 4→3·여유 256KB·ENOSPC 시 오래된 메모 정리 후 재시도) |
 | **브리핑 재생 · 스피커 게인 (v0.4.13)** | `main/audio.c`, `main/app_config.h` | `audio_tts_speak()`·`audio_play_wav_url()`은 WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤 `audio_play_wav_memory()`로 재생(끊김 제거). `wav_stream_play()`·`play_tone()`에 Q8 소프트 게인(볼륨 100% ×2.4, `AUDIO_SOFT_GAIN_MAX_Q8 614`, 75% 위 소프트 니 + ±32767 클램프) |
 | **Gist 즉시 새로고침 (v0.4.13)** | `main/status_client.c`, `main/web_server.c`, `main/web/index.html` | `status_client_refresh_now()` → 폴링 태스크 즉시 깨움. 요청 시에만 `?t=<epoch>`(매번 증가) + `Cache-Control: no-cache`/`Pragma: no-cache`. 웹 `소리 · 아침 브리핑` 카드 [상태 새로고침]. `briefing_text` 1024바이트. **v0.4.15**: 요청 버퍼(`status_fetch_buf_t` — 스냅샷+본문 3KB)는 PSRAM 힙, `status` 태스크 스택 12KB, `status_to_json()`도 힙 — **`status_snapshot_t`를 절대 지역변수로 두지 않는다** |
-| **호출 응답 음성 캐시("네, 말씀하세요!")** | `main/voice.c`, `main/audio.c` | `wake_cache_task` → TTS 1회 → `/storage/wake_reply.wav` + PSRAM |
+| **호출 응답 음성 캐시("네, 주인님!")** | `main/voice.c`, `main/audio.c`, `main/app_config.h` | `wake_cache_task` → TTS 1회 → `WAKE_REPLY_NAME`(`wake_reply_master.wav`, v0.6.0 — 옛 `wake_reply.wav` 재사용 안 함) + PSRAM |
 | **음성 상태 표시(큰 눈 · 결과 문구 · 시계 복귀)** | `main/ui.c`, `main/eye.c` | `ui_voice_listen()`, `ui_voice_listen_done()` |
 | **공릉동 날씨 · 시간 동기화** | `main/weather.c`, `main/timesync.c` | Open-Meteo HTTPS + `Date` 헤더 백업 + SNTP |
 | **와이파이 멀티 슬롯(1~3) · AP 모드** | `main/wifi_mgr.c` | 끊김 시 저장 슬롯 자동 스캔·전환 |
@@ -65,7 +65,7 @@
    - **두 음절(예: `아리`, `리야`)은 넣지 마세요** — "아리 3천원" 같은 보통 말에 걸립니다. 세 음절 이상만 인정합니다. `아니야`(부정)·`아이야`·`아기야`도 일상어라 뺐습니다.
    - 받침 ㄹ 이동(`알이야`·`알리아`)·ㅇ→ㅎ 혼동(`하리야`·`하리아`)처럼 Whisper가 바꿔 적기 쉬운 표기를 함께 넣어 두면 같은 일이 줄어듭니다.
    - 안내 문구는 `main/web/index.html`(카드 제목·버튼·설명·켤 때 안내), 로그는 `voice.c`(`상시 호출어(아리야)`), 본 명령 힌트는 `app_config.h`의 `STT_PROMPT_KO`.
-   - 호출 응답 캐시(`네, 말씀하세요!`)는 호출어와 무관하므로 호출어를 바꿔도 그대로 쓰면 됩니다.
+   - 호출 응답 캐시(`네, 주인님!`)는 호출어와 무관하므로 호출어를 바꿔도 그대로 쓰면 됩니다. v0.6.0에서 문구를 바꾸며 파일 이름을 `wake_reply_master.wav`로 새로 받았습니다.
 10. **오디오 버퍼 재생·소프트 게인 (v0.4.13)**:
     - `audio_tts_speak()`·`audio_play_wav_url()`는 **WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤** `audio_play_wav_memory()`로 재생합니다. 스트리밍 재생으로 되돌리면 Wi-Fi가 출렁일 때 브리핑이 다시 끊깁니다.
     - 소프트 게인은 `wav_stream_play()`·`play_tone()` 두 경로에만 있습니다 — 새 PCM 재생 경로를 추가하면 `audio_apply_gain()`을 거쳐야 볼륨이 일관됩니다.
@@ -80,10 +80,10 @@
    - 문턱은 `noise_rms × VOICE_VAD_NOISE_MULT(3) + VOICE_VAD_NOISE_ADD(40)`, 최소 `VOICE_VAD_MIN_RMS(200)`입니다. 별도 설정 없이 장소가 바뀌면 몇 초 안에 따라갑니다.
    - 집 실측 유휴 `mic_rms 17`(peak 31) → 문턱 200, 가게 바탕 소음 200 → 문턱 640. `noise_rms`는 발화가 아닌 프레임에서만 `(n×63 + rms) >> 6`으로 갱신합니다.
    - 조용한 방에선 후보가 늘어 Whisper 호출이 늘 수 있으니, `VOICE_STT_MIN_PEAK`(220)·`WAKE_COOLDOWN_MS`(800)로 과금을 막습니다. 값을 더 낮추면 API 사용료와 오탐이 함께 늘어납니다.
-14. **KITT 스캐너 불빛 (v0.4.14)**:
-    - `deskclock.c`의 막대는 시계 화면 레이어(`s_clock`)에 만들고, `y=80..89` · `x=115..364`(250×10) · LED 8칸(26×8, 간격 6)입니다. 배지(`y 38~74`)와 초대형 시계 잉크(`y 103~244`) 사이의 빈 띠라 겹치지 않습니다. 좌표를 옮길 때는 배지 아래 최소 6px·시계 잉크 위 최소 14px 여백을 유지하세요.
+14. **KITT 스캐너 불빛 (v0.4.14, v0.6.0 확장)**:
+    - `deskclock.c`의 막대는 시계 화면 레이어(`s_clock`)에 만들고, `y=80..89`(그대로) · `x=33..447`(414×10) · LED 14칸(24×8, 간격 6)입니다(v0.6.0). 배지(`y 38~74`, 터치 영역은 78까지)와 초대형 시계 잉크(`y 103~244`) 사이의 빈 띠라 겹치지 않습니다. 좌표를 옮길 때는 배지 아래 최소 6px·시계 잉크 위 최소 14px 여백을 유지하세요.
     - 40ms `lv_timer`(25fps)로 Q8 위치를 굴리고, 바뀐 칸의 `bg_color`만 바꿔 막대 영역만 `lv_obj_invalidate()`합니다. `screen_rot.c`의 전체 폭 밴드 규칙으로 매 프레임 **480×12×2 ≈ 11.5KB**만 SPI로 나갑니다 — 막대 높이(`KITT_H=10`)를 키우면 전송량이 그대로 비례해 늘어납니다.
-    - 숨은 화면(큰 눈·알림 상세)에서는 `lv_obj_is_hidden` 부모 체인 확인으로 그리기를 건너뜁니다. 활발 모드는 `voice_is_active()`(녹음·변환·재생/브리핑) → `deskclock_set_lively()`로 조절합니다(평소 1.6초 1왕복·88%, 활발 0.8초 1왕복·100%).
+    - 숨은 화면(큰 눈·알림 상세)에서는 `lv_obj_is_hidden` 부모 체인 확인으로 그리기를 건너뜁니다. 활발 모드는 `voice_is_active()`(녹음·변환·재생/브리핑) → `deskclock_set_lively()`로 조절합니다(평소 v0.6.0 14칸에서 약 2.4초 1왕복·88%, 활발 1.2초 1왕복·100%).
 15. **`status_snapshot_t`는 스택에 올리지 않는다 (v0.4.15 — 무한 재부팅 원인)**:
     - 이 구조체는 `briefing_text` 1024 + `briefing_audio_url` 200 + 미입력/납품 배열까지 **1,832바이트**입니다. v0.4.13에서 512→1024로 늘린 뒤 `fetch_once()` 지역변수로 두었더니 `status` 태스크(8KB) 프레임이 **5,672바이트**가 되어, Wi-Fi 연결 1.5초 뒤 Gist HTTPS 요청의 TLS 핸드셰이크가 스택을 넘어 부팅 직후 패닉 재부팅을 반복했습니다.
     - 지금은 `status_client.c`의 **PSRAM 힙 버퍼**(`status_fetch_buf_t`, 첫 요청 때 `heap_caps_calloc`, PSRAM 실패 시 내부 RAM 폴백)를 폴링 태스크가 혼자 씬다. `status_task` 프레임은 **792바이트**.
@@ -102,6 +102,12 @@
     - `stt_is_prompt_echo()`는 v0.5.0에서 완화했습니다 — 정육 용어 2개 이상이 겹친다고 지우면 "삼겹살 목살 마진 계산해줘" 같은 진짜 질문이 막히므로, 힌트 문장의 절반 이상(5개) 또는 `알람→계산서→납품` 순서일 때만 메아리로 봅니다.
     - 화면 표시는 `ui_voice_qa(heard, answer, hold_ms)` — 큰 눈 위 `s_heard_lbl`(hint16, y 48, `들은 말: …`), 아래 `s_listen_lbl`(alert22, 폭 456, 최대 3줄·60자). 말하는 동안 `hold_ms=120000`으로 띄워 두고, TTS가 끝나면 `ui_voice_qa(..., 6000)`으로 다시 불러 복귀를 예약합니다.
 
-18. **충전 표시 (v0.5.0)**:
+18. **충전 표시 (v0.5.0) · 충전 설정 (v0.6.0)**:
     - `power_read()`의 `charging`(AXP2101 STATUS2 [6:5] == 01)·`vbus`를 `ui_set_battery(percent, charging, vbus)`로 넘깁니다. 배터리 라벨은 LVGL 기본 `lv_font_montserrat_16`이라 `LV_SYMBOL_CHARGE`(0xF0E7)·`LV_SYMBOL_USB`(0xF287) 글리프가 있습니다. 충전 중 초록 번개+%, vbus만 하늘색 USB표+%, 방전 중에는 잔량별 색(v0.4 이전과 같음).
     - 한글 폰트(`gonibot_font_*`)에는 FontAwesome 기호가 없으니 한글 라벨에 `LV_SYMBOL_*`를 넣지 마세요.
+    - v0.6.0 `power_init()`: REG 0x16[2:0]=`011b`(입력 1000mA, POR 기본 001b 500mA) · REG 0x62[4:0]=`01110b`(정전류 800mA — N>8 은 200+100×(N−8)mA, 1000mAh 배터리 0.8C) · REG 0x18 bit1 `chg_en`=1 확인. 비트 정의는 AXP2101 데이터시트 8.2절 기준.
+
+19. **v0.6.0 배지 직행 · 시계 터치 · 피클 ntfy**:
+    - 시계 화면 자체 터치(`scr` `LV_EVENT_CLICKED`)는 이제 아무 동작도 하지 않습니다 — 큰 눈은 "아리야" 호출(`ui_voice_listen`)과 웹 [큰 눈 모드]로만 깨어납니다. 알림 상세·마감 체크에서 항목 바깥을 누르면 시계로 복귀합니다.
+    - 배지 알약(`alerts.c`)은 `LV_EVENT_CLICKED`에 `user_data` 0(미입력)→`UI_MODE_CHECK`, 1(납품)·2(OK)→`UI_MODE_ALERT`. 터치 영역은 `lv_obj_set_ext_click_area(4)`로 36+8=44px 높이.
+    - ntfy 토픽 우선순위: NVS `ntfy_topic`(웹 `POST /api/ntfy_topic`) > Gist `ntfy_topic` > 없음. 토픽 문자열은 공개 저장소에 넣지 않습니다. `audio_ntfy_send()`는 `https://ntfy.sh/<topic>`에 `Content-Type: text/plain`으로 `{"source":"gonibot","text":"<원문>","ts":<epoch>}`를 POST합니다(ntfy 메시지 `message` 안에 이 JSON이 그대로 실림).

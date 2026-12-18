@@ -87,7 +87,7 @@ static uint8_t *s_rec_buf = NULL; /* 44 + 16k*2*10 = 320,044 bytes */
 static uint8_t *s_wake_buf = NULL; /* 44 + (400+1400)ms = 57,644 bytes */
 static int16_t *s_pre_ring = NULL; /* 400ms = 6,400 samples */
 
-/* v0.4.8: "네, 말씀하세요!" 응답 캐시 (부팅 뒤 TTS 1회 → SPIFFS 파일 + PSRAM)
+/* v0.4.8: "네, 주인님!" 응답 캐시 (부팅 뒤 TTS 1회 → SPIFFS 파일 + PSRAM · v0.6.0 문구 변경)
  *  - 호출될 때마다 TTS API를 부르지 않고 이 WAV를 바로 재생한다 (0.05초 안에 소리 시작). */
 static uint8_t *s_wake_wav = NULL;
 static size_t s_wake_wav_len = 0;
@@ -436,9 +436,9 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
     return total;
 }
 
-/* ---------- "네, 말씀하세요!" 응답 캐시 (v0.4.8) ----------
+/* ---------- "네, 주인님!" 응답 캐시 (v0.4.8, v0.6.0 문구 변경) ----------
  *  매번 TTS API를 부르면 1~2초가 더 걸린다. 부팅 뒤 OpenAI 키가 있고 Wi-Fi가 붙으면
- *  "네, 말씀하세요!"를 딱 한 번 TTS로 받아 SPIFFS(/storage/wake_reply.wav)에 저장하고
+ *  "네, 주인님!"을 딱 한 번 TTS로 받아 저장소(WAKE_REPLY_NAME = wake_reply_master.wav)에 저장하고
  *  PSRAM에도 올려 둔다. 호출어가 인정되면 이 WAV를 바로 재생한다(API 호출 없음).
  *  캐시가 아직 없으면 기존처럼 딩동만 울린다. */
 
@@ -453,7 +453,7 @@ static void wake_reply_free(void)
 
 static bool wake_reply_load_file(void)
 {
-    /* v0.5.0: 호출 응답 캐시도 SD카드 우선(/sdcard/wake_reply.wav), 없으면 /storage */
+    /* v0.5.0: 호출 응답 캐시도 SD카드 우선(/sdcard/wake_reply_master.wav), 없으면 /storage */
     char path[96];
     if (!memo_store_cache_path(WAKE_REPLY_NAME, path, sizeof(path))) {
         return false;
@@ -654,6 +654,52 @@ static bool stt_is_prompt_echo(const char *text)
     return false;
 }
 
+/* v0.6.0: 고니봇 → 피클 직접 명령. gpt-4o-mini가 [PICKLE]로 분류하면 ntfy 토픽으로 원문을 보내고
+ *  "피클에 전달했어요!"를 TTS로 바로 들려준다. 토픽이 없으면 안내만 한다. */
+static void do_pickle_dispatch(const char *heard)
+{
+    char topic[NTFY_TOPIC_BUF];
+    status_client_get_ntfy_topic(topic, sizeof(topic));
+    const char *reply;
+    char nerr[128] = "";
+    st_set_answer("");
+    st_set_error("");
+
+    if (topic[0] == '\0') {
+        reply = PICKLE_REPLY_NO_TOPIC; /* "피클 연결이 아직 설정되지 않았어요" */
+        st_set_error("피클 ntfy 토픽 없음 (Gist ntfy_topic 또는 웹 설정)");
+        ESP_LOGW(TAG, "피클 명령이지만 ntfy 토픽이 없습니다: \"%.120s\"", heard);
+    } else {
+        st_set_state("transcribing", false);
+        ui_voice_listen(true, "피클에 전달 중");
+        ui_post_note("피클에 전달 중");
+        const bool sent = audio_ntfy_send(topic, heard, nerr, sizeof(nerr));
+        if (sent) {
+            reply = PICKLE_REPLY_OK; /* "피클에 전달했어요!" */
+            st_set_error("");
+            ESP_LOGI(TAG, "피클 명령 전달: \"%.120s\"", heard);
+        } else {
+            reply = PICKLE_REPLY_FAILED;
+            st_set_error(nerr[0] != '\0' ? nerr : "피클 전달 실패");
+            ESP_LOGW(TAG, "피클 명령 전달 실패: %s", nerr);
+        }
+    }
+
+    st_set_answer(reply);
+    st_set_state("playing", false);
+    ui_voice_qa(heard, reply, 120000);
+    const bool spoke = audio_tts_speak(reply);
+    st_set_state("idle", false);
+    if (!spoke) {
+        st_set_error(audio_last_error());
+        ui_post_note("안내 소리 재생 실패");
+        ui_voice_qa(heard, reply, 4000);
+    } else {
+        ui_post_note(reply);
+        ui_voice_qa(heard, reply, 6000);
+    }
+}
+
 static void do_record_cmd(int max_sec, bool from_wake)
 {
     if (max_sec <= 0 || max_sec > AUDIO_REC_MAX_SEC) {
@@ -670,11 +716,11 @@ static void do_record_cmd(int max_sec, bool from_wake)
     st_set_text("");
     s_recording = true;
 
-    /* v0.4.8: "아리야"로 깨어나면 (1) 바로 큰 눈 얼굴 모드로 전환하고 (2) 딩동 + "네, 말씀하세요!"를
+    /* v0.4.8: "아리야"로 깨어나면 (1) 바로 큰 눈 얼굴 모드로 전환하고 (2) 딩동 + "네, 주인님!"를
      * 재생한 다음 (3) 잠깐 기다려 마이크를 연다. 재생이 끝난 뒤 마이크를 열어야 자기 목소리를
      * 다시 녹음하지 않는다 (audio_play_wav_memory는 동기 블로킹 재생). */
     if (from_wake) {
-        ui_voice_listen(true, "네, 듣고 있어요");
+        ui_voice_listen(true, "네, 주인님! 말씀하세요");
         audio_play_dingdong();
         if (!wake_reply_play()) {
             ESP_LOGI(TAG, "호출 응답 캐시 없음 — 딩동만 재생");
@@ -781,6 +827,11 @@ static void do_record_cmd(int max_sec, bool from_wake)
         ui_voice_listen(true, "생각 중");
         ui_post_note("답변 생각 중");
         if (audio_chat_answer(text, answer, sizeof(answer), aerr, sizeof(aerr))) {
+            /* v0.6.0: 피클 실행이 필요한 명령이면 ntfy로 전달하고 "피클에 전달했어요!"로 답한다 */
+            if (audio_chat_is_pickle(answer)) {
+                do_pickle_dispatch(text);
+                return;
+            }
             st_set_answer(answer);
             st_set_error("");
             st_set_state("playing", false);

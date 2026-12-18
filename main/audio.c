@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "bsp/esp-bsp.h"
 #include "cJSON.h"
@@ -1078,7 +1079,11 @@ static const char CHAT_SYSTEM_KO[] =
     "원가 대비 수익률 순서로 계산해 말하고, 마지막에 '즉, 몇 근 팔면 몇 원 남고, 판매가 기준 마진율은 약 몇 퍼센트'로 요약한다. "
     "수량이 그램이나 근으로 주어지면 1근=600그램으로 환산해 전체 남는 금액도 계산한다. "
     "손질 로스나 기타 비용을 빼고 계산했는지 밝힌다. "
-    "금액은 숫자와 원, 퍼센트로 쓴다. 계산이 아니면 일반적인 질문에도 같은 분량으로 간단히 답한다.";
+    "금액은 숫자와 원, 퍼센트로 쓴다. 계산이 아니면 일반적인 질문에도 같은 분량으로 간단히 답한다. "
+    "v0.6.0: 사장님 말이 기기나 계정에서 실제로 뭔가를 실행해야 하는 명령이면 — 알람·리마인더·타이머 설정, "
+    "세금계산서·납품·발주·매입·매출 기록이나 조회, 메일 확인이나 보내기, 구글 시트·문서 작업, 일정 등록, 전화·문자 — "
+    "직접 답하거나 설명하지 말고, 답 전체를 정확히 [PICKLE] 한 단어로만 쓴다. "
+    "그 밖에 바로 답할 수 있는 질문(마진·원가 계산, 간단한 계산, 일반 상식, 설명)은 지금처럼 1~2문장으로 답한다.";
 
 /* 답변 문자열 정리: 줄바꿈·탭은 공백으로, 연속 공백은 하나로, 마크다운 기호(*#`)는 뺀다 */
 static void chat_clean_text(char *s)
@@ -1273,6 +1278,145 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
 
     if (ok) {
         ESP_LOGI(TAG, "Chat 답변 %u바이트", (unsigned)strlen(answer_out));
+    }
+
+done:
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    return ok;
+}
+
+/* ---------- v0.6.0: 고니봇 → 피클 직접 명령 (ntfy.sh) ---------- */
+
+/* gpt-4o-mini 답이 피클 실행 명령 표시([PICKLE])로 시작하는지 확인한다.
+ * 모델이 앞뒤에 공백·따옴표·백틱을 붙여도 잡는다. */
+bool audio_chat_is_pickle(const char *answer)
+{
+    if (answer == NULL) {
+        return false;
+    }
+    const char *p = answer;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '"' || *p == '\'' || *p == '`') {
+        p++;
+    }
+    if (*p == '[') {
+        p++;
+    }
+    static const char tag[] = "PICKLE";
+    for (size_t i = 0; tag[i] != '\0'; i++) {
+        char c = p[i];
+        if (c >= 'a' && c <= 'z') {
+            c = (char)(c - 'a' + 'A');
+        }
+        if (c != tag[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 피클 실행 명령을 ntfy.sh/<topic>으로 보낸다.
+ *  본문(JSON): {"source":"gonibot","text":"<원문>","ts":<epoch>} — Content-Type text/plain으로 보내
+ *  이 JSON 문자열이 그대로 ntfy 메시지가 된다(구독자가 message 안의 JSON을 읽는다).
+ *  요청 본문은 s_chat_body(PSRAM 4KB)를 재사용한다 — 같은 voice 태스크에서 chat 요청 다음에만 불린다. */
+bool audio_ntfy_send(const char *topic, const char *text, char *err_out, size_t err_len)
+{
+    if (err_out != NULL && err_len > 0) {
+        err_out[0] = '\0';
+    }
+    if (topic == NULL || topic[0] == '\0') {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "ntfy 토픽 없음");
+        }
+        return false;
+    }
+    if (text == NULL || text[0] == '\0') {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "보낼 내용 없음");
+        }
+        return false;
+    }
+    if (!audio_bufs_ensure()) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "오디오 버퍼 메모리 없음");
+        }
+        return false;
+    }
+
+    char *body = s_chat_body;
+    const long long ts = (long long)time(NULL);
+    int n = snprintf(body, CHAT_BODY_MAX, "{\"source\":\"%s\",\"text\":\"", NTFY_SOURCE_NAME);
+    if (n <= 0 || n >= CHAT_BODY_MAX - 64) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "요청 준비 실패");
+        }
+        return false;
+    }
+    n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 64, text);
+    const int m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\",\"ts\":%lld}", ts);
+    if (m <= 0 || n + m >= CHAT_BODY_MAX) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "요청이 너무 깁니다");
+        }
+        return false;
+    }
+    n += m;
+    const int body_len = n;
+
+    char url[NTFY_TOPIC_BUF + 32];
+    snprintf(url, sizeof(url), "https://ntfy.sh/%s", topic);
+
+    esp_http_client_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = url;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.timeout_ms = 10000;
+    cfg.buffer_size = 1024;
+    cfg.buffer_size_tx = 1024;
+    cfg.max_redirection_count = 3;
+    cfg.user_agent = "gonibot/" FW_VERSION;
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (cli == NULL) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "HTTP 클라이언트 생성 실패");
+        }
+        return false;
+    }
+    esp_http_client_set_header(cli, "Content-Type", "text/plain; charset=utf-8");
+
+    bool ok = false;
+    int status = 0;
+    if (esp_http_client_open(cli, body_len) != ESP_OK) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "ntfy 연결 실패");
+        }
+        goto done;
+    }
+    if (!http_write_all(cli, body, body_len)) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "ntfy 요청 전송 실패");
+        }
+        goto done;
+    }
+    esp_http_client_fetch_headers(cli);
+    status = esp_http_client_get_status_code(cli);
+    {
+        char rb[128];
+        int got = 0;
+        while (got < (int)sizeof(rb) - 1) {
+            const int r = esp_http_client_read(cli, rb + got, (int)sizeof(rb) - 1 - got);
+            if (r <= 0) {
+                break;
+            }
+            got += r;
+        }
+    }
+    if (status == 200) {
+        ok = true;
+        ESP_LOGI(TAG, "ntfy 전송 완료: %d바이트 → HTTP %d", body_len, status);
+    } else if (err_out != NULL) {
+        snprintf(err_out, err_len, "ntfy HTTP %d", status);
     }
 
 done:

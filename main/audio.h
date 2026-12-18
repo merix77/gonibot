@@ -35,7 +35,7 @@ bool audio_play_wav_url(const char *url, int timeout_ms);
  * v0.4.13: WAV 전체를 PSRAM에 받은 뒤 audio_play_wav_memory()로 재생 (스트리밍 끊김 제거). */
 bool audio_tts_speak(const char *text);
 
-/* v0.4.8: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 말씀하세요" 캐시용).
+/* v0.4.8: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 주인님!" 캐시용).
  * dst는 RIFF WAV로 채워지고, 성공하면 true + *out_len(바이트). */
 bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *out_len);
 
@@ -45,6 +45,14 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
  *  받은 답은 호출한 쪽에서 audio_tts_speak(answer)로 스피커에 들려준다. */
 bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len, char *err_out,
                        size_t err_len);
+
+/* v0.6.0: Chat 답이 피클 실행 명령 표시([PICKLE])로 시작하는지 */
+bool audio_chat_is_pickle(const char *answer);
+
+/* v0.6.0: 피클 실행 명령을 ntfy.sh/<topic>으로 HTTPS POST한다.
+ *  본문: {"source":"gonibot","text":"<원문>","ts":<epoch>} (text/plain으로 보내 JSON 문자열이 그대로 ntfy 메시지가 된다)
+ *  성공(HTTP 200)하면 true, 실패 시 err_out에 사유. */
+bool audio_ntfy_send(const char *topic, const char *text, char *err_out, size_t err_len);
 
 /* OpenAI Whisper STT(/v1/audio/transcriptions) — WAV 바이트를 보내 텍스트를 받는다.
  * 성공 시 true (text_out은 빈 문자열일 수 있음). 실패 시 err_out에 사유.

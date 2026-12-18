@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.5.0"
+#define FW_VERSION "0.6.0"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -94,14 +94,31 @@
 #define MEMO_TEXT_MAX    512
 #define MEMO_SPACE_HEADROOM (256 * 1024) /* v0.4.13: 8KB → 256KB (저장 전 여유 바이트, SPIFFS GC 고려) */
 
-/* v0.4.8 — "아리야" 호출에 말로 대답("네, 말씀하세요!").
- *  부팅 뒤 한 번만 TTS로 받아 저장소(SD카드 /sdcard/wake_reply.wav, 없으면 /storage/wake_reply.wav)에
+/* v0.4.8 — "아리야" 호출에 말로 대답("네, 주인님!").
+ *  부팅 뒤 한 번만 TTS로 받아 저장소(SD카드 /sdcard/wake_reply_master.wav, 없으면 /storage/wake_reply_master.wav)에
  *  캐시하고, 호출될 때는 캐시를 바로 재생한다.
  *  v0.4.16: 호출어가 "아리야/아리아"로 바뀌어도 응답 문구와 캐시는 그대로다.
- *  v0.5.0: 경로를 고정 매크로 대신 memo_store_cache_path("wake_reply.wav")로 만든다(SD 우선). */
-#define WAKE_REPLY_TEXT  "네, 말씀하세요!"
-#define WAKE_REPLY_NAME  "wake_reply.wav"
+ *  v0.5.0: 경로를 고정 매크로 대신 memo_store_cache_path(WAKE_REPLY_NAME)로 만든다(SD 우선).
+ *  v0.6.0: 응답 문구를 "네, 말씀하세요!" → "네, 주인님!"으로 바꾸고, SD카드/SPIFFS에 남아 있던
+ *          예전 문구 캐시(wake_reply.wav)를 다시 쓰지 않도록 파일 이름도 wake_reply_master.wav로 바꿨다.
+ *          (처음 부팅 때 새 문구를 TTS로 한 번 받아 새 이름으로 저장한다) */
+#define WAKE_REPLY_TEXT  "네, 주인님!"
+#define WAKE_REPLY_NAME  "wake_reply_master.wav"
 #define WAKE_REPLY_MAX   (192 * 1024) /* 캐시 최대 크기 (약 1초 WAV는 30~60KB) */
+
+/* v0.6.0 — 고니봇 → 피클 직접 명령 (ntfy.sh 경유).
+ *  - 토픽 문자열은 공개 저장소에 넣지 않는다. 비공개 Gist(gonibot-status.json)의 "ntfy_topic" 필드에서 읽고,
+ *    웹에서 넣은 NVS "ntfy_topic" 값이 있으면 그 값을 우선 쓴다.
+ *  - ntfy 토픽 규칙: 영문·숫자·-·_ 만, 1~64자.
+ *  - 보내는 본문(JSON): {"source":"gonibot","text":"<원문>","ts":<epoch>} */
+#define NVS_KEY_NTFY_TOPIC  "ntfy_topic" /* v0.6.0: ntfy 토픽 오버라이드 (없으면 Gist 필드 사용) */
+#define NTFY_TOPIC_LEN      64           /* ntfy 토픽 최대 길이 */
+#define NTFY_TOPIC_BUF      (NTFY_TOPIC_LEN + 8)
+#define NTFY_SOURCE_NAME    "gonibot"
+#define PICKLE_TAG          "[PICKLE]"    /* gpt-4o-mini가 피클 실행 명령일 때 답 앞에 붙이는 접두 태그 */
+#define PICKLE_REPLY_OK     "피클에 전달했어요!"
+#define PICKLE_REPLY_NO_TOPIC "피클 연결이 아직 설정되지 않았어요"
+#define PICKLE_REPLY_FAILED "피클 전달에 실패했어요"
 
 /* v0.5.0 — 퇴근 전 마감 체크 화면: 오늘 체크 상태를 NVS에 날짜와 함께 저장한다 */
 #define NVS_KEY_CHK_DATE "chk_date" /* u32 YYYYMMDD */

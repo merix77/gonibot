@@ -133,6 +133,19 @@
       <button class="mini" id="btnStatusUrlSave">주소 저장</button>
       <button class="mini" id="btnStatusUrlReset">기본 주소로</button>
     </div>
+
+    <div style="height:14px"></div>
+    <div class="muted" style="margin-bottom:6px">피클 전달 토픽 (ntfy) — 비워 두면 Gist의 <code>ntfy_topic</code> 값을 씁니다. 여기에 넣으면 기기 NVS에만 저장됩니다.</div>
+    <input type="text" id="ntfyTopic" placeholder="토픽 이름 또는 https://ntfy.sh/토픽" autocomplete="off">
+    <div class="btns">
+      <button class="mini primary" id="btnNtfySave">토픽 저장</button>
+      <button class="mini" id="btnNtfyReset">Gist 값 사용</button>
+    </div>
+    <div class="row"><span>지금 쓰는 토픽</span><b id="ntfyCur" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
+    <div class="muted" id="ntfyMsg" style="margin-top:8px">
+      v0.6.0: “아리야”로 깨워 명령을 말했을 때 알람·세금계산서·납품·매출 기록·메일/시트 작업처럼 피클이 실행해야 할 일이면
+      gpt-4o-mini가 [PICKLE]로 골라 이 토픽으로 원문을 보내고 “피클에 전달했어요!”라고 답합니다.
+    </div>
   </div>
 
   <div class="card">
@@ -197,9 +210,10 @@
       <button class="mini" id="btnHotword">상시 호출어 "아리야": -</button>
     </div>
     <div class="muted" id="hotMsg" style="margin-top:8px">
-      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 Whisper로 확인해 "아리야"·"아리아"·"알리야"·"하리야"·"Aria"가 들어 있을 때만 큰 눈("네, 듣고 있어요")으로 깨어나
-      "네, 말씀하세요!"라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. OpenAI 키가 필요하고 호출어 확인마다 API 사용료가 발생합니다.
+      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 Whisper로 확인해 "아리야"·"아리아"·"알리야"·"하리야"·"Aria"가 들어 있을 때만 큰 눈("네, 주인님! 말씀하세요")으로 깨어나
+      "네, 주인님!"이라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. OpenAI 키가 필요하고 호출어 확인마다 API 사용료가 발생합니다.
       v0.5.0부터는 "아리야" 호출 뒤 말한 질문을 gpt-4o-mini로 답해(정육 원가·마진 계산 포함, 1근=600g) TTS로 바로 들려주고 화면에 들은 말과 답 요약을 띄웁니다(녹음은 메모로도 저장).
+      v0.6.0부터 피클 실행이 필요한 명령은 [PICKLE]로 분류해 ntfy 토픽으로 전달하고 "피클에 전달했어요!"라고 답합니다.
       마이크 게인 33dB·발화 문턱은 바탕 소음에 맞춰 자동으로 오르내립니다(조용한 방은 민감하게, 시끄러운 가게는 높게). 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
     </div>
 
@@ -228,8 +242,9 @@
       <button id="btnCheck">📋 마감 체크</button>
     </div>
     <div class="muted" id="modeMsg" style="margin-top:10px">
-      기기 화면을 눌러도 큰 눈으로 바뀝니다. 큰 눈 모드에서 10초 동안 터치가 없으면 시계로 돌아옵니다.
-      시계 화면의 [마감 체크] 버튼으로도 퇴근 전 마감 체크 화면을 열 수 있습니다.
+      v0.6.0부터 시계 화면을 터치해도 눈 화면으로 넘어가지 않습니다 — "아리야"라고 부르거나 이 화면의 [큰 눈 모드] 버튼으로만 깨어납니다.
+      큰 눈 모드에서 10초 동안 터치가 없으면 시계로 돌아옵니다.
+      시계 화면 위쪽의 <b>마감 미입력</b> 배지를 누르면 퇴근 전 마감 체크, <b>오늘/내일 납품</b> 배지를 누르면 알림 상세 화면이 열립니다.
     </div>
   </div>
 
@@ -302,7 +317,7 @@
   </div>
 
   <div class="foot">
-    고니봇 v0.5.0 · 이 페이지는 고니봇이 직접 제공합니다.<br>
+    고니봇 v0.6.0 · 이 페이지는 고니봇이 직접 제공합니다.<br>
     같은 Wi-Fi에서 표시된 IP로 접속할 수 있습니다.
   </div>
 </div>
@@ -439,7 +454,7 @@ function renderVoice(i){
   setText($('#voiceHeard'), v.last_heard
       ? '들은 말: "' + v.last_heard + '" · 발화 감지 ' + (v.vad_hits || 0) + '회 · 호출어 인정 ' + (v.wake_hits || 0) + '회'
       : '');
-  /* v0.4.8: 메모 저장소 상태(마운트·건수·남은 공간)와 "네, 말씀하세요" 캐시 */
+  /* v0.4.8: 메모 저장소 상태(마운트·건수·남은 공간)와 "네, 주인님!" 캐시 */
   if (v.memo_count != null) {
     const kb = n => (n == null ? '-' : (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + 'GB' : (n >= 1024 ? Math.round(n / 1024) + 'MB' : n + 'KB')));
     const where = v.storage === 'sdcard' ? 'SD카드 /sdcard' : (v.storage === 'spiffs' ? 'SPIFFS /storage' : '저장소 없음');
@@ -559,6 +574,12 @@ function renderStatus(s, rotate){
   else if (s.error) f = '실패: ' + s.error;
   setText($('#alFetched'), f);
   if (document.activeElement !== $('#statusUrl')) $('#statusUrl').value = s.url || '';
+  /* v0.6.0: 피클 전달 ntfy 토픽 */
+  {
+    const srcName = s.ntfy_source === 'nvs' ? '기기 저장값' : (s.ntfy_source === 'gist' ? 'Gist' : '');
+    setText($('#ntfyCur'), s.ntfy_topic ? (s.ntfy_topic + (srcName ? ' (' + srcName + ')' : '')) : '설정 안 됨');
+    if (document.activeElement !== $('#ntfyTopic')) $('#ntfyTopic').value = s.ntfy_source === 'nvs' ? (s.ntfy_topic || '') : '';
+  }
 }
 
 function renderRotate(deg){
@@ -738,6 +759,25 @@ $('#btnStatusUrlReset').onclick = async () => {
     if (j.ok){ setText($('#statusMsg'), '기본 Gist 주소로 되돌렸습니다.'); refresh(); }
     else setText($('#statusMsg'), '실패: ' + (j.error || ''));
   }catch(e){ setText($('#statusMsg'), '요청 실패'); }
+};
+
+$('#btnNtfySave').onclick = async () => {
+  const topic = ($('#ntfyTopic').value || '').trim();
+  if (!topic){ setText($('#ntfyMsg'), '토픽을 입력하세요. (Gist 값으로 되돌리려면 [Gist 값 사용])'); return; }
+  try{
+    const r = await fetch('/api/ntfy_topic', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({topic})});
+    const j = await r.json();
+    if (j.ok){ setText($('#ntfyMsg'), '토픽을 기기에 저장했습니다.' + (j.ntfy_topic ? ' (' + j.ntfy_topic + ')' : '')); refresh(); }
+    else setText($('#ntfyMsg'), '저장 실패: ' + (j.error || ''));
+  }catch(e){ setText($('#ntfyMsg'), '요청 실패: ' + (e && e.message ? e.message : '')); }
+};
+$('#btnNtfyReset').onclick = async () => {
+  try{
+    const r = await fetch('/api/ntfy_topic', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({topic:''})});
+    const j = await r.json();
+    if (j.ok){ setText($('#ntfyMsg'), '기기 저장값을 지웠습니다. 이제 Gist의 ntfy_topic 값을 씁니다.' + (j.ntfy_topic ? ' (' + j.ntfy_topic + ')' : ' (지금은 Gist에도 없음)')); refresh(); }
+    else setText($('#ntfyMsg'), '실패: ' + (j.error || ''));
+  }catch(e){ setText($('#ntfyMsg'), '요청 실패'); }
 };
 
 document.querySelectorAll('#rotBtns button').forEach(b => {

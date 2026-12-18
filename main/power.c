@@ -1,4 +1,4 @@
-/* AXP2101 전원 관리 IC: 배터리 잔량/전압 읽기 (BSP I2C 버스 공유) */
+/* AXP2101 전원 관리 IC: 배터리 잔량/전압 읽기 + 충전 설정 (BSP I2C 버스 공유) */
 #include "power.h"
 
 #include "esp_log.h"
@@ -10,11 +10,35 @@ static const char *TAG = "power";
 #define AXP2101_ADDR        0x34
 #define REG_STATUS1         0x00
 #define REG_STATUS2         0x01
+#define REG_INPUT_CUR_LIMIT 0x16 /* v0.6.0: Input current limit control */
+#define REG_MODULE_EN       0x18 /* v0.6.0: Charger, fuel gauge, watchdog on/off control */
 #define REG_ADC_CH_CTRL     0x30
 #define REG_VBAT_H          0x34
 #define REG_VBAT_L          0x35
+#define REG_ICC_CHG_SET     0x62 /* v0.6.0: ICC charger constant current setting */
 #define REG_BAT_DET_CTRL    0x68
 #define REG_BAT_PERCENT     0xA4
+
+/* v0.6.0 — AXP2101 충전 설정 (AXP2101 데이터시트 V1.4 8.2절 레지스터 설명 기준)
+ *
+ * 1) REG 0x16  iin_lim  [2:0] RW (POR 기본 001b = 500mA, [7:3] reserved RO)
+ *      000: 100mA · 001: 500mA · 010: 900mA · 011: 1000mA · 100: 1500mA · 101: 2000mA (110·111 reserved)
+ *      → 011b (1000mA). 기본 500mA는 시스템 전류와 충전 전류가 입력 한도에 함께 묶여 느리다.
+ *        1500mA(100b)도 가능하지만 PC USB 2.0 포트(500mA)에서도 무리하지 않는 1000mA로 잡는다.
+ *
+ * 2) REG 0x62  icchg_cfg [4:0] RW ([7:5] reserved RO)
+ *      N≤8: 25×N mA · N>8: 200+100×(N-8) mA
+ *      01011(11)=500mA · 01100(12)=600mA · 01101(13)=700mA · 01110(14)=800mA · 10000(16)=1000mA
+ *      → 01110b (800mA). 동봉 배터리는 3.7V 1000mAh라 0.8C로 리튬이온 통상 허용 범위(≤1C) 안이다.
+ *        (기본값은 EFUSE로 결정되며 표 7-1의 1.024A는 목록에 없는 값이고, 보드에서는 더 낮게 물려 있다)
+ *
+ * 3) REG 0x18  module_en  bit1 chg_en (Cell battery charge enable, System Reset 기본 1b)
+ *      bit3 gauge_en(기본 1) · bit2 btn_chg_en(기본 0) · bit1 chg_en · bit0 watchdog_en(기본 0)
+ *      → bit1이 0이면 VBUS·소스 감지가 정상이어도 충전을 시작하지 않으므로, 꺼져 있으면 켜 준다.
+ *        다른 비트는 건드리지 않는다. */
+#define IN_LIM_1000MA       0x03 /* 011b */
+#define MODULE_EN_CHG_EN    0x02 /* bit1 */
+#define ICC_800MA           0x0E /* 01110b */
 
 static i2c_master_dev_handle_t s_dev = NULL;
 
@@ -62,6 +86,37 @@ esp_err_t power_init(void)
     }
     if (axp_read(REG_BAT_DET_CTRL, &v) == ESP_OK && (v & 0x01) == 0) {
         axp_write(REG_BAT_DET_CTRL, v | 0x01);
+    }
+
+    /* v0.6.0: 충전 전류 상향 — 입력 한도 1000mA · 정전류 충전 800mA · 충전 활성 확인 */
+    {
+        uint8_t in_before = 0, in_after = 0;
+        uint8_t icc_before = 0, icc_after = 0;
+        uint8_t mod_before = 0, mod_after = 0;
+
+        if (axp_read(REG_INPUT_CUR_LIMIT, &in_before) == ESP_OK) {
+            /* [2:0]만 쓴다(7:3은 reserved RO) */
+            axp_write(REG_INPUT_CUR_LIMIT, (uint8_t)((in_before & 0xF8) | IN_LIM_1000MA));
+            axp_read(REG_INPUT_CUR_LIMIT, &in_after);
+        }
+
+        if (axp_read(REG_ICC_CHG_SET, &icc_before) == ESP_OK) {
+            /* [4:0]만 바꾸고 [7:5] reserved 비트는 그대로 둔다 */
+            axp_write(REG_ICC_CHG_SET, (uint8_t)((icc_before & 0xE0) | ICC_800MA));
+            axp_read(REG_ICC_CHG_SET, &icc_after);
+        }
+
+        if (axp_read(REG_MODULE_EN, &mod_before) == ESP_OK) {
+            if ((mod_before & MODULE_EN_CHG_EN) == 0) {
+                axp_write(REG_MODULE_EN, (uint8_t)(mod_before | MODULE_EN_CHG_EN));
+            }
+            axp_read(REG_MODULE_EN, &mod_after);
+        }
+
+        ESP_LOGI(TAG, "AXP2101 충전 설정: 0x16 입력한도 0x%02X→0x%02X (1000mA), "
+                      "0x62 충전전류 0x%02X→0x%02X (800mA), 0x18 chg_en=%d→%d",
+                 (unsigned)in_before, (unsigned)in_after, (unsigned)icc_before, (unsigned)icc_after,
+                 (mod_before & MODULE_EN_CHG_EN) ? 1 : 0, (mod_after & MODULE_EN_CHG_EN) ? 1 : 0);
     }
 
     ESP_LOGI(TAG, "AXP2101 준비 완료 (0x%02X)", AXP2101_ADDR);

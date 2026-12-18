@@ -1,3 +1,59 @@
+## 고니봇 v0.6.0 — 배지 직행 · “네, 주인님!” · 충전 상향 · KITT 확장 · 피클 직접 명령
+
+시계 화면에서 손가락 하나로 바로 들어가게 다듬고, 충전과 KITT 스캐너를 키우고, 고니봇이 피클에게 일을 넘기는 길을 열었습니다. v0.5.0의 SD카드 저장 · 즉석 음성 비서(gpt-4o-mini→TTS) · USB 설치 NVS 보존 · 충전 표시, v0.4.16의 호출어 “아리야/아리아”, v0.4.15의 무한 재부팅 긴급 수정·브리핑 자동 낭독 끄기(`BRIEF_AUTOPLAY 0`)는 그대로입니다.
+
+### 1. [마감 체크] 버튼 제거 & 상단 배지 직행 (`main/ui.c`, `main/alerts.c/.h`)
+
+- 시계 화면 오른쪽 아래 파란 `[마감 체크]` 버튼(`s_check_btn`, x 390~462·y 394~430)을 없앴습니다. `[녹음]` 버튼은 그대로입니다.
+- 상단 알약 배지를 누르면 바로 그 화면으로 갑니다 — **왼쪽(매출 마감 미입력, `user_data` 0) → `UI_MODE_CHECK`**(퇴근 전 마감 체크), **오른쪽(오늘/내일 납품, 1) · 오늘 일정 OK(2) → `UI_MODE_ALERT`**(알림 상세).
+- 오작동 방지: 배지 터치 영역을 `lv_obj_set_ext_click_area(4)`로 바깥 4px까지 넓혀 높이 **36+8=44px**(손가락 최소 크기), 간격도 10→16px로 늘려 터치 영역이 겹치지 않게 했습니다. 알약·화면 자체 터치 모두 **`LV_EVENT_CLICKED`로 통일**해, PRESSED 시점에 화면을 숨길 때 생기던 “배지를 눌렀는데 눈 화면으로도 넘어감” 겹칩을 없앴습니다.
+- `closing.c` 마감 체크 화면은 그대로 — 항목 바깥이나 10초 무터치면 시계로 돌아오고, 3개 체크/미입력 현황을 계속 보여 줍니다.
+
+### 2. 시계 터치로 눈 화면 전환 제거 (`main/ui.c`, `main/deskclock.c`)
+
+- `screen_pressed_cb`에서 `UI_MODE_CLOCK`일 때 `UI_MODE_FACE`로 넘기던 동작을 제거했습니다. 큰 눈은 **“아리야” 호출(`ui_voice_listen`)이나 웹 [큰 눈 모드] 버튼으로만** 깨어납니다.
+- 알림 상세·마감 체크에서 바깥을 누르면 시계로 돌아오는 동작, 큰 눈에서 터치하면 표정이 바뀌는 동작은 그대로입니다.
+- 시계 화면 하단 안내도 `"아리야"라고 부르면 깨어나요`로 바꿨습니다.
+
+### 3. 호출 응답 “네, 주인님!” (`main/app_config.h`, `main/voice.c`)
+
+- 호출 응답 TTS 문구: `"네, 말씀하세요!"` → **`"네, 주인님!"`**, 큰 눈 아래 안내 문구도 `네, 주인님! 말씀하세요`.
+- 캐시 파일 이름을 `wake_reply.wav` → **`wake_reply_master.wav`**로 바꿨습니다. SD카드/SPIFFS에 예전 문구 캐시가 남아 있어도 다시 쓰지 않고, 부팅 뒤 새 문구를 TTS로 한 번 받아 새 이름으로 저장합니다.
+
+### 4. AXP2101 충전 전류 상향 (`main/power.c`)
+
+AXP2101 데이터시트 V1.4 8.2절 레지스터 정의를 확인해 `power_init()`에서 적용하고, 부팅 로그에 전/후 값을 남깁니다.
+
+| 레지스터 | 의미 | 비트 정의 | 적용 값 |
+|---|---|---|---|
+| `REG 0x16` | Input current limit | `[2:0]`: 000=100mA · 001=500mA(POR 기본) · 010=900mA · **011=1000mA** · 100=1500mA · 101=2000mA (`[7:3]` reserved RO) | `011b` (500 → **1000mA**) |
+| `REG 0x62` | ICC charger constant current | `[4:0]`: N≤8면 25×N mA, N>8이면 200+100×(N−8) mA — 01011=500 · 01100=600 · 01101=700 · **01110=800mA** (`[7:5]` reserved RO) | `01110b` (**800mA**, 3.7V 1000mAh 배터리 0.8C) |
+| `REG 0x18` | Charger/fuel gauge/watchdog on/off | bit3 gauge_en(1) · bit2 btn_chg_en(0) · **bit1 chg_en** · bit0 watchdog_en(0) | bit1 `chg_en=1` 확인(꺼져 있으면 켬) |
+
+- 입력 한도는 PC USB 2.0 포트에서도 무리하지 않는 1000mA로 잡았습니다(1500mA를 원하면 `IN_LIM_1000MA`를 `0x04`로).
+
+### 5. KITT 스캐너 좌우로 더 넓게 (`main/deskclock.c`)
+
+- 사용자 요청 *“키트 불빛을 좌우로 좀더 가게”* 반영 — `y 80~89` 위치와 높이는 그대로 두고, 막대를 `x 115~364`(250px, 8칸) → **`x 33~447`(414px, 14칸, LED 24×8px·간격 6px)**으로 넓혔습니다(좌우 여백 33px).
+- 머리 속도도 넓어진 폭에 맞춰 소폭 올려(110 · 활발 220 Q8/틱) 평소 약 **2.4초 1왕복**, 활발 모드 약 **1.2초 1왕복**입니다. 전송량은 480px 전체 폭 밴드 그대로(480×12×2 ≈ 11.5KB/프레임).
+
+### 6. 고니봇 → 피클 직접 명령 (`main/audio.c/.h`, `main/voice.c`, `main/status_client.c/.h`, `main/web_server.c`, `main/web/index.html`)
+
+- **판별**: `"아리야"` 호출 뒤 말한 내용을 `gpt-4o-mini`에 보낼 때, 알람·리마인더·타이머, 세금계산서·납품·발주·매입·매출 기록/조회, 메일 확인/발송, 구글 시트·문서 작업, 일정 등록, 전화·문자처럼 **기기·계정에서 실제로 무언가를 실행해야 하는 명령**이면 답 대신 정확히 **`[PICKLE]`** 한 단어로 답하도록 시스템 프롬프트에 넣었습니다. 마진·원가 계산 등 바로 답할 수 있는 질문은 기존처럼 1~2문장으로 답합니다.
+- **전송**: `audio_ntfy_send()` — `https://ntfy.sh/<ntfy_topic>`으로 `{"source":"gonibot","text":"<원문>","ts":<epoch>}`를 HTTPS POST(`Content-Type: text/plain` — 이 JSON 문자열이 ntfy 메시지의 `message`로 그대로 실림). 성공하면 TTS로 **“피클에 전달했어요!”**, 토픽이 없으면 “피클 연결이 아직 설정되지 않았어요”, 실패하면 “피클 전달에 실패했어요”로 안내합니다.
+- **토픽 숨김**: 토픽 문자열은 공개 저장소에 하드코딩하지 않습니다. 보드가 5분마다 읽는 비공개 Gist `gonibot-status.json`의 **`"ntfy_topic"` 필드**에서 읽고(`status_client.c`), 웹 [마감·납품 알림] 카드에서 넣은 **NVS `ntfy_topic` 값이 있으면 그걸 우선** 씁니다(`POST /api/ntfy_topic`, 빈 값이면 오버라이드 삭제). 허용 형식: 영문·숫자·`-`·`_` 1~64자(또는 `https://ntfy.sh/<토픽>` 전체 주소).
+- 웹 `/api/status`에 `ntfy_topic`·`ntfy_source`(nvs/gist)·`ntfy_gist_topic`, `/api/info`에 `ntfy_topic_set` 추가.
+
+### 변경 파일
+`VERSION`, `main/app_config.h`, `main/power.c`, `main/deskclock.c`, `main/alerts.c/.h`, `main/ui.c`, `main/closing.c`, `main/status_client.c/.h`, `main/audio.c/.h`, `main/voice.c`, `main/web_server.c`, `main/web/index.html`, `docs/index.html`, `README.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(20개 C 파일 + CMake 소스 목록).
+- 토픽 설정은 배포 후 비공개 Gist `gonibot-status.json`에 `"ntfy_topic": "<비밀 토픽>"`을 넣거나, 보드 웹의 [피클 전달 토픽] 칸에서 저장하면 됩니다.
+- **실물 확인 필요**: 배지를 눌러 마감 체크·알림 상세로 직행, 시계 터치해도 눈 화면 안 바뀜, “아리야” 호출 시 “네, 주인님!”, 충전 속도·부팅 로그(AXP2101 충전 설정), KITT 좌우 끝 이동, 피클 명령 전달.
+
+---
+
 ## 고니봇 v0.5.0 — SD카드 저장 · 즉석 음성 비서 · 퇴근 전 마감 체크 · USB 설치 NVS 보존
 
 사용자가 고른 1호기 기능 중 남은 4가지를 넣은 버전입니다. v0.4.16의 호출어 `"아리야/아리아"`, v0.4.15의 무한 재부팅 긴급 수정·브리핑 자동 낭독 끄기(`BRIEF_AUTOPLAY 0`), v0.4.13의 브리핑 끊김 제거·소프트 게인 ×2.4·초대형 시계(184px)·자동 회전은 그대로입니다.

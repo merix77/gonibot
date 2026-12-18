@@ -1,9 +1,9 @@
 /*
  * 고니봇 탁상시계 화면 (사용자가 고른 3안, v0.3.0 큰 시계 → v0.4.12 초대형 시계)
  *
- *   상단 상태줄: OK / v0.4.12 / 배터리 %      (ui.c가 그림, y 10~30)
+ *   상단 상태줄: OK / v0.6.0 / 배터리 %      (ui.c가 그림, y 10~30)
  *   그 아래     : 알림 배지 알약               (alerts.c가 그림, y 38~74)
- *   그 아래     : KITT 빨간 스캐너 불빛        (v0.4.14, y 80~89, 8칸 LED 왕복)
+ *   그 아래     : KITT 빨간 스캐너 불빛        (v0.4.14, y 80~89 · v0.6.0 좌우 끝까지 14칸 LED 왕복)
  *   중앙        : 초대형 디지털 시계 HH:MM (KST, 184px 글리프 잉크 y 103~244)
  *   그 아래     : 12월 18일 금요일              (y 294~316)
  *   그 아래     : 공릉동 3°C · 흐림             (y 364~385)
@@ -16,9 +16,11 @@
  * 폰트는 한글이 들어 있는 main/fonts 아래 C 파일을 쓴다.
  *
  * v0.4.14: 전격 Z작전 키트(KITT) 빨간 스캐너 불빛 — 배지(y 38~74) 아래·시계 잉크(y 103) 위의
- * 빈 띠 y=80~89(배지와 6px, 시계 잉크와 14px 여백)에 250×10 둥근 막대(중앙 x=115~364)와
- * 26×8 둥근 LED 8칸(간격 6px)을 둔다. 밝은 머리(#FF6666 코어 → #FF1E1E)가 왼쪽↔오른쪽으로
- * 약 1.6초에 1왕복하며 지나간 자리 2~3칸에 점점 어두워지는 빨간 꼬리를 남긴다(25fps, 40ms).
+ * 빈 띠 y=80~89(배지와 6px, 시계 잉크와 14px 여백)에 둥근 막대와 LED를 둔다.
+ * v0.6.0: 사용자 요청("키트 불빛을 좌우로 좀더 가게")으로 스캐너 폭을 250px(8칸) → 414px(14칸,
+ *   x 33~447, 좌우 여백 33px)로 넓혔다. y 위치와 막대 높이(10px)·LED 높이(8px)는 그대로다.
+ *   LED 14칸 × 24px, 간격 6px → 14×24 + 13×6 = 414px. 머리 이동 속도도 넓어진 폭에 맞춰
+ *   약간 올렸다(평소 110 · 활발 220 Q8/틱 → 왕복 약 2.4초 / 1.2초).
  * 이 막대는 시계 화면 레이어(s_clock) 안에만 있어 큰 눈·알림 상세 화면에서는 보이지 않는다.
  * screen_rot.c의 무효화 규칙으로 갱신 밴드는 가로 480px가 되므로, 띠 높이를 10px로 얇게
  * 유지한다(프레임당 480×12×2 ≈ 11.5KB 전송).
@@ -56,19 +58,20 @@ static const char *TAG = "clock";
 #define COLOR_WEATHER 0xAFC8E8
 #define COLOR_HINT    0x6E6E78
 
-/* v0.4.14: KITT 스캐너 (배지 아래 y 80~89 · 시계 잉크 y 103 위, 가운데 정렬) */
-#define KITT_X        115
+/* v0.4.14: KITT 스캐너 (배지 아래 y 80~89 · 시계 잉크 y 103 위, 가운데 정렬)
+ * v0.6.0: 8칸 250px → 14칸 414px (x 33~447). 좌우 여백만 남기고 화면 끝까지 쓸어간다. */
+#define KITT_X        33
 #define KITT_Y        80
-#define KITT_W        250
+#define KITT_W        414
 #define KITT_H        10
-#define KITT_SEG_N    8
-#define KITT_SEG_W    26
+#define KITT_SEG_N    14
+#define KITT_SEG_W    24
 #define KITT_SEG_H    8
 #define KITT_SEG_GAP  6
 #define KITT_TICK_MS  40
-#define KITT_MAX_POS  ((KITT_SEG_N - 1) * 256) /* Q8 고정소수점 0..7칸 */
-#define KITT_STEP_CALM   90                     /* 3584/40 → 약 1.6초에 1왕복 */
-#define KITT_STEP_LIVELY 180                    /* 약 0.8초에 1왕복 */
+#define KITT_MAX_POS  ((KITT_SEG_N - 1) * 256) /* Q8 고정소수점 0..13칸 */
+#define KITT_STEP_CALM   110                    /* 3328/110 ≈ 30틱 한쪽 → 약 2.4초에 1왕복 */
+#define KITT_STEP_LIVELY 220                    /* 약 1.2초에 1왕복 */
 #define KITT_COL_OFF  0x220404
 #define KITT_COL_RED  0xFF1E1E
 #define KITT_COL_CORE 0xFF6666
@@ -131,7 +134,7 @@ static uint32_t kitt_seg_color(int b)
     return c;
 }
 
-/* 지금 위치(s_kitt_pos)로 8칸 밝기를 계산해 바뀐 칸만 색을 바꾸고 막대를 무효화한다.
+/* 지금 위치(s_kitt_pos)로 14칸 밝기를 계산해 바뀐 칸만 색을 바꾸고 막대를 무효화한다.
  * 머리 한 칸(dist ≤ 0.65칸)은 가득, 꼬리는 진행 반대쪽으로 2.6칸(활발할 때 3.2칸)에 걸쳐 (1-x)^2. */
 static void kitt_draw(bool force)
 {
@@ -235,7 +238,7 @@ void deskclock_init(lv_obj_t *parent)
     lv_label_set_text(s_lbl_hint, "");
     lv_obj_align(s_lbl_hint, LV_ALIGN_BOTTOM_MID, 0, Y_HINT);
 
-    /* v0.4.14: KITT 스캐너 — 어두운 붉은 바탕 막대 + 둥근 LED 8칸 */
+    /* v0.4.14: KITT 스캐너 — 어두운 붉은 바탕 막대 + 둥근 LED 14칸 (v0.6.0) */
     s_kitt_bar = lv_obj_create(parent);
     lv_obj_set_scrollable(s_kitt_bar, false);
     lv_obj_set_clickable(s_kitt_bar, false);
@@ -307,12 +310,12 @@ static void update_hint(void)
     } else if (s_setup) {
         snprintf(buf, sizeof(buf), "Wi-Fi SETUP · %s", (s_ip[0] != '\0') ? s_ip : AP_IP);
     } else if (s_ip[0] == '\0') {
-        snprintf(buf, sizeof(buf), "터치하면 눈이 크게 깨어나요");
+        snprintf(buf, sizeof(buf), "\"아리야\"라고 부르면 깨어나요");
     } else {
         /* 6초 안내 → 3초 IP 반복 */
         const uint32_t phase = (lv_tick_get() / 1000) % 9;
         if (phase < 6) {
-            snprintf(buf, sizeof(buf), "터치하면 눈이 크게 깨어나요");
+            snprintf(buf, sizeof(buf), "\"아리야\"라고 부르면 깨어나요");
         } else {
             snprintf(buf, sizeof(buf), "http://%s", s_ip);
         }

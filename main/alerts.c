@@ -36,7 +36,8 @@ static const char *TAG = "alerts";
 #define PILL_Y      38
 #define PILL_H      36
 #define PILL_PAD_X  16
-#define PILL_GAP    10
+#define PILL_GAP    16 /* v0.6.0: 터치 영역을 좌우로 4px씩 넓혀도(ext click) 겹치지 않게 10→16 */
+#define PILL_EXT_CLICK 4 /* v0.6.0: 알약 바깥 4px까지 터치 인정 → 터치 영역 높이 36+8 = 44px (손가락 최소 44px) */
 
 /* ---- 알림 상세 화면 ---- */
 /* 상단 y 10~30은 ui.c의 상태줄(OK / v0.3.0 / 배터리)이 항상 그 위에 그려지므로 비워 둔다 */
@@ -110,7 +111,7 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
     return lbl;
 }
 
-static lv_obj_t *make_pill(lv_obj_t *parent, lv_event_cb_t badge_cb)
+static lv_obj_t *make_pill(lv_obj_t *parent, lv_event_cb_t badge_cb, int code)
 {
     lv_obj_t *p = lv_obj_create(parent);
     lv_obj_set_scrollable(p, false);
@@ -123,7 +124,12 @@ static lv_obj_t *make_pill(lv_obj_t *parent, lv_event_cb_t badge_cb)
     lv_obj_set_style_bg_color(p, lv_color_hex(COL_PILL_MISS), 0);
     lv_obj_set_size(p, 10, PILL_H);
     lv_obj_set_clickable(p, true);
-    lv_obj_add_event_cb(p, badge_cb, LV_EVENT_PRESSED, NULL);
+    /* v0.6.0: 터치 영역을 바깥 4px까지 늘려 높이 44px 확보(시각 크기는 그대로 36px).
+     *  이벤트는 화면(screen_pressed_cb)과 같은 LV_EVENT_CLICKED로 통일한다 —
+     *  손을 떼는 순간 한 번만 발생하므로, PRESSED에서 화면을 숨길 때 생기던
+     *  "배지를 눌렀는데 화면 자체 터치로도 잡혀 눈 화면으로 넘어가는" 겹침이 없다. */
+    lv_obj_set_ext_click_area(p, PILL_EXT_CLICK);
+    lv_obj_add_event_cb(p, badge_cb, LV_EVENT_CLICKED, (void *)(intptr_t)code);
 
     lv_obj_t *lbl = lv_label_create(p);
     lv_obj_set_style_text_font(lbl, &gonibot_font_alert22, 0);
@@ -171,9 +177,9 @@ static lv_obj_t *make_card(lv_obj_t *parent, int index)
 
 void alerts_init(lv_obj_t *clock_layer, lv_obj_t *alert_layer, lv_event_cb_t badge_cb)
 {
-    /* 시계 화면 배지 3개 (미입력 · 납품 · OK) */
+    /* 시계 화면 배지 3개 (미입력=0 · 납품=1 · OK=2) — code는 badge_cb의 user_data로 넘긴다 */
     for (int i = 0; i < PILL_NUM; i++) {
-        s_pill[i] = make_pill(clock_layer, badge_cb);
+        s_pill[i] = make_pill(clock_layer, badge_cb, i);
     }
     memset(&s_badge_last, 0, sizeof(s_badge_last));
 

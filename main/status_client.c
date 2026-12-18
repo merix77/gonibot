@@ -40,6 +40,7 @@ static status_snapshot_t s_snap;
 static SemaphoreHandle_t s_mtx = NULL;
 static TaskHandle_t s_task = NULL;
 static char s_url[STATUS_URL_MAX];
+static char s_ntfy_override[NTFY_TOPIC_BUF]; /* v0.6.0: NVS "ntfy_topic" 오버라이드 (비어 있으면 Gist 값) */
 static bool s_started = false;
 
 /* v0.4.15 (긴급): 요청 한 번에 쓰는 큰 버퍼(스냅샷 약 1.8KB + 본문 3KB)를 태스크 스택이 아니라
@@ -103,6 +104,175 @@ static void copy_utf8(char *dst, size_t cap, const char *src)
 const char *status_client_default_url(void)
 {
     return STATUS_URL_DEFAULT;
+}
+
+/* v0.6.0 — ntfy 토픽 정규화.
+ *  "gonibot-abc" 같은 토픽 이름이나 "https://ntfy.sh/gonibot-abc" 전체 주소를 받아
+ *  토픽 부분만 꺼내 [A-Za-z0-9_-] 1~64자인지 검사한다. 유효하면 out에 넣고 true. */
+static bool ntfy_topic_normalize(const char *in, char *out, size_t out_len)
+{
+    if (out == NULL || out_len == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    if (in == NULL) {
+        return false;
+    }
+    /* 앞뒤 공백 무시 */
+    while (*in == ' ' || *in == '\t' || *in == '\r' || *in == '\n') {
+        in++;
+    }
+    const char *p = in;
+    const char *url_sep = strstr(in, "://");
+    if (url_sep != NULL) {
+        /* URL이면 경로의 마지막 조각을 토픽으로 본다 (쿼리·조각 제외) */
+        const char *path = strchr(url_sep + 3, '/');
+        if (path == NULL) {
+            return false;
+        }
+        p = path + 1;
+    }
+    /* 쿼리·프래그먼트 앞까지 */
+    char tmp[128];
+    size_t n = 0;
+    for (const char *q = p; *q != '\0' && *q != '?' && *q != '#'; q++) {
+        if (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n' || *q == '/') {
+            break;
+        }
+        if (n + 1 >= sizeof(tmp)) {
+            return false;
+        }
+        tmp[n++] = *q;
+    }
+    tmp[n] = '\0';
+    if (n == 0 || n > NTFY_TOPIC_LEN) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)tmp[i];
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                        c == '-' || c == '_';
+        if (!ok) {
+            return false;
+        }
+    }
+    if (n + 1 > out_len) {
+        return false;
+    }
+    memcpy(out, tmp, n + 1);
+    return true;
+}
+
+static void ntfy_override_load(void)
+{
+    s_ntfy_override[0] = '\0';
+    char stored[NTFY_TOPIC_BUF + 16];
+    size_t len = sizeof(stored);
+    stored[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_str(h, NVS_KEY_NTFY_TOPIC, stored, &len) != ESP_OK) {
+            stored[0] = '\0';
+        }
+        nvs_close(h);
+    }
+    if (stored[0] != '\0') {
+        char norm[NTFY_TOPIC_BUF];
+        if (ntfy_topic_normalize(stored, norm, sizeof(norm))) {
+            snprintf(s_ntfy_override, sizeof(s_ntfy_override), "%s", norm);
+        }
+    }
+}
+
+void status_client_get_ntfy_topic_info(char *effective, size_t eff_len, char *source, size_t src_len)
+{
+    if (effective != NULL && eff_len > 0) {
+        effective[0] = '\0';
+    }
+    if (source != NULL && src_len > 0) {
+        source[0] = '\0';
+    }
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (s_ntfy_override[0] != '\0') {
+            if (effective != NULL && eff_len > 0) {
+                snprintf(effective, eff_len, "%s", s_ntfy_override);
+            }
+            if (source != NULL && src_len > 0) {
+                snprintf(source, src_len, "nvs");
+            }
+        } else if (s_snap.ntfy_topic[0] != '\0') {
+            if (effective != NULL && eff_len > 0) {
+                snprintf(effective, eff_len, "%s", s_snap.ntfy_topic);
+            }
+            if (source != NULL && src_len > 0) {
+                snprintf(source, src_len, "gist");
+            }
+        }
+        xSemaphoreGive(s_mtx);
+        return;
+    }
+    /* 뮤텍스 전(或因 잠금 시간 초과): 잠금 없이 읽기만 한다 */
+    if (s_ntfy_override[0] != '\0') {
+        if (effective != NULL && eff_len > 0) {
+            snprintf(effective, eff_len, "%s", s_ntfy_override);
+        }
+        if (source != NULL && src_len > 0) {
+            snprintf(source, src_len, "nvs");
+        }
+    } else if (s_snap.ntfy_topic[0] != '\0') {
+        if (effective != NULL && eff_len > 0) {
+            snprintf(effective, eff_len, "%s", s_snap.ntfy_topic);
+        }
+        if (source != NULL && src_len > 0) {
+            snprintf(source, src_len, "gist");
+        }
+    }
+}
+
+void status_client_get_ntfy_topic(char *out, size_t len)
+{
+    status_client_get_ntfy_topic_info(out, len, NULL, 0);
+}
+
+bool status_client_set_ntfy_topic(const char *topic)
+{
+    char next[NTFY_TOPIC_BUF];
+    next[0] = '\0';
+    if (topic != NULL && topic[0] != '\0' && topic[0] != ' ' && topic[0] != '\t') {
+        if (!ntfy_topic_normalize(topic, next, sizeof(next))) {
+            return false; /* 형식 오류 (허용: 영문·숫자·-·_ 1~64자 또는 https://ntfy.sh/<토픽>) */
+        }
+    }
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t err;
+    if (next[0] == '\0') {
+        err = nvs_erase_key(h, NVS_KEY_NTFY_TOPIC);
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            err = ESP_OK;
+        }
+    } else {
+        err = nvs_set_str(h, NVS_KEY_NTFY_TOPIC, next);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err != ESP_OK) {
+        return false;
+    }
+
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+        snprintf(s_ntfy_override, sizeof(s_ntfy_override), "%s", next);
+        xSemaphoreGive(s_mtx);
+    } else {
+        snprintf(s_ntfy_override, sizeof(s_ntfy_override), "%s", next);
+    }
+    ESP_LOGI(TAG, "피클 ntfy 토픽 %s", next[0] ? "저장(NVS 오버라이드)" : "오버라이드 삭제(Gist 값 사용)");
+    return true;
 }
 
 static void url_load(void)
@@ -281,6 +451,15 @@ static bool parse_status_json(const char *body, status_snapshot_t *tmp)
     if (cJSON_IsString(jba) && jba->valuestring != NULL &&
         (strncmp(jba->valuestring, "https://", 8) == 0 || strncmp(jba->valuestring, "http://", 7) == 0)) {
         copy_utf8(tmp->briefing_audio_url, sizeof(tmp->briefing_audio_url), jba->valuestring);
+    }
+
+    /* v0.6.0: 피클 명령 전달용 ntfy 토픽 (선택 필드, 형식이 틀리면 무시) */
+    const cJSON *jnt = cJSON_GetObjectItemCaseSensitive(root, "ntfy_topic");
+    if (cJSON_IsString(jnt) && jnt->valuestring != NULL) {
+        char norm[NTFY_TOPIC_BUF];
+        if (ntfy_topic_normalize(jnt->valuestring, norm, sizeof(norm))) {
+            snprintf(tmp->ntfy_topic, sizeof(tmp->ntfy_topic), "%s", norm);
+        }
     }
 
     cJSON_Delete(root);
@@ -481,6 +660,7 @@ void status_client_start(void)
         s_mtx = xSemaphoreCreateMutex();
     }
     url_load();
+    ntfy_override_load();
     memset(&s_snap, 0, sizeof(s_snap));
     ESP_LOGI(TAG, "알림 폴링 시작 (5분마다): %.80s", s_url);
 

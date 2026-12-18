@@ -41,7 +41,7 @@ typedef struct {
     int memo_free_kb;               /* 저장소 남은 공간(KB) — SD카드면 SD 여유 */
     int memo_total_kb;              /* v0.5.0: 저장소 전체 크기(KB) */
     bool memo_on_sd;                /* v0.5.0: SD카드(/sdcard)에 저장 중이면 true, 아니면 SPIFFS(/storage) */
-    bool wake_reply_cached;         /* "네, 말씀하세요" 응답 WAV 캐시 준비됨 */
+    bool wake_reply_cached;         /* "네, 주인님!" 응답 WAV 캐시 준비됨 (v0.6.0) */
     char memo_error[96];            /* 마지막 메모 저장 실패 사유 */
 } voice_status_t;
 

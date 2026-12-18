@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "app_config.h"
+
 /*
  * 마감·납품 알림 상태 — 비공개 GitHub Gist(gonibot-status.json)를 폴링한다.
  *
@@ -17,7 +19,8 @@
  *   ],
  *   "updated": "12-17 11:08",
  *   "briefing_text": "좋은 아침입니다 ...",           (선택, v0.4.0)
- *   "briefing_audio_url": "https://.../brief.wav"     (선택, v0.4.0)
+ *   "briefing_audio_url": "https://.../brief.wav",    (선택, v0.4.0)
+ *   "ntfy_topic": "gonibot-xxxx"                      (선택, v0.6.0 — 피클 명령 전달용 비밀 토픽)
  * }
  *
  * - Wi-Fi가 붙은 직후 1회, 그 뒤 5분마다 (실패하면 1분 뒤) 폴링한다.
@@ -53,6 +56,7 @@ typedef struct {
     char error[64];        /* 마지막 실패 사유 (성공하면 "") */
     char briefing_text[1024];      /* v0.4.0: 아침 브리핑 글 (선택 필드, v0.4.13: 512→1024바이트 — 한글 170자 넘는 브리핑 잘림 수정) */
     char briefing_audio_url[STATUS_URL_MAX]; /* v0.4.0: 브리핑 WAV 주소 (선택 필드) */
+    char ntfy_topic[NTFY_TOPIC_BUF]; /* v0.6.0: Gist "ntfy_topic" — 피클 실행 명령을 보낼 ntfy 토픽 (영문·숫자·-·_ 1~64자) */
 } status_snapshot_t;
 
 void status_client_start(void);
@@ -73,3 +77,13 @@ bool status_client_set_url(const char *url);
 
 /* 지금 쓰는 주소 */
 void status_client_get_url(char *out, size_t len);
+
+/* v0.6.0 — 피클 명령 전달용 ntfy 토픽.
+ *  우선순위: 웹에서 저장한 NVS "ntfy_topic" 오버라이드 > Gist JSON의 "ntfy_topic" > 없음("").
+ *  "https://ntfy.sh/<토픽>" 전체 주소를 넣어도 마지막 경로 조각(토픽)만 꺼내 정규화한다.
+ *  허용 글자: 영문·숫자·-·_ 1~64자 (ntfy 규칙). 그 밖의 값은 버린다. */
+void status_client_get_ntfy_topic(char *out, size_t len);
+/* effective(지금 쓰는 토픽)와 source("nvs"|"gist"|"")를 함께 돌려준다 */
+void status_client_get_ntfy_topic_info(char *effective, size_t eff_len, char *source, size_t src_len);
+/* NVS 오버라이드 저장. "" 또는 NULL이면 오버라이드 삭제(Gist 값 사용). 형식이 틀리면 false */
+bool status_client_set_ntfy_topic(const char *topic);
