@@ -16,7 +16,7 @@
 | **탁상시계 · 날짜 · 날씨 · 하단 IP 줄 · KITT 스캐너** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184`, v0.4.14 KITT 빨간 LED 막대(`KITT_Y=80`, 250×10, 8칸, 40ms 타이머) |
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
 | **퇴근 전 마감 체크 화면 (v0.5.0)** | `main/closing.c/.h`, `main/ui.c` | 시계 화면 [마감 체크] 버튼(x 390~462·y 394~430) → `UI_MODE_CHECK`. Gist `sales_missing` 날짜 범위로 제일/곤이네 오늘 미입력 판정, `deliveries` 오늘 합계, 터치 체크 3개(NVS `chk_date`/`chk_bits`, 날짜 바뀌면 초기화). 스냅샷은 PSRAM 힙 1개만 보관 |
-| **SD카드 우선 저장소 (v0.5.0)** | `main/memo_store.c/.h`, `sdkconfig.defaults` | `bsp_sdcard_mount()`(SDMMC 1bit: CLK GPIO2·CMD GPIO1·D0 GPIO3) → `/sdcard`(FAT32, 최대 20건). 실패/없음이면 SPIFFS `/storage`(3건) 폴백. `wake_reply.wav`도 `memo_store_cache_path()`로 SD 우선. `CONFIG_FATFS_LONG_FILENAMES=y`·`LN_HEAP=y` 필요 |
+| **SD카드 우선 저장소 (v0.5.0)** | `main/memo_store.c/.h`, `sdkconfig.defaults` | `bsp_sdcard_mount()`(SDMMC 1bit: CLK GPIO2·CMD GPIO1·D0 GPIO3) → `/sdcard`(FAT32, 최대 20건). 실패/없음이면 SPIFFS `/storage`(3건) 폴백. `wake_reply.wav`도 `memo_store_cache_path()`로 SD 우선. `CONFIG_FATFS_LFN_HEAP=y` 필요 |
 | **즉석 음성 비서 (v0.5.0)** | `main/audio.c`(`audio_chat_answer`), `main/voice.c`, `main/ui.c`(`ui_voice_qa`) | "아리야" 호출 뒤 STT 글 → `gpt-4o-mini`(정육 원가·마진 시스템 프롬프트: 1근=600g, 판매가 기준 마진율) → `audio_tts_speak()`(tts-1/alloy). 요청/응답 버퍼 각 4KB는 PSRAM 힙(`s_chat_body`/`s_chat_resp`). 화면: 위 `s_heard_lbl`(hint16, y 48) · 아래 `s_listen_lbl`(alert22, 폭 456, 최대 3줄·60자, bottom -12) |
 | **충전 표시 (v0.5.0)** | `main/ui.c`(`ui_set_battery`), `main/power.c`, `main/main.c` | AXP2101 `charging`/`vbus` → 배터리 라벨(`lv_font_montserrat_16`에 LV_SYMBOL_CHARGE 0xF0E7·LV_SYMBOL_USB 0xF287 포함 확인). 충전 중 초록 번개+%, vbus만 하늘색 USB표+%, 방전 중에는 잔량별 색 |
 | **USB 웹 플래셔 manifest (v0.5.0)** | `tools/make_manifest.py`, `docs/index.html` | 파티션별 4 parts(0x0/0x8000/0xF000/0x20000)로 nvs(0x9000) 보존. `new_install_prompt_erase: true` 유지(Erase 미체크 시 parts만 쓰기). `build/`에서 개별 bin을 manifest 옆 `firmware/`로 복사 — 워크플로 수정 불필요 |
@@ -92,7 +92,7 @@
 
 16. **SD카드 우선 저장소 (v0.5.0)**:
     - `memo_store_init()`은 `bsp_sdcard_mount()`(SDMMC 1bit, CLK GPIO2·CMD GPIO1·D0 GPIO3, BSP 2.0.2 기본 Kconfig라 자동 포맷 안 함)를 먼저 시도해 성공하면 `/sdcard`, 실패하면 SPIFFS `/storage`로 폴백합니다. `s_dir` 하나만 바꿔 경로(`memo_NNNN.wav`, `wake_reply.wav`)를 만들므로 하위 경로를 쓰지 마세요.
-    - FAT32는 `sdkconfig.defaults`의 `CONFIG_FATFS_LONG_FILENAMES=y`·`CONFIG_FATFS_LFN_HEAP=y`가 필요합니다(기본 `LFN_NONE`이면 `memo_0001.wav`·`wake_reply.wav`가 8.3으로 저장되지 않음). 용량 조회는 `esp_vfs_fat_info()`(3초 캐시), SPIFFS는 `esp_spiffs_info()` 그대로입니다.
+    - FAT32는 `sdkconfig.defaults`의 `CONFIG_FATFS_LFN_HEAP=y`가 필요합니다(choice `FATFS_LONG_FILENAMES`의 기본 `FATFS_LFN_NONE`이면 `memo_0001.wav`·`wake_reply.wav`가 8.3으로 저장되지 않음). 용량 조회는 `esp_vfs_fat_info()`(3초 캐시), SPIFFS는 `esp_spiffs_info()` 그대로입니다.
     - SD카드는 최대 20건(`MEMO_MAX_FILES_SD`), SPIFFS는 3건(`MEMO_MAX_FILES`)과 256KB 여유·ENOSPC 재시도(v0.4.13)를 유지합니다.
 
 17. **즉석 음성 비서 (v0.5.0)**:

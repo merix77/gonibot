@@ -3,7 +3,7 @@
 공릉동 정육점 「제일축산」 카운터에서 쓰는 ESP32-S3 데스크 로봇 **고니봇**의 펌웨어입니다.
 **v0.5.0**은 **SD카드 저장 · 보드 내 즉석 음성 비서(gpt-4o-mini + TTS) · 퇴근 전 마감 체크 화면 · USB 설치 NVS 보존 · 충전 표시**를 담은 버전입니다.
 
-- **SD카드 저장소 (`memo_store.c`)**: FAT32 microSD를 BSP `bsp_sdcard_mount()`(SDMMC 1bit, CLK GPIO2·CMD GPIO1·D0 GPIO3)로 `/sdcard`에 먼저 마운트하고 음성메모 `memo_NNNN.wav`·호출 응답 캐시 `wake_reply.wav`를 SD카드에 저장(최대 20건). SD카드가 없을 때만 기존 SPIFFS(`/storage`, 3건)로 폴백. 웹 상태창에 SD 인식 여부·여유/전체 용량 표시. (`sdkconfig.defaults`에 `CONFIG_FATFS_LONG_FILENAMES=y`·`CONFIG_FATFS_LFN_HEAP=y` 필요)
+- **SD카드 저장소 (`memo_store.c`)**: FAT32 microSD를 BSP `bsp_sdcard_mount()`(SDMMC 1bit, CLK GPIO2·CMD GPIO1·D0 GPIO3)로 `/sdcard`에 먼저 마운트하고 음성메모 `memo_NNNN.wav`·호출 응답 캐시 `wake_reply.wav`를 SD카드에 저장(최대 20건). SD카드가 없을 때만 기존 SPIFFS(`/storage`, 3건)로 폴백. 웹 상태창에 SD 인식 여부·여유/전체 용량 표시. (`sdkconfig.defaults`에 `CONFIG_FATFS_LFN_HEAP=y` 필요)
 - **즉석 음성 비서 (`audio.c`, `voice.c`, `ui.c`)**: `"아리야"` 호출 뒤 말한 질문을 Whisper STT → OpenAI Chat `gpt-4o-mini`(정육 원가·마진 규칙: 1근=600g, 판매가 기준 마진율·원가 대비 수익률, `"즉, ○○ 팔면 △△원 남고, 판매가 기준 마진율은 약 □%"` 요약) → `audio_tts_speak()`(tts-1/alloy)로 스피커에 바로 읽어 줌. 큰 눈 위에는 들은 말, 아래에는 답 요약(최대 3줄·60자)을 표시.
 - **퇴근 전 마감 체크 화면 (`closing.c`)**: 시계 화면 오른쪽 아래 [마감 체크] 버튼(또는 웹 `POST /api/mode?m=check`) → 제일축산·곤이네 마감 미입력 여부(Gist `sales_missing` 날짜 범위), 오늘 납품 건수·중량, 터치 체크 3개(NVS `chk_date`·`chk_bits`, 날짜 바뀌면 초기화).
 - **USB 웹 플래셔 NVS 보존 (`tools/make_manifest.py`)**: `gonibot-merged.bin` 한 덩어리 대신 파티션별 4개 parts(bootloader 0x0 · partition-table 0x8000 · otadata 0xF000 · app 0x20000)로 쓰고 nvs(0x9000~0xEFFF)는 건드리지 않음. `new_install_prompt_erase: true`의 "Erase device" 체크박스(기본 꺼짐)를 체크하지 않고 Next를 누르면 Wi-Fi·OpenAI 키가 유지됨.

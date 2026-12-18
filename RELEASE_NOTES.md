@@ -13,7 +13,7 @@
 
 - Waveshare BSP 2.0.2의 `bsp_sdcard_mount()`(SDMMC 1bit, CLK GPIO2 · CMD GPIO1 · D0 GPIO3)로 **FAT32 SD카드를 `/sdcard`에 먼저 마운트**합니다. 없거나 마운트 실패면 기존 SPIFFS(`/storage`)로 폴백합니다.
 - 음성메모 `memo_NNNN.wav/.txt`와 호출 응답 캐시 `wake_reply.wav`를 SD카드 우선으로 저장합니다. SD카드에서는 **최근 20건** 보관(SPIFFS는 기존 3건·여유 256KB·ENOSPC 재시도 그대로).
-- `sdkconfig.defaults`에 `CONFIG_FATFS_LONG_FILENAMES=y`·`CONFIG_FATFS_LFN_HEAP=y` 추가 — 기본값(`LFN_NONE`)이면 `memo_0001.wav`·`wake_reply.wav` 같은 8.3 초과 이름이 저장되지 않습니다.
+- `sdkconfig.defaults`에 `CONFIG_FATFS_LFN_HEAP=y` 추가 — 기본값(`FATFS_LFN_NONE`)이면 `memo_0001.wav`·`wake_reply.wav` 같은 8.3 초과 이름이 저장되지 않습니다.
 - 웹 상태창에 **저장소** 줄과 음성 카드 [메모 저장소]에 SD카드 인식 여부·여유/전체 용량(예: `SD카드 /sdcard · 0건 · 여유 29.4GB`)을 표시합니다. `/api/info`·`/api/voice/status`·`/api/memos`에 `storage`(`sdcard`/`spiffs`/`none`)·`memo_on_sd`·`memo_total_kb` 추가.
 
 ### 3. 보드 내 즉석 음성 비서 — gpt-4o-mini 답변 + TTS로 바로 듣기 (`main/audio.c`, `main/voice.c`, `main/ui.c`)

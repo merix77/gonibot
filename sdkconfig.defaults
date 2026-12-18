@@ -59,8 +59,8 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_SPIFFS_PAGE_SIZE=256
 CONFIG_SPIFFS_MAX_PARTITIONS=3
 # v0.5.0: SD카드(FAT32)에 memo_NNNN.wav · wake_reply.wav 처럼 8.3을 넘는 긴 파일 이름을 저장하므로
-# 긴 파일 이름(LFN)을 켠다. 기본값(FATFS_LFN_NONE)이면 이름이 8.3으로 잘려 파일을 찾지 못한다.
-CONFIG_FATFS_LONG_FILENAMES=y
+# 긴 파일 이름(LFN)을 켠다(choice FATFS_LONG_FILENAMES 에서 LFN_HEAP 선택 → FF_USE_LFN=3).
+# 기본값(FATFS_LFN_NONE)이면 이름이 8.3으로 잘려 파일을 찾지 못한다.
 CONFIG_FATFS_LFN_HEAP=y
 
 # --- v0.4.6: 내부 SRAM·내부 DMA RAM 확보 (화면 전송 ESP_ERR_NO_MEM 257 대원) ---
