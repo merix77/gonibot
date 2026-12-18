@@ -1,3 +1,27 @@
+## 고니봇 v0.6.1 — 한글 폰트 2,350자 전체 반영 (□ 깨짐 해결)
+
+v0.6.0 실물에서 안내줄·마감 체크 화면·큰 눈 음성 응답의 일부 한글이 네모(□)로 깨지던 문제를 고쳤습니다. `gonibot_font_hint16`을 포함한 모든 한글 폰트에 **KS X 1001 상용 한글 2,350자 전체**를 넣었습니다. v0.6.0의 기능(배지 직행, 시계 터치로 눈 안 넘어감, “네, 주인님!”, AXP2101 충전 상향, KITT 스캐너 14칸, 고니봇→피클 ntfy 직접 명령)은 그대로입니다.
+
+### 원인
+- `gonibot_font_hint16`(16px 안내줄·마감 체크 보조줄·큰 눈 “들은 말”·알림 상세 작은 글씨)이 151자 subset(특정 문구의 글자만)이었고, `gonibot_font_date24`·`gonibot_font_weather22`도 21자·52자 subset이었습니다. gpt-4o-mini 답변, Whisper가 받아쓴 말, Gist의 매장명·거래처명, 새 안내 문구에 subset에 없는 한글(`야` `라` `고` `부` `기` `준` `미` `입` `력` `없` `늘` `건` `항` `목` `체` `밖` `맙` `습` 등)이 오면 LVGL이 글리프를 찾지 못해 `□`로 표시됐습니다.
+- v0.6.0까지 KS X 1001 2,350자를 갖고 있던 것은 `gonibot_font_alert22` 하나뿐이었습니다.
+
+### 변경
+- `tools/gen_fonts.sh`: 한글이 들어가는 폰트 4종(`hint16`, `alert22`, `date24`, `weather22`)을 같은 문자 집합 `range:0x20-0x7E,ks1001:hangul,·°—℃±→↔∞`으로 생성하도록 통일했습니다(ASCII 95자 + KS X 1001 한글 2,350자 + 화면 기호 8자 = **2,453자**).
+- `main/fonts/*.c` 재생성: 4종 모두 2,453자. `gonibot_font_clock184`(시계 숫자·콜론 13자)는 바뀐 것이 없습니다.
+- 전체 한글 `AC00-D7A3` 11,172자는 넣지 않았습니다 — 4종 비트맵만 16px 1,224,445B · 22px 2,345,989B ×2 · 24px 2,761,518B = **약 8.68MB**로 `ota_0`/`ota_1` 파티션 한도 0x700000(7,340,032B)을 넘습니다. KS X 1001 2,350자는 실사용 한국어 99.9%를 덮습니다.
+- `VERSION` / `main/app_config.h` fallback `FW_VERSION`: `0.6.0` → `0.6.1`.
+
+### 변경 파일
+`VERSION`, `main/app_config.h`, `main/fonts/gonibot_fonts.h`, `main/fonts/gonibot_font_{hint16,alert22,date24,weather22}.c`, `tools/gen_fonts.sh`, `main/web/index.html`, `docs/index.html`, `README.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과.
+- 4종 폰트 모두 KS X 1001 한글 2,350자 + ASCII + `·°—℃±→↔∞` 누락 0자, 글리프 설명 2,454개(id 0 예약 포함) 확인.
+- **실물 확인 필요**: “아리야” 안내줄, 퇴근 전 마감 체크 화면, 큰 눈 음성 응답의 어떤 한글도 □로 깨지지 않는지.
+
+---
+
 ## 고니봇 v0.6.0 — 배지 직행 · “네, 주인님!” · 충전 상향 · KITT 확장 · 피클 직접 명령
 
 시계 화면에서 손가락 하나로 바로 들어가게 다듬고, 충전과 KITT 스캐너를 키우고, 고니봇이 피클에게 일을 넘기는 길을 열었습니다. v0.5.0의 SD카드 저장 · 즉석 음성 비서(gpt-4o-mini→TTS) · USB 설치 NVS 보존 · 충전 표시, v0.4.16의 호출어 “아리야/아리아”, v0.4.15의 무한 재부팅 긴급 수정·브리핑 자동 낭독 끄기(`BRIEF_AUTOPLAY 0`)는 그대로입니다.

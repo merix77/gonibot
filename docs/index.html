@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.6.0</div>
+    <div class="tag" id="ver">v0.6.1</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,14 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.6.1 — 한글 폰트 2,350자 전체 반영 (□ 깨짐 해결)</h2>
+    <ul>
+      <li><b>□ 깨짐 해결</b>: v0.6.0에서 안내줄·마감 체크 화면·큰 눈 음성 응답의 일부 한글이 네모(□)로 나오던 문제를 고쳤습니다. 원인은 작은 글씨 폰트(<code>hint16</code>)가 몇몇 문구의 글자만 뽑은 151자 subset이었던 것 — 이제 한글이 들어가는 폰트 4종(<code>hint16</code>·<code>alert22</code>·<code>date24</code>·<code>weather22</code>) 모두 <b>KS X 1001 상용 한글 2,350자 전체 + ASCII + 기호</b>를 담습니다.</li>
+      <li>gpt-4o-mini 답변, Whisper가 받아쓴 말, Gist의 매장명·거래처명 등 어떤 한글이 와도 깨지지 않습니다. 계속 유지: v0.6.0의 배지 직행·시계 터치로 눈 안 넘어감·“네, 주인님!”·충전 상향·KITT 14칸·피클 ntfy 전달.</li>
     </ul>
   </div>
 
@@ -180,7 +188,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.6.0 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.6.1 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

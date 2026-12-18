@@ -5,8 +5,8 @@
 
 #include "lvgl.h"
 
-LV_FONT_DECLARE(gonibot_font_clock184);  /* 초대형 시계 숫자 HH:MM (184px, v0.4.12: 140→184) */
-LV_FONT_DECLARE(gonibot_font_date24);    /* 12월 17일 목요일 */
-LV_FONT_DECLARE(gonibot_font_weather22); /* 공릉동 5°C · 비 */
-LV_FONT_DECLARE(gonibot_font_hint16);    /* 하단 안내 한 줄 (한글+ASCII) */
-LV_FONT_DECLARE(gonibot_font_alert22);   /* 알림 배지·상세 (KS X 1001 한글 2,350자 + ASCII) */
+LV_FONT_DECLARE(gonibot_font_clock184);  /* 초대형 시계 숫자 HH:MM (184px, v0.4.12: 140→184, 숫자·콜론만) */
+LV_FONT_DECLARE(gonibot_font_date24);    /* 12월 17일 목요일 (v0.6.1: KS X 1001 한글 2,350자 + ASCII) */
+LV_FONT_DECLARE(gonibot_font_weather22); /* 공릉동 5°C · 비 (v0.6.1: KS X 1001 한글 2,350자 + ASCII) */
+LV_FONT_DECLARE(gonibot_font_hint16);    /* 안내줄·큰 눈 heard·마감 체크 카드 (v0.6.1: KS X 1001 한글 2,350자 + ASCII) */
+LV_FONT_DECLARE(gonibot_font_alert22);   /* 알림 배지·상세·큰 눈 답 요약 (v0.6.1: KS X 1001 한글 2,350자 + ASCII) */

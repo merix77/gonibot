@@ -29,7 +29,7 @@
 | **와이파이 멀티 슬롯(1~3) · AP 모드** | `main/wifi_mgr.c` | 끊김 시 저장 슬롯 자동 스캔·전환 |
 | **웹 제어판 UI · REST API** | `main/web/index.html`, `main/web_server.c` | `/api/info`, `/api/autorot`, `/api/voice/*` 등 |
 | **GitHub OTA 업데이트** | `main/ota_github.c`, `docs/manifest.json` | 302 리다이렉트 4KB 버퍼, `gonibot-app.bin` |
-| **한글 폰트** | `main/fonts/` | KS X 1001 2,350자 (`clock184`, `date24`, `weather22`, `alert22`, `hint16`) |
+| **한글 폰트** | `main/fonts/`, `tools/gen_fonts.sh` | v0.6.1: 한글 4종(`date24`, `weather22`, `alert22`, `hint16`) 모두 KS X 1001 2,350자 전체 + ASCII + `·°—℃±→↔∞` (2,453자). `clock184`는 시계 숫자·콜론 13자만 |
 | **메모리·Wi-Fi·PSRAM 설정** | `sdkconfig.defaults`, `partitions.csv` | `RESERVE_INTERNAL=64KB`, `ALWAYSINTERNAL=2048` |
 
 ---
