@@ -25,6 +25,7 @@ typedef struct {
     bool oai_key_set;
     int last_memo_id;
     char last_text[MEMO_TEXT_MAX];  /* 마지막 STT 결과 */
+    char last_answer[320];          /* v0.5.0: 즉석 음성 비서(gpt-4o-mini) 마지막 답변 */
     char last_error[128];
     /* v0.4.7 진단 — 마이크가 소리를 실제로 얼마 크기로 듣는지 (/api/info, /api/voice/status) */
     int mic_rms;                    /* 최근 30ms 프레임 RMS */
@@ -37,7 +38,9 @@ typedef struct {
     char last_heard[128];           /* 호출어 판별용으로 변환된 글 (Whisper가 뭐라고 들었는지) */
     /* v0.4.8 진단 — 메모 저장소 */
     int memo_count;                 /* 저장된 메모 개수 */
-    int memo_free_kb;               /* SPIFFS 남은 공간(KB) */
+    int memo_free_kb;               /* 저장소 남은 공간(KB) — SD카드면 SD 여유 */
+    int memo_total_kb;              /* v0.5.0: 저장소 전체 크기(KB) */
+    bool memo_on_sd;                /* v0.5.0: SD카드(/sdcard)에 저장 중이면 true, 아니면 SPIFFS(/storage) */
     bool wake_reply_cached;         /* "네, 말씀하세요" 응답 WAV 캐시 준비됨 */
     char memo_error[96];            /* 마지막 메모 저장 실패 사유 */
 } voice_status_t;

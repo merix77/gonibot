@@ -7,10 +7,11 @@
 #include "app_config.h"
 
 /*
- * 음성메모 저장소 (v0.4.0, v0.4.8 수정) — SPIFFS 파티션 "storage"를 /storage에 마운트하고
- * /storage/memo_NNNN.wav · memo_NNNN.txt 로 최근 MEMO_MAX_FILES개를 보관한다.
+ * 음성메모 저장소 (v0.4.0, v0.4.8 수정, v0.5.0 SD카드 우선)
+ *  - v0.5.0: FAT32 SD카드가 꽂혀 있으면 BSP `bsp_sdcard_mount()`로 /sdcard에 먼저 마운트하고
+ *    /sdcard/memo_NNNN.wav · memo_NNNN.txt · wake_reply.wav(호출 응답 캐시)를 SD카드에 저장한다.
+ *    SD카드가 없거나 마운트에 실패할 때만 예전처럼 SPIFFS 파티션 "storage"를 /storage에 마운트한다.
  *  - v0.4.8: SPIFFS는 폴더(mkdir)를 지원하지 않으므로 하위 폴더 없이 마운트 뿌리에 저장한다.
- *    (v0.4.0~0.4.7은 /storage/memos 폴더를 만들려다 실패해 메모 저장이 늘 실패했다)
  */
 
 typedef struct {
@@ -19,11 +20,15 @@ typedef struct {
     char text[MEMO_TEXT_MAX];  /* STT 변환 텍스트 (없으면 "") */
 } memo_info_t;
 
-/* SPIFFS 마운트. 실패하면 false (기능 비활성) */
+/* 저장소 마운트(SD카드 우선 → SPIFFS 폴백). 실패하면 false (기능 비활성) */
 bool memo_store_init(void);
 bool memo_store_mounted(void);
+/* v0.5.0: 지금 SD카드에 저장 중인지(아니면 SPIFFS) */
+bool memo_store_on_sd(void);
+/* 지금 쓰는 저장소 뿌리 경로: "/sdcard" 또는 "/storage" */
+const char *memo_store_root(void);
 
-int memo_store_count(void); /* 저장된 메모 개수 (최대 MEMO_MAX_FILES) */
+int memo_store_count(void); /* 저장된 메모 개수 (SPIFFS 최대 3, SD 최대 20) */
 
 /* index 0 = 가장 최근 메모 */
 bool memo_store_get(int index, memo_info_t *out);
@@ -39,7 +44,11 @@ bool memo_store_read(int id, uint8_t **out, size_t *len);
 /* 파일 경로 만들기 (ext: "wav" 또는 "txt") */
 bool memo_store_path(int id, const char *ext, char *out, size_t out_len);
 
-/* v0.4.8 진단 — 마지막 저장 실패 사유, SPIFFS 전체/남은 바이트 (/api/info·웹에 표시) */
+/* v0.5.0: 저장소 뿌리에 이름 그대로 둔 캐시 파일 경로 (예: "wake_reply.wav" → /sdcard/wake_reply.wav)
+ *  아직 마운트 전이면 마운트를 시도하고, 실패하면 /storage 경로를 돌려준다. */
+bool memo_store_cache_path(const char *name, char *out, size_t out_len);
+
+/* v0.4.8 진단 — 마지막 저장 실패 사유, 저장소 전체/남은 바이트 (/api/info·웹에 표시) */
 const char *memo_store_last_error(void);
 size_t memo_store_free_bytes(void);
 size_t memo_store_total_bytes(void);

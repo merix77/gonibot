@@ -22,6 +22,7 @@ idf_component_register(
         "memo_store.c"
         "oai_key.c"
         "voice.c"
+        "closing.c"
         "fonts/gonibot_font_clock184.c"
         "fonts/gonibot_font_date24.c"
         "fonts/gonibot_font_weather22.c"
@@ -47,6 +48,7 @@ idf_component_register(
         esp_lcd
         esp_mm
         spiffs
+        fatfs
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE FW_VERSION="${GONIBOT_VERSION}")

@@ -1,3 +1,57 @@
+## 고니봇 v0.5.0 — SD카드 저장 · 즉석 음성 비서 · 퇴근 전 마감 체크 · USB 설치 NVS 보존
+
+사용자가 고른 1호기 기능 중 남은 4가지를 넣은 버전입니다. v0.4.16의 호출어 `"아리야/아리아"`, v0.4.15의 무한 재부팅 긴급 수정·브리핑 자동 낭독 끄기(`BRIEF_AUTOPLAY 0`), v0.4.13의 브리핑 끊김 제거·소프트 게인 ×2.4·초대형 시계(184px)·자동 회전은 그대로입니다.
+
+### 1. USB 웹 플래셔 — 다시 구워도 Wi-Fi·OpenAI 키(NVS) 보존 (`tools/make_manifest.py`, `docs/index.html`)
+
+- **원인**: 기존 `manifest.json`은 `gonibot-merged.bin` 한 덩어리(offset 0)를 0x0~앱 끝까지 써서, 그 안에 0xFF로 채워진 **nvs 파티션(0x9000~0xEFFF)** 까지 덮어썼습니다. 그래서 USB 설치 때마다 Wi-Fi 3슬롯·OpenAI 키·호출어 설정이 지워졌습니다.
+- **수정**: manifest를 **파티션별 4개 parts**로 나눴습니다 — `bootloader` `0x0`, `partition-table` `0x8000`, `ota_data` `0xF000`, `gonibot-app` `0x20000`. nvs(0x9000)·phy_init(0x11000)·storage(0xE20000~)는 쓰지 않습니다.
+- **워크플로 변경 없이 해결**: GitHub 토큰 권한상 `.github/workflows/*`는 고치지 않고, 워크플로가 부르는 `tools/make_manifest.py`가 `build/`의 `bootloader.bin`·`partition-table.bin`·`ota_data_initial.bin`·`gonibot.bin`을 manifest 옆 `firmware/` 폴더로 직접 복사해 4개 parts를 가리키게 했습니다.
+- **중요**: esp-web-tools v10은 `new_install_prompt_erase: true`일 때 "Erase device" 체크박스(기본 꺼짐)를 묻고, 꺼 둔 채 Next를 누르면 전체 칩 소거 없이 parts만 씁니다. false로 바꾸면 묻지 않고 전체 소거해 NVS가 사라지므로 반드시 true로 둡니다. 설치 페이지 안내도 “Erase device는 체크하지 말고 Next”로 바꿨습니다.
+
+### 2. SD카드 마운트 및 저장소 연결 (`main/memo_store.c`, `main/app_config.h`, `sdkconfig.defaults`)
+
+- Waveshare BSP 2.0.2의 `bsp_sdcard_mount()`(SDMMC 1bit, CLK GPIO2 · CMD GPIO1 · D0 GPIO3)로 **FAT32 SD카드를 `/sdcard`에 먼저 마운트**합니다. 없거나 마운트 실패면 기존 SPIFFS(`/storage`)로 폴백합니다.
+- 음성메모 `memo_NNNN.wav/.txt`와 호출 응답 캐시 `wake_reply.wav`를 SD카드 우선으로 저장합니다. SD카드에서는 **최근 20건** 보관(SPIFFS는 기존 3건·여유 256KB·ENOSPC 재시도 그대로).
+- `sdkconfig.defaults`에 `CONFIG_FATFS_LONG_FILENAMES=y`·`CONFIG_FATFS_LFN_HEAP=y` 추가 — 기본값(`LFN_NONE`)이면 `memo_0001.wav`·`wake_reply.wav` 같은 8.3 초과 이름이 저장되지 않습니다.
+- 웹 상태창에 **저장소** 줄과 음성 카드 [메모 저장소]에 SD카드 인식 여부·여유/전체 용량(예: `SD카드 /sdcard · 0건 · 여유 29.4GB`)을 표시합니다. `/api/info`·`/api/voice/status`·`/api/memos`에 `storage`(`sdcard`/`spiffs`/`none`)·`memo_on_sd`·`memo_total_kb` 추가.
+
+### 3. 보드 내 즉석 음성 비서 — gpt-4o-mini 답변 + TTS로 바로 듣기 (`main/audio.c`, `main/voice.c`, `main/ui.c`)
+
+- `"아리야"`로 깨워 말한 질문을 Whisper STT로 받아 **OpenAI Chat(`gpt-4o-mini`)** 에 보내 1~2문장 답을 받고, 기존 `audio_tts_speak()`(`/v1/audio/speech`, tts-1/alloy — 브리핑과 같은 목소리)로 스피커에 바로 읽어 줍니다.
+- 시스템 프롬프트에 정육 원가·마진 규칙을 넣었습니다: **1근=600g**, 원가 → 판매가 → 단위당 남는 금액 → **판매가 기준 마진율((판매가−원가)÷판매가)** → 원가 대비 수익률, 마지막에 `"즉, ○○ 팔면 △△원 남고, 판매가 기준 마진율은 약 □%"` 요약, 손질 로스·기타 비용 제외 여부 명시.
+- 화면(큰 눈 모드) 위쪽에 **들은 말**(작은 회색 줄), 아래쪽에 **답변 요약**(노란 큰 글씨, 최대 3줄·60자, 넘치면 `...`)을 띄우고, 답을 다 읽으면 6초 뒤 시계로 돌아갑니다. 말하는 동안에도 `"생각 중"`→답 표시가 유지됩니다.
+- Whisper 프롬프트 메아리 필터(v0.4.8)를 완화 — `"삼겹살 목살 갈비 마진 계산해줘"`처럼 정육 용어가 2개 이상 들어간 진짜 질문이 막히지 않게, 힌트 문장의 절반 이상(5개)이 겹치거나 `알람→계산서→납품`이 순서대로 나올 때만 메아리로 봅니다.
+- 녹음은 기존처럼 메모로도 저장합니다. 웹 음성 카드에 [최근 답변] 줄 추가(`last_answer`).
+- 새 설정: `OAI_CHAT_URL`, `OAI_CHAT_MODEL "gpt-4o-mini"`, `OAI_CHAT_MAX_TOKENS 240`. 요청/응답 버퍼(각 4KB)는 PSRAM 힙.
+
+### 4. 퇴근 전 마감 체크 화면 (`main/closing.c/.h`, `main/ui.c`)
+
+- 시계 화면 오른쪽 아래 **[마감 체크]** 버튼(기존 [녹음] 버튼 아래, x 390~462 · y 394~430) 또는 웹 화면 모드의 **📋 마감 체크**(`POST /api/mode?m=check`)로 엽니다.
+- Gist `gonibot-status.json`의 `sales_missing` 날짜 범위(`제일 12/16~17`, `곤이네 12/13~17` 등)를 읽어 **제일축산·곤이네 오늘 마감 미입력 여부**를 판정하고, `deliveries`에서 **오늘 납품 건수·중량**(예: `오늘 10건 · 89.0kg`)을 합계합니다.
+- 카드 3개를 누를 때마다 체크/해제되는 **터치 체크**(제일축산 마감 입력 · 곤이네 마감 입력 · 오늘 납품 확인). 상태는 NVS `chk_date`(YYYYMMDD)·`chk_bits`에 날짜와 함께 저장해 같은 날 재부팅해도 유지되고, **날이 바뀌면 자동 초기화**됩니다. 3개 모두 체크하면 `모두 확인 완료 — 퇴근하세요!`.
+- 항목 바깥을 누르거나 10초 무터치면 시계로 돌아갑니다.
+
+### 5. 충전 표시 (`main/ui.c`, `main/main.c`, `main/web_server.c`)
+
+- 사용자 요청 "충전 꽂히면 뭔가 표시를 해야겠어" 반영 — `power_read()`의 AXP2101 `charging`/`vbus`를 `ui_set_battery(percent, charging, vbus)`로 넘겨 시계 화면 오른쪽 위 배터리 표시를 바꿉니다.
+- **충전 중**: `LV_SYMBOL_CHARGE`(번개, FontAwesome 0xF0E7) + 잔량을 **초록색**으로 — 예: `⚡ 8%`.
+- **케이블만 꽂힘(충전 중 아님)**: `LV_SYMBOL_USB`(0xF287) + 잔량을 **하늘색**으로.
+- 배터리 사용 중에는 기존처럼 잔량별 색(15% 이하 빨강 · 35% 이하 주황 · 그 외 밝은 회색).
+- 글리프 확인: 배터리 라벨 폰트는 LVGL 기본 `lv_font_montserrat_16`이고, `lv_font_montserrat_16.c`의 `unicode_list_1`에 61671(0xF0E7 충전 번개)·62087(0xF287 USB)이 들어 있음을 확인했습니다(한글 폰트가 아닌 Montserrat라 깨지지 않음).
+- 웹 `/api/info`에 `vbus` 추가, 웹 상태창 배터리 줄에 `⚡충전 중` / `🔌 USB 연결 (충전 중 아님)` 표시.
+
+### 변경 파일
+`VERSION`, `sdkconfig.defaults`, `main/app_config.h`, `main/memo_store.c/.h`, `main/audio.c/.h`, `main/voice.c/.h`, `main/ui.c/.h`, `main/closing.c/.h`(신규), `main/web_server.c`, `main/web/index.html`, `main/CMakeLists.txt`, `tools/make_manifest.py`, `docs/index.html`, `README.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(20개 C 파일 + CMake 소스 목록).
+- `tools/make_manifest.py` 로컬 모의 빌드 시험: parts 4개(0x0/0x8000/0xF000/0x20000), `new_install_prompt_erase: true`, NVS 오프셋 0x9000 제외 확인.
+- GitHub Actions 빌드·Release·Pages `0.5.0` 배포 확인(아래 보고 참조).
+- **실물 확인 필요**: SD카드 꽂았을 때 웹 저장소 줄이 `SD카드 인식됨`으로 뜨는지, `"아리야"` 질문 뒤 답변 음성·화면 표시, [마감 체크] 화면 터치 체크.
+
+---
+
 ## 고니봇 v0.4.16 — 호출어를 "아리야 / 아리아"로 변경
 
 사용자가 호출어를 **"아리"("아리야" / "아리아")** 로 골랐습니다(*"호출어 뭐 없을까 자비스 너무 촌스러워"*).

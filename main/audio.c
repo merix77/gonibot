@@ -28,6 +28,9 @@ static const char *TAG = "audio";
 #define TTS_BODY_MAX     2200 /* v0.4.13: 1800 → 2200 (briefing_text 1024바이트 + JSON 머리말) */
 #define STT_PREFIX_MAX   640   /* v0.4.8: prompt(한국어 힌트) 필드 추가로 384 → 640 */
 #define STT_RESP_MAX     2048
+/* v0.5.0: 즉석 음성 비서(chat completions) 요청/응답 버퍼 (PSRAM 힙) */
+#define CHAT_BODY_MAX    4096
+#define CHAT_RESP_MAX    4096
 
 static char s_err[128];
 
@@ -53,6 +56,8 @@ static int16_t *s_tone_buf = NULL;  /* 효과음 PCM 버퍼 (4,096B) */
 static char *s_tts_body = NULL;     /* TTS 요청 JSON (1,800B) */
 static char *s_stt_prefix = NULL;   /* STT multipart 머리말 (384B) */
 static char *s_stt_resp = NULL;     /* STT 응답 JSON (2,048B) */
+static char *s_chat_body = NULL;    /* v0.5.0: Chat 요청 JSON (4,096B) */
+static char *s_chat_resp = NULL;    /* v0.5.0: Chat 응답 JSON (4,096B) */
 
 static void *audio_big_alloc(size_t n)
 {
@@ -83,8 +88,14 @@ static bool audio_bufs_ensure(void)
     if (s_stt_resp == NULL) {
         s_stt_resp = (char *)audio_big_alloc(STT_RESP_MAX);
     }
+    if (s_chat_body == NULL) {
+        s_chat_body = (char *)audio_big_alloc(CHAT_BODY_MAX);
+    }
+    if (s_chat_resp == NULL) {
+        s_chat_resp = (char *)audio_big_alloc(CHAT_RESP_MAX);
+    }
     return s_in != NULL && s_mono != NULL && s_tone_buf != NULL && s_tts_body != NULL &&
-           s_stt_prefix != NULL && s_stt_resp != NULL;
+           s_stt_prefix != NULL && s_stt_resp != NULL && s_chat_body != NULL && s_chat_resp != NULL;
 }
 
 /* ---------- 볼륨 (NVS "vol", 기본 70) ---------- */
@@ -1042,6 +1053,226 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
         if (root != NULL) {
             cJSON_Delete(root);
         }
+    }
+
+done:
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    return ok;
+}
+
+/* ---------- v0.5.0: 보드 내 즉석 음성 비서 (OpenAI Chat gpt-4o-mini) ----------
+ *
+ *  "아리야"로 깨워 말한 질문을 여기로 보내 1~2문장 답을 받는다.
+ *  정육 원가·마진 계산 규칙(1근=600g, 원가 → 판매가 → 단위당 남는 금액 → 판매가 기준 마진율
+ *  → 원가 대비 수익률, '즉, ○○ 팔면 △△원 남고, 판매가 기준 마진율은 약 □%' 요약)을
+ *  시스템 프롬프트에 넣어 둔다. 스피커로 읽을 답이라 마크다운·목록·기호를 쓰지 말라고 지시한다.
+ *
+ *  요청·응답 버퍼(s_chat_body/s_chat_resp 각 4KB)는 PSRAM 힙에 있다 — voice 태스크(10KB) 스택을 아낀다. */
+static const char CHAT_SYSTEM_KO[] =
+    "너는 공릉동 정육점 제일축산 사장님을 돕는 한국어 음성 비서다. "
+    "답은 스피커로 읽어 주니 항상 1~2문장으로 짧고 또박또박 말하듯 답한다. "
+    "마크다운, 목록, 이모지, 별표 같은 기호를 쓰지 않는다. "
+    "정육 원가와 마진 계산은 1근을 600그램으로 계산한다. "
+    "원가와 판매가가 주어지면 원가, 판매가, 단위당 남는 금액, 판매가 기준 마진율(판매가에서 원가를 뺀 값을 판매가로 나눈 비율), "
+    "원가 대비 수익률 순서로 계산해 말하고, 마지막에 '즉, 몇 근 팔면 몇 원 남고, 판매가 기준 마진율은 약 몇 퍼센트'로 요약한다. "
+    "수량이 그램이나 근으로 주어지면 1근=600그램으로 환산해 전체 남는 금액도 계산한다. "
+    "손질 로스나 기타 비용을 빼고 계산했는지 밝힌다. "
+    "금액은 숫자와 원, 퍼센트로 쓴다. 계산이 아니면 일반적인 질문에도 같은 분량으로 간단히 답한다.";
+
+/* 답변 문자열 정리: 줄바꿈·탭은 공백으로, 연속 공백은 하나로, 마크다운 기호(*#`)는 뺀다 */
+static void chat_clean_text(char *s)
+{
+    if (s == NULL) {
+        return;
+    }
+    size_t o = 0;
+    bool prev_space = false;
+    for (const char *p = s; *p != '\0'; p++) {
+        const unsigned char c = (unsigned char)*p;
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+            if (!prev_space && o > 0) {
+                s[o++] = ' ';
+            }
+            prev_space = true;
+            continue;
+        }
+        if (c == '*' || c == '#' || c == '`') {
+            continue;
+        }
+        s[o++] = (char)c;
+        prev_space = false;
+    }
+    while (o > 0 && s[o - 1] == ' ') {
+        o--;
+    }
+    s[o] = '\0';
+}
+
+bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len, char *err_out,
+                       size_t err_len)
+{
+    if (answer_out != NULL && answer_len > 0) {
+        answer_out[0] = '\0';
+    }
+    if (err_out != NULL && err_len > 0) {
+        err_out[0] = '\0';
+    }
+    if (question == NULL || question[0] == '\0') {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "질문이 비어 있습니다");
+        }
+        return false;
+    }
+    if (answer_out == NULL || answer_len == 0) {
+        return false;
+    }
+    if (!audio_bufs_ensure()) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "오디오 버퍼 메모리 없음");
+        }
+        return false;
+    }
+    char key[OAI_KEY_MAX + 1];
+    if (!oai_key_get(key, sizeof(key))) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "OpenAI 키 없음");
+        }
+        return false;
+    }
+
+    char *body = s_chat_body;
+    int n = snprintf(body, CHAT_BODY_MAX,
+                     "{\"model\":\"%s\",\"max_tokens\":%d,\"temperature\":0.3,\"messages\":["
+                     "{\"role\":\"system\",\"content\":\"",
+                     OAI_CHAT_MODEL, OAI_CHAT_MAX_TOKENS);
+    if (n <= 0 || n >= CHAT_BODY_MAX - 64) {
+        memset(key, 0, sizeof(key));
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "질문이 너무 깁니다");
+        }
+        return false;
+    }
+    n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 64, CHAT_SYSTEM_KO);
+    int m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"},{\"role\":\"user\",\"content\":\"");
+    if (m <= 0 || n + m >= CHAT_BODY_MAX - 16) {
+        memset(key, 0, sizeof(key));
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "요청 준비 실패");
+        }
+        return false;
+    }
+    n += m;
+    n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 8, question);
+    m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"}]}");
+    if (m <= 0 || n + m >= CHAT_BODY_MAX) {
+        memset(key, 0, sizeof(key));
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "요청이 너무 깁니다");
+        }
+        return false;
+    }
+    n += m;
+    const int body_len = n;
+
+    esp_http_client_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = OAI_CHAT_URL;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.timeout_ms = 30000;
+    cfg.buffer_size = HTTP_BUF;
+    cfg.buffer_size_tx = HTTP_BUF;
+    cfg.max_redirection_count = 5;
+    cfg.user_agent = "gonibot/" FW_VERSION;
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (cli == NULL) {
+        memset(key, 0, sizeof(key));
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "HTTP 클라이언트 생성 실패");
+        }
+        return false;
+    }
+
+    char auth[OAI_KEY_MAX + 16];
+    snprintf(auth, sizeof(auth), "Bearer %s", key);
+    memset(key, 0, sizeof(key));
+    esp_http_client_set_header(cli, "Authorization", auth);
+    memset(auth, 0, sizeof(auth));
+    esp_http_client_set_header(cli, "Content-Type", "application/json");
+
+    bool ok = false;
+    char *resp = s_chat_resp;
+    int got = 0;
+    resp[0] = '\0';
+
+    if (esp_http_client_open(cli, body_len) != ESP_OK) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "OpenAI 연결 실패");
+        }
+        goto done;
+    }
+    if (!http_write_all(cli, body, body_len)) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "질문 전송 실패");
+        }
+        goto done;
+    }
+    esp_http_client_fetch_headers(cli);
+    const int status = esp_http_client_get_status_code(cli);
+    while (got < CHAT_RESP_MAX - 1) {
+        const int r = esp_http_client_read(cli, resp + got, CHAT_RESP_MAX - 1 - got);
+        if (r <= 0) {
+            break;
+        }
+        got += r;
+    }
+    resp[got] = '\0';
+
+    {
+        cJSON *root = cJSON_Parse(resp);
+        if (status == 200 && root != NULL) {
+            const cJSON *choices = cJSON_GetObjectItemCaseSensitive(root, "choices");
+            const cJSON *c0 = cJSON_IsArray(choices) ? cJSON_GetArrayItem(choices, 0) : NULL;
+            const cJSON *msg = (c0 != NULL) ? cJSON_GetObjectItemCaseSensitive(c0, "message") : NULL;
+            const cJSON *content = (msg != NULL) ? cJSON_GetObjectItemCaseSensitive(msg, "content") : NULL;
+            if (cJSON_IsString(content) && content->valuestring != NULL && content->valuestring[0] != '\0') {
+                copy_utf8(answer_out, answer_len, content->valuestring);
+                chat_clean_text(answer_out);
+                ok = (answer_out[0] != '\0');
+                if (!ok && err_out != NULL) {
+                    snprintf(err_out, err_len, "빈 답변");
+                }
+            } else if (err_out != NULL) {
+                snprintf(err_out, err_len, "응답에 답이 없습니다");
+            }
+        } else {
+            char emsg[96] = "";
+            if (root != NULL) {
+                const cJSON *je = cJSON_GetObjectItemCaseSensitive(root, "error");
+                if (cJSON_IsObject(je)) {
+                    const cJSON *jm = cJSON_GetObjectItemCaseSensitive(je, "message");
+                    if (cJSON_IsString(jm) && jm->valuestring != NULL) {
+                        snprintf(emsg, sizeof(emsg), "%s", jm->valuestring);
+                    }
+                }
+            }
+            if (err_out != NULL) {
+                if (emsg[0] != '\0') {
+                    snprintf(err_out, err_len, "답변 HTTP %d: %s", status, emsg);
+                } else {
+                    snprintf(err_out, err_len, "답변 HTTP %d", status);
+                }
+            }
+            ESP_LOGW(TAG, "Chat 실패 HTTP %d (본문 %d바이트)", status, got);
+        }
+        if (root != NULL) {
+            cJSON_Delete(root);
+        }
+    }
+
+    if (ok) {
+        ESP_LOGI(TAG, "Chat 답변 %u바이트", (unsigned)strlen(answer_out));
     }
 
 done:

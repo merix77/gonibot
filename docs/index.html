@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.4.16</div>
+    <div class="tag" id="ver">v0.5.0</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,18 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.5.0 — SD카드 저장 · 즉석 음성 비서 · 마감 체크 · USB 설치 NVS 보존</h2>
+    <ul>
+      <li><b>USB 설치 때 Wi-Fi·OpenAI 키 보존</b>: 예전에는 합친 파일 하나(0x0~)를 통째로 덮어써 nvs(0x9000~0xEFFF)까지 지워졌습니다. 이제 웹 플래셔가 <b>bootloader(0x0) · partition-table(0x8000) · otadata(0xF000) · app(0x20000)</b> 4개를 각자 자리에만 씁니다. 설치 창의 <b>Erase device 체크박스는 건드리지 말고(꺼진 상태) Next</b>를 누르세요 — 체크하면 전체가 지워집니다.</li>
+      <li><b>SD카드 저장소</b>: FAT32 microSD를 꽂으면 <code>/sdcard</code>에 마운트해 음성메모(<code>memo_NNNN.wav</code>)·호출 응답 캐시를 SD카드에 저장하고(최대 20건), SD카드가 없을 때만 내장 SPIFFS(<code>/storage</code>)로 폴백합니다. 웹 상태창에 SD카드 인식 여부와 여유·전체 용량이 표시됩니다.</li>
+      <li><b>보드 내 즉석 음성 비서</b>: “아리야”로 깨워 말하면 Whisper로 받아쓴 질문을 gpt-4o-mini로 보내 1~2문장으로 답하고 OpenAI TTS로 스피커에서 바로 읽어 줍니다. 정육 원가·마진 계산은 1근=600g, 판매가 기준 마진율·원가 대비 수익률까지 계산합니다. 화면 위에는 들은 말, 아래에는 답 요약을 띄웁니다.</li>
+      <li><b>퇴근 전 마감 체크 화면</b>: 시계 화면 오른쪽 아래 <b>[마감 체크]</b> 버튼(또는 웹 화면 모드의 📋 마감 체크). 오늘 제일축산·곤이네 마감 미입력 여부, 오늘 납품 건수, 항목을 누르는 터치 체크 3개(제일축산 마감 입력·곤이네 마감 입력·오늘 납품 확인)가 있고 체크 상태는 날짜별로 저장됩니다.</li>
+      <li><b>충전 표시</b>: AXP2101의 충전(VBUS) 상태를 읽어, 충전 중이면 오른쪽 위 배터리 잔량이 <b>초록 북극(번개 기호) + %</b>로(예: ⚡ 8%), 케이블만 꽂혀 있으면 <b>하늘색 USB 기호 + %</b>로 바뀝니다.</li>
+      <li>계속 유지: v0.4.16의 호출어 “아리야/아리아”, v0.4.15의 무한 재부팅 긴급 수정·브리핑 자동 낭독 끄기, v0.4.14 KITT 스캐너, v0.4.13 브리핑 끊김 제거·소프트 게인 ×2.4·초대형 시계(184px)·자동 회전.</li>
     </ul>
   </div>
 
@@ -110,7 +122,7 @@
       <li>USB-C 케이블로 고니봇을 PC에 연결합니다. (보드 전원이 켜집니다)</li>
       <li>아래 <b>고니봇 펌웨어 설치</b> 버튼을 누릅니다.</li>
       <li>포트 선택 창이 뜨면 <code>USB JTAG/serial debug unit</code> 또는 <code>COM</code> 포트를 고릅니다.</li>
-      <li><b>Install</b> → 설치가 끝날 때까지 기다립니다. (1~2분)</li>
+      <li><b>Install</b> → 설치가 끝날 때까지 기다립니다. (1~2분) 설치 창에 <b>Erase device</b> 체크박스가 나오면 <b>체크하지 말고</b> Next를 누릅니다. (Wi-Fi·OpenAI 키 유지)</li>
       <li><b>Next</b>를 누르면 보드가 재부팅되고 탁상시계 화면이 뜹니다.</li>
     </ol>
     <div class="cta" style="margin-top:18px">
@@ -139,7 +151,8 @@
         <b>화면 모드 테스트</b>·<b>눈 표정</b>·<b>펌웨어 업데이트</b>를 할 수 있습니다.</li>
     </ol>
     <div class="warn">
-      <b>참고:</b> 이 USB 설치 페이지로 다시 구우면 Wi-Fi 설정이 초기화됩니다.
+      <b>참고:</b> v0.5.0부터는 이 USB 설치 페이지로 다시 구워도 Wi-Fi·OpenAI 키 등 기존 설정(nvs 영역)이 유지됩니다.
+      설치 창에서 <b>Erase device</b>를 체크한 경우에만 전체가 지워집니다.
       평소 업데이트는 고니봇 웹페이지의 <b>GitHub 최신 버전으로 업데이트</b> 버튼을 쓰세요.
     </div>
   </div>
@@ -154,7 +167,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.4.16 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.5.0 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

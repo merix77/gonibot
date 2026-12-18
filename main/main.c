@@ -86,7 +86,7 @@ static void status_timer_cb(lv_timer_t *t)
     memset(&p, 0, sizeof(p));
     p.percent = -1;
     if (power_read(&p) == ESP_OK) {
-        ui_set_battery(p.percent, p.charging);
+        ui_set_battery(p.percent, p.charging, p.vbus);
     }
 
     const int state = (int)wifi_mgr_state();

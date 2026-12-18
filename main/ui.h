@@ -9,6 +9,7 @@ typedef enum {
     UI_MODE_CLOCK = 0, /* 탁상시계 + 알림 배지 (v0.4.12부터 눈 없음) */
     UI_MODE_FACE = 1,  /* 큰 눈 */
     UI_MODE_ALERT = 2, /* 마감·납품 알림 상세 */
+    UI_MODE_CHECK = 3, /* v0.5.0: 퇴근 전 마감 체크 화면 */
 } ui_mode_t;
 
 /* 모든 함수는 LVGL 락을 잡은 상태에서 호출한다 */
@@ -16,17 +17,20 @@ void ui_init(void);
 
 /* 상태: 0 = Wi-Fi 설정 필요(SoftAP), 1 = 연결 중, 2 = 연결됨 */
 void ui_set_link(int state);
-void ui_set_battery(int percent, bool charging);
+/* v0.5.0: 충전 표시 — charging이면 초록 빛 LV_SYMBOL_CHARGE(번개) + 초록 %, vbus만 꽂혀 있으면 LV_SYMBOL_USB(플러그표) + 하늘색 % */
+void ui_set_battery(int percent, bool charging, bool vbus);
 void ui_set_ip(const char *ip);
 void ui_set_note(const char *note); /* 화면 하단 한 줄 (OTA 진행 등) */
 
 /* 마감·납품 알림 스냅샷 반영 (1초 타이머에서 호출) */
 void ui_set_status(const status_snapshot_t *st);
 
-/* 시계 모드 ↔ 큰 눈 모드 ↔ 알림 상세 */
+/* 시계 모드 ↔ 큰 눈 모드 ↔ 알림 상세 ↔ 마감 체크 */
 void ui_set_mode(ui_mode_t mode);
 ui_mode_t ui_get_mode(void);
-const char *ui_mode_key(void); /* "clock" | "face" | "alert" */
+/* LVGL 태스크 콜백(터치 체크 등)에서 무터치 복귀 타이머를 다시 시작할 때 호출 */
+void ui_mark_touch(void);
+const char *ui_mode_key(void); /* "clock" | "face" | "alert" | "check" */
 
 /* ---- 다른 태스크(웹 서버 등)에서 화면을 건드릴 때 쓰는 안전한 창구 ----
  *
@@ -53,3 +57,8 @@ bool ui_voice_listen(bool on, const char *label);
 /* v0.4.8: 음성 처리가 끝났을 때 — 결과 문구(예: "메모 저장했어요")를 hold_ms 동안 큰 눈 아래에
  * 보여 주고, 그 뒤 탁상시계 화면으로 스스로 돌아간다. label이 NULL/""이면 문구 없이 복귀만 한다. */
 bool ui_voice_listen_done(const char *label, uint32_t hold_ms);
+
+/* v0.5.0: 즉석 음성 비서 — 들은 말(작은 회색 줄)과 답변 요약(노란 큰 글씨, 여러 줄 줄바꿈)을
+ * 큰 눈 아래에 보여 주고 hold_ms 뒤 탁상시계로 돌아간다. 말하는 동안 hold_ms를 크게 줘서
+ * 재생이 끝날 때까지 유지하고, 재생이 끝나면 다시 이 함수를 짧은 hold_ms로 불러 복귀 예약한다. */
+bool ui_voice_qa(const char *heard, const char *answer, uint32_t hold_ms);

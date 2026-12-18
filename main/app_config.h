@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.16"
+#define FW_VERSION "0.5.0"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -74,23 +74,38 @@
 #define OAI_TTS_VOICE "alloy"
 #define OAI_KEY_MAX   200
 
+/* v0.5.0 — 보드 내 즉석 음성 비서: "아리야" 호출 뒤 말한 내용을 gpt-4o-mini로 답하고 TTS로 읽어 준다.
+ *  (정육 원가·마진 계산은 1근=600g, 판매가 기준 마진율 포함 — 시스템 프롬프트는 audio.c) */
+#define OAI_CHAT_URL   "https://api.openai.com/v1/chat/completions"
+#define OAI_CHAT_MODEL "gpt-4o-mini"
+#define OAI_CHAT_MAX_TOKENS 240
+
 /* v0.4.0 — 음성메모 저장 (SPIFFS 파티션 "storage")
  * v0.4.8: SPIFFS에는 폴더(mkdir)가 없다(esp_spiffs의 mkdir는 ENOTSUP). 그래서 메모를
  *         하위 폴더가 아닌 마운트 뿌리(/storage/memo_NNNN.wav)에 바로 둔다.
- *         (v0.4.0~0.4.7은 /storage/memos 폴더를 만들려다 실패해 메모 저장이 늘 실패했다) */
+ *         (v0.4.0~0.4.7은 /storage/memos 폴더를 만들려다 실패해 메모 저장이 늘 실패했다)
+ * v0.5.0: FAT32 SD카드가 꽂혀 있으면 BSP의 SDMMC 1bit(GPIO2 CLK/1 CMD/3 D0)로 /sdcard에
+ *         먼저 마운트하고 메모·호출 응답 캐시를 SD카드에 저장한다. SD카드가 없을 때만 SPIFFS로 폴백. */
 #define MEMO_PARTITION   "storage"
 #define MEMO_MOUNT_POINT "/storage"
 #define MEMO_DIR         MEMO_MOUNT_POINT
 #define MEMO_MAX_FILES   3 /* v0.4.13: 4 → 3 (SPIFFS 여유 확보 — ENOSPC 방지) */
+#define MEMO_MAX_FILES_SD 20 /* v0.5.0: SD카드는 용량이 넉넉해 최근 20건까지 보관 */
 #define MEMO_TEXT_MAX    512
 #define MEMO_SPACE_HEADROOM (256 * 1024) /* v0.4.13: 8KB → 256KB (저장 전 여유 바이트, SPIFFS GC 고려) */
 
 /* v0.4.8 — "아리야" 호출에 말로 대답("네, 말씀하세요!").
- *  부팅 뒤 한 번만 TTS로 받아 SPIFFS에 캐시하고, 호출될 때는 캐시를 바로 재생한다.
- *  v0.4.16: 호출어가 "아리야/아리아"로 바뀌어도 응답 문구와 캐시는 그대로다. */
+ *  부팅 뒤 한 번만 TTS로 받아 저장소(SD카드 /sdcard/wake_reply.wav, 없으면 /storage/wake_reply.wav)에
+ *  캐시하고, 호출될 때는 캐시를 바로 재생한다.
+ *  v0.4.16: 호출어가 "아리야/아리아"로 바뀌어도 응답 문구와 캐시는 그대로다.
+ *  v0.5.0: 경로를 고정 매크로 대신 memo_store_cache_path("wake_reply.wav")로 만든다(SD 우선). */
 #define WAKE_REPLY_TEXT  "네, 말씀하세요!"
-#define WAKE_REPLY_PATH  MEMO_MOUNT_POINT "/wake_reply.wav"
+#define WAKE_REPLY_NAME  "wake_reply.wav"
 #define WAKE_REPLY_MAX   (192 * 1024) /* 캐시 최대 크기 (약 1초 WAV는 30~60KB) */
+
+/* v0.5.0 — 퇴근 전 마감 체크 화면: 오늘 체크 상태를 NVS에 날짜와 함께 저장한다 */
+#define NVS_KEY_CHK_DATE "chk_date" /* u32 YYYYMMDD */
+#define NVS_KEY_CHK_BITS "chk_bits" /* u8  bit0 제일축산 · bit1 곤이네 · bit2 오늘 납품 */
 
 /* v0.4.9 — Whisper에 함께 보내는 한국어 힌트(고유명사·매장 용어). 본 명령 녹음에만 쓴다.
  *  호출어 감시(hotword) STT에는 힌트를 보내지 않는다(audio_stt_wav(..., NULL)) —

@@ -110,6 +110,7 @@
     <div class="row"><span>Wi-Fi</span><b id="stWifi"><span class="dot"></span>-</b></div>
     <div class="row"><span>IP 주소</span><b id="stIp">-</b></div>
     <div class="row"><span>배터리</span><b id="stBat">-</b></div>
+    <div class="row"><span>저장소</span><b id="stStorage" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
     <div class="row"><span>펌웨어 슬롯</span><b id="stSlot">-</b></div>
     <div class="row"><span>빌드</span><b id="stBuilt" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
   </div>
@@ -176,6 +177,7 @@
     <h2>음성메모 · "아리야" 호출어</h2>
     <div class="row"><span>상태</span><b id="voiceState">-</b></div>
     <div class="row"><span>최근 변환 글</span><b id="voiceText" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="row"><span>최근 답변</span><b id="voiceAnswer" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
     <div class="row"><span>마이크</span><b id="voiceMic" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
     <div class="row"><span>메모 저장소</span><b id="voiceMemo" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
     <div class="muted" id="voiceHeard" style="margin-top:4px"></div>
@@ -197,6 +199,7 @@
     <div class="muted" id="hotMsg" style="margin-top:8px">
       켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 Whisper로 확인해 "아리야"·"아리아"·"알리야"·"하리야"·"Aria"가 들어 있을 때만 큰 눈("네, 듣고 있어요")으로 깨어나
       "네, 말씀하세요!"라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. OpenAI 키가 필요하고 호출어 확인마다 API 사용료가 발생합니다.
+      v0.5.0부터는 "아리야" 호출 뒤 말한 질문을 gpt-4o-mini로 답해(정육 원가·마진 계산 포함, 1근=600g) TTS로 바로 들려주고 화면에 들은 말과 답 요약을 띄웁니다(녹음은 메모로도 저장).
       마이크 게인 33dB·발화 문턱은 바탕 소음에 맞춰 자동으로 오르내립니다(조용한 방은 민감하게, 시끄러운 가게는 높게). 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
     </div>
 
@@ -222,9 +225,11 @@
     <div class="btns">
       <button id="btnClock">🕐 시계 모드</button>
       <button id="btnFace">👀 큰 눈 모드</button>
+      <button id="btnCheck">📋 마감 체크</button>
     </div>
     <div class="muted" id="modeMsg" style="margin-top:10px">
       기기 화면을 눌러도 큰 눈으로 바뀝니다. 큰 눈 모드에서 10초 동안 터치가 없으면 시계로 돌아옵니다.
+      시계 화면의 [마감 체크] 버튼으로도 퇴근 전 마감 체크 화면을 열 수 있습니다.
     </div>
   </div>
 
@@ -297,7 +302,7 @@
   </div>
 
   <div class="foot">
-    고니봇 v0.4.0 · 이 페이지는 고니봇이 직접 제공합니다.<br>
+    고니봇 v0.5.0 · 이 페이지는 고니봇이 직접 제공합니다.<br>
     같은 Wi-Fi에서 표시된 IP로 접속할 수 있습니다.
   </div>
 </div>
@@ -355,17 +360,29 @@ function renderInfo(i){
   $('#sub').textContent = connected
       ? (i.ssid ? i.ssid + ' 에 연결됨' : '연결됨')
       : 'Wi-Fi 설정 모드';
-  setText($('#stScreen'), i.screen === 'face' ? '큰 눈 모드' : (i.screen === 'alert' ? '알림 상세' : '탁상시계 모드'));
+  setText($('#stScreen'), i.screen === 'face' ? '큰 눈 모드' : (i.screen === 'alert' ? '알림 상세' : (i.screen === 'check' ? '퇴근 전 마감 체크' : '탁상시계 모드')));
   $('#stWifi').innerHTML = connected
       ? '<span class="dot ok"></span>' + esc(i.ssid || '연결됨') +
         (i.slot ? ' <small class="muted">(' + i.slot + '번 슬롯)</small>' : '') +
         (i.rssi ? ' ' + i.rssi + 'dBm' : '')
       : '<span class="dot warn"></span>설정 필요';
   setText($('#stIp'), i.ip || '-');
-  setText($('#stBat'), (i.bat >= 0 ? i.bat + '%' : '측정 없음') + (i.charging ? ' ⚡충전 중' : '') +
+  setText($('#stBat'), (i.bat >= 0 ? i.bat + '%' : '측정 없음') + (i.charging ? ' ⚡충전 중' : (i.vbus ? ' 🔌 USB 연결 (충전 중 아님)' : '')) +
         (i.mvolt ? ' · ' + i.mvolt + 'mV' : ''));
   setText($('#stSlot'), i.ota && i.ota.slot ? i.ota.slot : '-');
   setText($('#stBuilt'), i.built || '-');
+  /* v0.5.0: 저장소(SD카드 우선) 인식 여부·여유/전체 용량 */
+  {
+    const v0 = i.voice || {};
+    const kb = n => (n == null ? '-' : (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + 'GB' : (n >= 1024 ? Math.round(n / 1024) + 'MB' : n + 'KB')));
+    if (v0.storage === 'sdcard') {
+      setText($('#stStorage'), 'SD카드 인식됨 · 여유 ' + kb(v0.memo_free_kb) + ' / ' + kb(v0.memo_total_kb));
+    } else if (v0.storage === 'spiffs') {
+      setText($('#stStorage'), 'SD카드 없음 · SPIFFS 폴백 · 남은 ' + kb(v0.memo_free_kb));
+    } else {
+      setText($('#stStorage'), '없음 (SD카드·SPIFFS 마운트 실패)');
+    }
+  }
   $('#setupBanner').style.display = connected ? 'none' : 'block';
 
   renderSlots(i.slots);
@@ -410,6 +427,7 @@ function renderVoice(i){
   if (v.state === 'recording') st += ' (' + (v.record_sec || 0) + '초)';
   setText($('#voiceState'), st);
   setText($('#voiceText'), v.last_text || '-');
+  setText($('#voiceAnswer'), v.last_answer || '-');
   setText($('#voiceErr'), v.last_error || '');
   /* v0.4.7: 마이크가 실제로 얼마 크기로 듣는지 — 멀리서 불러도 여기 숫자가 올라가야 합니다 */
   if (v.mic_rms != null && (i.hotword || v.mic_rms > 0)) {
@@ -423,7 +441,9 @@ function renderVoice(i){
       : '');
   /* v0.4.8: 메모 저장소 상태(마운트·건수·남은 공간)와 "네, 말씀하세요" 캐시 */
   if (v.memo_count != null) {
-    setText($('#voiceMemo'), (v.memo_count || 0) + '건 · 남은 ' + (v.memo_free_kb != null ? v.memo_free_kb : '-') + 'KB'
+    const kb = n => (n == null ? '-' : (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + 'GB' : (n >= 1024 ? Math.round(n / 1024) + 'MB' : n + 'KB')));
+    const where = v.storage === 'sdcard' ? 'SD카드 /sdcard' : (v.storage === 'spiffs' ? 'SPIFFS /storage' : '저장소 없음');
+    setText($('#voiceMemo'), where + ' · ' + (v.memo_count || 0) + '건 · ' + (v.storage === 'sdcard' ? '여유 ' : '남은 ') + kb(v.memo_free_kb)
       + (v.wake_reply_cached ? ' · 응답음 준비됨' : ' · 응답음 없음'));
   }
   if (v.memo_error) {
@@ -596,6 +616,10 @@ $('#btnClock').onclick = async () => {
 };
 $('#btnFace').onclick = async () => {
   await postJson('/api/mode?m=face', $('#modeMsg'), '큰 눈 모드로 바꿨습니다. 10초 뒤 시계로 돌아옵니다.');
+  refresh();
+};
+$('#btnCheck').onclick = async () => {
+  await postJson('/api/mode?m=check', $('#modeMsg'), '퇴근 전 마감 체크 화면을 열었습니다.');
   refresh();
 };
 

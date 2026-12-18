@@ -1,15 +1,16 @@
 # 고니봇 (GoniBot) 펌웨어
 
 공릉동 정육점 「제일축산」 카운터에서 쓰는 ESP32-S3 데스크 로봇 **고니봇**의 펌웨어입니다.
-**v0.4.16**은 **호출어를 `"아리야"` / `"아리아"`로 바꾼** 버전입니다.
-사용자가 호출어로 `아리`(`아리야` / `아리아`)를 골라(v0.4.15까지의 `"자비스"` 계열 판정은 모두 제거), `아리야`·`아리아`와 Whisper가 바꿔 적기 쉬운 변형(`알이야`·`알리아`·`알리야`·`하리야`·`하리아`·`ariya`·`aria`·`arya`)만 인정합니다.
-두 음절 `아리`·`리야`와 일상어와 겹치는 `아니야`·`아이야`·`아기야`는 넣지 않아 오탐을 막았습니다. 호출 응답 `"네, 말씀하세요!"` 캐시와 큰 눈 동작은 그대로입니다.
-웹 음성 카드 제목·버튼·안내·로그·본 명령 힌트(`STT_PROMPT_KO`)도 `"아리야"`로 바꿨습니다.
+**v0.5.0**은 **SD카드 저장 · 보드 내 즉석 음성 비서(gpt-4o-mini + TTS) · 퇴근 전 마감 체크 화면 · USB 설치 NVS 보존 · 충전 표시**를 담은 버전입니다.
 
-v0.4.15의 **Wi-Fi 연결 직후 무한 재부팅(스택 오버플로) 긴급 수정**과 브리핑 자동 낭독 끄기(`BRIEF_AUTOPLAY 0`),
-v0.4.14의 **전격 Z작전 키트(KITT) 빨간 스캐너 불빛**은 그대로입니다.
-탁상시계 화면의 빈 띠(알림 배지 아래 · 초대형 시계 위, `y 80~89`)에 **8칸 LED 빨간 스캐너 불빛**이 좌우로 왕복하며 지나간 자리에 꼬리를 남깁니다(약 1.6초 1왕복, 25fps).
-브리핑 낭독·음성 처리 중에는 더 밝고 빠르게(약 0.8초 1왕복) 움직이고, 큰 눈·알림 상세 화면에서는 보이지 않습니다.
+- **SD카드 저장소 (`memo_store.c`)**: FAT32 microSD를 BSP `bsp_sdcard_mount()`(SDMMC 1bit, CLK GPIO2·CMD GPIO1·D0 GPIO3)로 `/sdcard`에 먼저 마운트하고 음성메모 `memo_NNNN.wav`·호출 응답 캐시 `wake_reply.wav`를 SD카드에 저장(최대 20건). SD카드가 없을 때만 기존 SPIFFS(`/storage`, 3건)로 폴백. 웹 상태창에 SD 인식 여부·여유/전체 용량 표시. (`sdkconfig.defaults`에 `CONFIG_FATFS_LONG_FILENAMES=y`·`CONFIG_FATFS_LFN_HEAP=y` 필요)
+- **즉석 음성 비서 (`audio.c`, `voice.c`, `ui.c`)**: `"아리야"` 호출 뒤 말한 질문을 Whisper STT → OpenAI Chat `gpt-4o-mini`(정육 원가·마진 규칙: 1근=600g, 판매가 기준 마진율·원가 대비 수익률, `"즉, ○○ 팔면 △△원 남고, 판매가 기준 마진율은 약 □%"` 요약) → `audio_tts_speak()`(tts-1/alloy)로 스피커에 바로 읽어 줌. 큰 눈 위에는 들은 말, 아래에는 답 요약(최대 3줄·60자)을 표시.
+- **퇴근 전 마감 체크 화면 (`closing.c`)**: 시계 화면 오른쪽 아래 [마감 체크] 버튼(또는 웹 `POST /api/mode?m=check`) → 제일축산·곤이네 마감 미입력 여부(Gist `sales_missing` 날짜 범위), 오늘 납품 건수·중량, 터치 체크 3개(NVS `chk_date`·`chk_bits`, 날짜 바뀌면 초기화).
+- **USB 웹 플래셔 NVS 보존 (`tools/make_manifest.py`)**: `gonibot-merged.bin` 한 덩어리 대신 파티션별 4개 parts(bootloader 0x0 · partition-table 0x8000 · otadata 0xF000 · app 0x20000)로 쓰고 nvs(0x9000~0xEFFF)는 건드리지 않음. `new_install_prompt_erase: true`의 "Erase device" 체크박스(기본 꺼짐)를 체크하지 않고 Next를 누르면 Wi-Fi·OpenAI 키가 유지됨.
+- **충전 표시 (`ui.c`, `main.c`)**: AXP2101의 `charging`/`vbus`로 배터리 라벨을 `LV_SYMBOL_CHARGE`(번개, 0xF0E7, `lv_font_montserrat_16` 포함 확인) + 초록색 %(예: ⚡ 8%), 케이블만 꽂혔으면 `LV_SYMBOL_USB` + 하늘색 %로 표시.
+
+v0.4.16의 호출어 `"아리야"` / `"아리아"`, v0.4.15의 **Wi-Fi 연결 직후 무한 재부팅(스택 오버플로) 긴급 수정**과 브리핑 자동 낭독 끄기(`BRIEF_AUTOPLAY 0`),
+v0.4.14의 **전격 Z작전 키트(KITT) 빨간 스캐너 불빛**, v0.4.13의 브리핑 끊김 제거·소프트 게인 ×2.4·초대형 시계(184px)·자동 회전은 그대로입니다.
 
 - **KITT 스캐너 (`deskclock.c`, `deskclock.h`)**: 가운데 `x 115~364`(폭 250px) · `y 80~89`(배지 아래 6px, 시계 잉크 위 14px)에
   어두운 붉은 막대(`#220404`, 250×10)와 둥근 LED **8칸(26×8px, 간격 6px)**. 밝은 머리(`#FF6666` 코어 → `#FF1E1E`)가
@@ -58,7 +59,7 @@ v0.4.8의 메모 저장(SPIFFS 폴더) 수정, v0.4.7의 자동 회전 기본 ON
 | 프레임워크 | ESP-IDF **v5.5.5** + LVGL **9.6.1** |
 | 보드 패키지 | `waveshare/esp32_s3_touch_amoled_2_16` **2.0.2** (공식 BSP) |
 
-## 기능 (v0.4.16)
+## 기능 (v0.5.0)
 
 - **탁상시계 모드(기본)**: **184px 초대형 디지털 시계(KST, `23:59` 폭 458px)** + `12월 18일 금요일` + `공릉동 3°C · 흐림` + 하단 안내 + **[녹음] 버튼**.
   v0.4.12부터 시계 화면에 **눈은 없습니다** — 화면을 터치하거나 **"아리야"**로 부르면 큰 눈 모드로 깨어나고, 10초 무터치면 시계로 돌아옵니다.
@@ -143,10 +144,17 @@ v0.4.8의 메모 저장(SPIFFS 폴더) 수정, v0.4.7의 자동 회전 기본 ON
 | `brief_hash` | 마지막으로 읽어 준 브리핑 해시 (v0.4.0) |
 | `st_url` | 알림 JSON 주소 (없으면 기본 Gist) |
 | `epoch` | 마지막 시각 |
+| `chk_date` | 마감 체크 날짜 YYYYMMDD (v0.5.0, 날짜가 바뀌면 체크 초기화) |
+| `chk_bits` | 마감 체크 비트 (v0.5.0: bit0 제일축산 · bit1 곤이네 · bit2 오늘 납품) |
 
 ## USB 1회 설치 (웹 플래셔)
 
 https://merix77.github.io/gonibot/ → 크롬/엣지에서 **고니봇 펌웨어 설치** 버튼 → 포트 선택 → Install.
+
+**v0.5.0부터 USB 설치 때 NVS(Wi-Fi·OpenAI 키·설정)가 보존됩니다.** manifest가 `gonibot-merged.bin` 한 덩어리 대신 파티션별 4개 parts(bootloader 0x0 · partition-table 0x8000 · otadata 0xF000 · app 0x20000)를 각자 오프셋에 써서 nvs(0x9000~0xEFFF)를 건드리지 않기 때문입니다. 설치 창의 **Erase device 체크박스는 체크하지 말고(기본 꺼짐) Next**를 누르세요 — 체크하면 전체 칩이 지워집니다.
+`tools/make_manifest.py`가 `build/`의 bootloader·partition-table·ota_data_initial·gonibot.bin을 manifest 옆 `firmware/`로 복사하므로 워크플로 `.github/workflows/build.yml`은 그대로입니다.
+
+`gonibot-merged.bin`(0x0부터 전체)은 Release에 계속 올라가며, CLI로 전체를 새로 구울 때만 쓰면 됩니다(nvs도 0xFF로 덮임).
 
 CLI로 굽는 경우:
 

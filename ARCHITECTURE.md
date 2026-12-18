@@ -15,6 +15,11 @@
 | **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 큰 눈(터치·"아리야") — v0.4.12부터 시계 화면에는 눈이 없다 |
 | **탁상시계 · 날짜 · 날씨 · 하단 IP 줄 · KITT 스캐너** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184`, v0.4.14 KITT 빨간 LED 막대(`KITT_Y=80`, 250×10, 8칸, 40ms 타이머) |
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
+| **퇴근 전 마감 체크 화면 (v0.5.0)** | `main/closing.c/.h`, `main/ui.c` | 시계 화면 [마감 체크] 버튼(x 390~462·y 394~430) → `UI_MODE_CHECK`. Gist `sales_missing` 날짜 범위로 제일/곤이네 오늘 미입력 판정, `deliveries` 오늘 합계, 터치 체크 3개(NVS `chk_date`/`chk_bits`, 날짜 바뀌면 초기화). 스냅샷은 PSRAM 힙 1개만 보관 |
+| **SD카드 우선 저장소 (v0.5.0)** | `main/memo_store.c/.h`, `sdkconfig.defaults` | `bsp_sdcard_mount()`(SDMMC 1bit: CLK GPIO2·CMD GPIO1·D0 GPIO3) → `/sdcard`(FAT32, 최대 20건). 실패/없음이면 SPIFFS `/storage`(3건) 폴백. `wake_reply.wav`도 `memo_store_cache_path()`로 SD 우선. `CONFIG_FATFS_LONG_FILENAMES=y`·`LN_HEAP=y` 필요 |
+| **즉석 음성 비서 (v0.5.0)** | `main/audio.c`(`audio_chat_answer`), `main/voice.c`, `main/ui.c`(`ui_voice_qa`) | "아리야" 호출 뒤 STT 글 → `gpt-4o-mini`(정육 원가·마진 시스템 프롬프트: 1근=600g, 판매가 기준 마진율) → `audio_tts_speak()`(tts-1/alloy). 요청/응답 버퍼 각 4KB는 PSRAM 힙(`s_chat_body`/`s_chat_resp`). 화면: 위 `s_heard_lbl`(hint16, y 48) · 아래 `s_listen_lbl`(alert22, 폭 456, 최대 3줄·60자, bottom -12) |
+| **충전 표시 (v0.5.0)** | `main/ui.c`(`ui_set_battery`), `main/power.c`, `main/main.c` | AXP2101 `charging`/`vbus` → 배터리 라벨(`lv_font_montserrat_16`에 LV_SYMBOL_CHARGE 0xF0E7·LV_SYMBOL_USB 0xF287 포함 확인). 충전 중 초록 번개+%, vbus만 하늘색 USB표+%, 방전 중에는 잔량별 색 |
+| **USB 웹 플래셔 manifest (v0.5.0)** | `tools/make_manifest.py`, `docs/index.html` | 파티션별 4 parts(0x0/0x8000/0xF000/0x20000)로 nvs(0x9000) 보존. `new_install_prompt_erase: true` 유지(Erase 미체크 시 parts만 쓰기). `build/`에서 개별 bin을 manifest 옆 `firmware/`로 복사 — 워크플로 수정 불필요 |
 | **"아리야/아리아" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.16: 아리야/아리아/알이야/알리아/알리야/하리야/하리아 + ariya/aria/arya, 두 음절 "아리"·"리야"와 일상어 "아니야"·"아이야"·"아기야" 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 3건(`/storage/memo_NNNN.wav`, v0.4.13: 4→3·여유 256KB·ENOSPC 시 오래된 메모 정리 후 재시도) |
 | **브리핑 재생 · 스피커 게인 (v0.4.13)** | `main/audio.c`, `main/app_config.h` | `audio_tts_speak()`·`audio_play_wav_url()`은 WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤 `audio_play_wav_memory()`로 재생(끊김 제거). `wav_stream_play()`·`play_tone()`에 Q8 소프트 게인(볼륨 100% ×2.4, `AUDIO_SOFT_GAIN_MAX_Q8 614`, 75% 위 소프트 니 + ±32767 클램프) |
 | **Gist 즉시 새로고침 (v0.4.13)** | `main/status_client.c`, `main/web_server.c`, `main/web/index.html` | `status_client_refresh_now()` → 폴링 태스크 즉시 깨움. 요청 시에만 `?t=<epoch>`(매번 증가) + `Cache-Control: no-cache`/`Pragma: no-cache`. 웹 `소리 · 아침 브리핑` 카드 [상태 새로고침]. `briefing_text` 1024바이트. **v0.4.15**: 요청 버퍼(`status_fetch_buf_t` — 스냅샷+본문 3KB)는 PSRAM 힙, `status` 태스크 스택 12KB, `status_to_json()`도 힙 — **`status_snapshot_t`를 절대 지역변수로 두지 않는다** |
@@ -84,3 +89,19 @@
     - 지금은 `status_client.c`의 **PSRAM 힙 버퍼**(`status_fetch_buf_t`, 첫 요청 때 `heap_caps_calloc`, PSRAM 실패 시 내부 RAM 폴백)를 폴링 태스크가 혼자 씬다. `status_task` 프레임은 **792바이트**.
     - `web_server.c`의 `status_to_json()`처럼 httpd 태스크에서 스냅샷이 필요하면 **힙에 잡고 바로 해제**합니다. `main.c`·`voice.c`처럼 반복 호출되는 곳은 `static`(태스크 하나에서만 호출되는지 확인 후).
     - 새 코드에서 `status_snapshot_t`·`weather` 버퍼 같은 큰 구조체를 선언할 때는 `-fstack-usage`로 프레임 크기를 확인하세요(`scratch/gonibot-check/check.sh`가 문법을 먼저 본다). 실물에서 "부팅 직후 재부팅 반복"이 나오면 맨 먼저 이 클래스를 의심합니다.
+
+16. **SD카드 우선 저장소 (v0.5.0)**:
+    - `memo_store_init()`은 `bsp_sdcard_mount()`(SDMMC 1bit, CLK GPIO2·CMD GPIO1·D0 GPIO3, BSP 2.0.2 기본 Kconfig라 자동 포맷 안 함)를 먼저 시도해 성공하면 `/sdcard`, 실패하면 SPIFFS `/storage`로 폴백합니다. `s_dir` 하나만 바꿔 경로(`memo_NNNN.wav`, `wake_reply.wav`)를 만들므로 하위 경로를 쓰지 마세요.
+    - FAT32는 `sdkconfig.defaults`의 `CONFIG_FATFS_LONG_FILENAMES=y`·`CONFIG_FATFS_LFN_HEAP=y`가 필요합니다(기본 `LFN_NONE`이면 `memo_0001.wav`·`wake_reply.wav`가 8.3으로 저장되지 않음). 용량 조회는 `esp_vfs_fat_info()`(3초 캐시), SPIFFS는 `esp_spiffs_info()` 그대로입니다.
+    - SD카드는 최대 20건(`MEMO_MAX_FILES_SD`), SPIFFS는 3건(`MEMO_MAX_FILES`)과 256KB 여유·ENOSPC 재시도(v0.4.13)를 유지합니다.
+
+17. **즉석 음성 비서 (v0.5.0)**:
+    - `voice.c` `do_record_cmd()`에서 `from_wake && text[0] && oai_key_is_set()`일 때만 `audio_chat_answer()`(`gpt-4o-mini`, `OAI_CHAT_URL`) → `audio_tts_speak(answer)` 경로를 탑니다. 녹음은 지금처럼 메모로도 저장됩니다.
+    - chat 요청/응답 버퍼(`CHAT_BODY_MAX`/`CHAT_RESP_MAX` 각 4096B)는 `audio.c`의 PSRAM 힙 할당(`audio_bufs_ensure`)입니다 — voice 태스크(10KB) 스택에 두지 마세요.
+    - 시스템 프롬프트(`CHAT_SYSTEM_KO`)의 정육 규칙(1근=600g, 판매가 기준 마진율, `"즉, ○○ 팔면 △△원 남고, 판매가 기준 마진율은 약 □%"`)을 바꿀 때는 사용자 지침(원가→판매가→단위당 남는 금액→마진율→원가 대비 수익률)을 그대로 유지하세요.
+    - `stt_is_prompt_echo()`는 v0.5.0에서 완화했습니다 — 정육 용어 2개 이상이 겹친다고 지우면 "삼겹살 목살 마진 계산해줘" 같은 진짜 질문이 막히므로, 힌트 문장의 절반 이상(5개) 또는 `알람→계산서→납품` 순서일 때만 메아리로 봅니다.
+    - 화면 표시는 `ui_voice_qa(heard, answer, hold_ms)` — 큰 눈 위 `s_heard_lbl`(hint16, y 48, `들은 말: …`), 아래 `s_listen_lbl`(alert22, 폭 456, 최대 3줄·60자). 말하는 동안 `hold_ms=120000`으로 띄워 두고, TTS가 끝나면 `ui_voice_qa(..., 6000)`으로 다시 불러 복귀를 예약합니다.
+
+18. **충전 표시 (v0.5.0)**:
+    - `power_read()`의 `charging`(AXP2101 STATUS2 [6:5] == 01)·`vbus`를 `ui_set_battery(percent, charging, vbus)`로 넘깁니다. 배터리 라벨은 LVGL 기본 `lv_font_montserrat_16`이라 `LV_SYMBOL_CHARGE`(0xF0E7)·`LV_SYMBOL_USB`(0xF287) 글리프가 있습니다. 충전 중 초록 번개+%, vbus만 하늘색 USB표+%, 방전 중에는 잔량별 색(v0.4 이전과 같음).
+    - 한글 폰트(`gonibot_font_*`)에는 FontAwesome 기호가 없으니 한글 라벨에 `LV_SYMBOL_*`를 넣지 마세요.

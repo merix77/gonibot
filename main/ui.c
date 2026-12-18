@@ -23,6 +23,7 @@
 
 #include "alerts.h"
 #include "app_config.h"
+#include "closing.h"
 #include "deskclock.h"
 #include "eye.h"
 #include "fonts/gonibot_fonts.h"
@@ -37,15 +38,23 @@ static const char *TAG = "ui";
 static lv_obj_t *s_clock;
 static lv_obj_t *s_face;
 static lv_obj_t *s_alert;
+static lv_obj_t *s_check; /* v0.5.0: 퇴근 전 마감 체크 화면 */
 
 static lv_obj_t *s_lbl_link;
 static lv_obj_t *s_lbl_bat;
 static lv_obj_t *s_lbl_ver;
 static lv_obj_t *s_listen_lbl; /* 큰 눈 모드 아래 음성 상태 문구 (v0.4.0) */
+static lv_obj_t *s_heard_lbl;  /* v0.5.0: 즉석 음성 비서 — 들은 말 (화면 위쪽 작은 회색 줄) */
 static lv_obj_t *s_rec_btn;    /* 시계 화면 [녹음] 버튼 (v0.4.0) */
+static lv_obj_t *s_check_btn;  /* v0.5.0: 시계 화면 [마감 체크] 버튼 */
+
+#define LISTEN_LBL_W 456
+#define LISTEN_LBL_BOTTOM (-12)
+#define HEARD_LBL_Y 48
 
 static char s_last_link[40];
-static char s_last_bat[24];
+static char s_last_bat[40];
+static uint32_t s_last_bat_color = 0;
 
 static ui_mode_t s_mode = UI_MODE_CLOCK;
 static uint32_t s_last_touch;
@@ -55,17 +64,21 @@ static uint32_t s_note_until = 0; /* ui_post_note 임시 문구 만료 시각 (0
 
 static void apply_mode(void)
 {
-    if (s_clock == NULL || s_face == NULL || s_alert == NULL) {
+    if (s_clock == NULL || s_face == NULL || s_alert == NULL || s_check == NULL) {
         return;
     }
     lv_obj_set_hidden(s_clock, s_mode != UI_MODE_CLOCK);
     lv_obj_set_hidden(s_face, s_mode != UI_MODE_FACE);
     lv_obj_set_hidden(s_alert, s_mode != UI_MODE_ALERT);
+    lv_obj_set_hidden(s_check, s_mode != UI_MODE_CHECK);
     if (s_mode == UI_MODE_FACE) {
         eye_wake();
         ESP_LOGI(TAG, "큰 눈 모드 (터치하면 표정이 바뀝니다)");
     } else if (s_mode == UI_MODE_ALERT) {
         ESP_LOGI(TAG, "알림 상세 화면");
+    } else if (s_mode == UI_MODE_CHECK) {
+        closing_update(NULL); /* 열 때 바로 최신 상태로 */
+        ESP_LOGI(TAG, "퇴근 전 마감 체크 화면");
     } else {
         ESP_LOGI(TAG, "탁상시계 모드");
     }
@@ -82,6 +95,11 @@ void ui_set_mode(ui_mode_t mode)
     apply_mode();
 }
 
+void ui_mark_touch(void)
+{
+    s_last_touch = lv_tick_get();
+}
+
 ui_mode_t ui_get_mode(void)
 {
     return s_mode;
@@ -94,6 +112,8 @@ const char *ui_mode_key(void)
         return "face";
     case UI_MODE_ALERT:
         return "alert";
+    case UI_MODE_CHECK:
+        return "check";
     default:
         return "clock";
     }
@@ -124,7 +144,7 @@ static void screen_pressed_cb(lv_event_t *e)
     } else if (s_mode == UI_MODE_FACE) {
         eye_react();
     } else {
-        /* 알림 상세: 아무 곳이나 누르면 시계로 복귀 */
+        /* 알림 상세·마감 체크: 항목 바깥을 누르면 시계로 복귀 */
         ui_set_mode(UI_MODE_CLOCK);
     }
 }
@@ -138,6 +158,14 @@ static void rec_btn_cb(lv_event_t *e)
     ESP_LOGI(TAG, "화면 녹음 버튼 → 음성 태스크에 요청");
 }
 
+/* v0.5.0: 시계 화면 [마감 체크] 버튼 — 퇴근 전 마감 체크 화면 열기 */
+static void check_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    s_last_touch = lv_tick_get();
+    ui_set_mode(UI_MODE_CHECK);
+}
+
 static void idle_timer_cb(lv_timer_t *t)
 {
     (void)t;
@@ -145,7 +173,7 @@ static void idle_timer_cb(lv_timer_t *t)
         s_note_until = 0;
         deskclock_set_note(""); /* 임시 안내 문구는 8초 뒤 지우고 기본 안내로 돌아간다 */
     }
-    if (!s_listening && (s_mode == UI_MODE_FACE || s_mode == UI_MODE_ALERT) &&
+    if (!s_listening && (s_mode == UI_MODE_FACE || s_mode == UI_MODE_ALERT || s_mode == UI_MODE_CHECK) &&
         (lv_tick_get() - s_last_touch) >= IDLE_BACK_MS) {
         ui_set_mode(UI_MODE_CLOCK);
     }
@@ -206,19 +234,63 @@ void ui_init(void)
     /* 시계 화면 배지 + 알림 상세 내용 */
     alerts_init(s_clock, s_alert, badge_pressed_cb);
 
+    /* v0.5.0: 시계 화면 오른쪽 아래 [마감 체크] 버튼 — [녹음] 버튼 아래(x 390~462, y 394~430) */
+    s_check_btn = lv_obj_create(s_clock);
+    lv_obj_set_scrollable(s_check_btn, false);
+    lv_obj_set_clickable(s_check_btn, true);
+    lv_obj_set_style_radius(s_check_btn, 14, 0);
+    lv_obj_set_style_bg_color(s_check_btn, lv_color_hex(0x06202C), 0);
+    lv_obj_set_style_bg_opa(s_check_btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_check_btn, 1, 0);
+    lv_obj_set_style_border_color(s_check_btn, lv_color_hex(0x55C8FF), 0);
+    lv_obj_set_style_pad_all(s_check_btn, 0, 0);
+    lv_obj_set_style_shadow_width(s_check_btn, 0, 0);
+    lv_obj_set_size(s_check_btn, 72, 36);
+    lv_obj_set_pos(s_check_btn, 390, 394);
+    lv_obj_add_event_cb(s_check_btn, check_btn_cb, LV_EVENT_CLICKED, NULL);
+    {
+        lv_obj_t *lbl = lv_label_create(s_check_btn);
+        lv_obj_set_style_text_font(lbl, &gonibot_font_hint16, 0);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(0x9EDFFF), 0);
+        lv_obj_set_clickable(lbl, false);
+        lv_label_set_text(lbl, "마감 체크");
+        lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
+    }
+
+    /* v0.5.0: 퇴근 전 마감 체크 레이어 (처음에는 숨김) */
+    s_check = make_layer(scr);
+    lv_obj_set_hidden(s_check, true);
+    closing_init(s_check);
+
     /* 큰 눈 모드 레이어 (처음에는 숨김) */
     s_face = make_layer(scr);
     eye_init(s_face);
     lv_obj_set_hidden(s_face, true);
 
-    /* 큰 눈 아래 음성 상태 문구 (v0.4.0: "듣고 있어요" 등) */
+    /* 큰 눈 아래 음성 상태 문구 (v0.4.0: "듣고 있어요" 등)
+     * v0.5.0: 즉석 음성 비서 답변을 여러 줄로 보여 줄 수 있게 폭 고정 + 줄바꿈 + 가운데 정렬 */
     s_listen_lbl = lv_label_create(s_face);
     lv_obj_set_style_text_font(s_listen_lbl, &gonibot_font_alert22, 0);
     lv_obj_set_style_text_color(s_listen_lbl, lv_color_hex(0xFFC247), 0);
+    lv_obj_set_style_text_align(s_listen_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_clickable(s_listen_lbl, false);
+    lv_obj_set_width(s_listen_lbl, LISTEN_LBL_W);
+    lv_label_set_long_mode(s_listen_lbl, LV_LABEL_LONG_MODE_WRAP);
     lv_label_set_text(s_listen_lbl, "");
-    lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, -26);
+    lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, LISTEN_LBL_BOTTOM);
     lv_obj_set_hidden(s_listen_lbl, true);
+
+    /* v0.5.0: 들은 말 — 큰 눈 위쪽 빈 띠(y 48)에 작은 회색 한 줄로 */
+    s_heard_lbl = lv_label_create(s_face);
+    lv_obj_set_style_text_font(s_heard_lbl, &gonibot_font_hint16, 0);
+    lv_obj_set_style_text_color(s_heard_lbl, lv_color_hex(0xA0A0AA), 0);
+    lv_obj_set_style_text_align(s_heard_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_clickable(s_heard_lbl, false);
+    lv_obj_set_width(s_heard_lbl, LISTEN_LBL_W);
+    lv_label_set_long_mode(s_heard_lbl, LV_LABEL_LONG_MODE_DOTS);
+    lv_label_set_text(s_heard_lbl, "");
+    lv_obj_align(s_heard_lbl, LV_ALIGN_TOP_MID, 0, HEARD_LBL_Y);
+    lv_obj_set_hidden(s_heard_lbl, true);
 
     /* 상단 왼쪽: Wi-Fi 상태 */
     s_lbl_link = lv_label_create(scr);
@@ -280,22 +352,33 @@ void ui_set_link(int state)
     lv_obj_set_style_text_color(s_lbl_link, lv_color_hex(color), 0);
 }
 
-void ui_set_battery(int percent, bool charging)
+void ui_set_battery(int percent, bool charging, bool vbus)
 {
-    char buf[24];
-    if (percent < 0) {
-        snprintf(buf, sizeof(buf), "%s", charging ? "--+" : "--%");
-    } else {
-        snprintf(buf, sizeof(buf), "%d%%%s", percent, charging ? "+" : "");
-    }
-    if (strcmp(buf, s_last_bat) == 0) {
-        return;
-    }
-    snprintf(s_last_bat, sizeof(s_last_bat), "%s", buf);
-    lv_label_set_text(s_lbl_bat, buf);
-
+    /* v0.5.0: 충전 표시. 배터리 라벨은 lv_font_montserrat_16이라 LV_SYMBOL_CHARGE(0xF0E7 번개),
+     * LV_SYMBOL_USB(0xF287) 글리프가 들어 있다(lv_font_montserrat_16.c unicode_list_1에 61671·62087 확인).
+     *  - 충전 중(charging): 초록색 번개 + 잔량 (예: "⚡ 8%")
+     *  - USB만 꽂힘(vbus, 충전 중은 아님): 하늘색 USB 표 + 잔량 (예: USB표 100%)
+     *  - 배터리로 동작: 기존처럼 잔량별 색(15% 이하 빨강, 35% 이하 주황, 그 외 밝은 회색) */
+    char buf[32];
     uint32_t color = 0x8A8A8A;
-    if (percent >= 0) {
+    if (charging) {
+        if (percent < 0) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_CHARGE " --%%");
+        } else {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_CHARGE " %d%%", percent);
+        }
+        color = 0x3DDC84; /* 충전 중 = 초록 */
+    } else if (vbus) {
+        if (percent < 0) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " --%%");
+        } else {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " %d%%", percent);
+        }
+        color = 0x55C8FF; /* 케이블 꽂힘(충전 중 아님) = 하늘색 */
+    } else if (percent < 0) {
+        snprintf(buf, sizeof(buf), "--%%");
+    } else {
+        snprintf(buf, sizeof(buf), "%d%%", percent);
         if (percent <= 15) {
             color = 0xFF5A4A;
         } else if (percent <= 35) {
@@ -304,6 +387,12 @@ void ui_set_battery(int percent, bool charging)
             color = 0xC8C8C8;
         }
     }
+    if (strcmp(buf, s_last_bat) == 0 && color == s_last_bat_color) {
+        return;
+    }
+    snprintf(s_last_bat, sizeof(s_last_bat), "%s", buf);
+    s_last_bat_color = color;
+    lv_label_set_text(s_lbl_bat, buf);
     lv_obj_set_style_text_color(s_lbl_bat, lv_color_hex(color), 0);
 }
 
@@ -315,6 +404,7 @@ void ui_set_ip(const char *ip)
 void ui_set_status(const status_snapshot_t *st)
 {
     alerts_update(st);
+    closing_update(st); /* v0.5.0: 마감 체크 화면도 같은 스냅샷으로 갱신 */
 }
 
 void ui_set_note(const char *note)
@@ -478,9 +568,12 @@ static void ui_voice_listen_apply(bool on, const char *label)
             s_last_touch = lv_tick_get();
         }
         eye_set_expression(EYE_EXPR_SURPRISED, 15000);
+        if (s_heard_lbl != NULL) {
+            lv_obj_set_hidden(s_heard_lbl, true);
+        }
         if (label != NULL && label[0] != '\0' && s_listen_lbl != NULL) {
             lv_label_set_text(s_listen_lbl, label);
-            lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, -26);
+            lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, LISTEN_LBL_BOTTOM);
             lv_obj_set_hidden(s_listen_lbl, false);
             lv_obj_move_foreground(s_listen_lbl);
         } else if (s_listen_lbl != NULL) {
@@ -489,6 +582,9 @@ static void ui_voice_listen_apply(bool on, const char *label)
     } else {
         if (s_listen_lbl != NULL) {
             lv_obj_set_hidden(s_listen_lbl, true);
+        }
+        if (s_heard_lbl != NULL) {
+            lv_obj_set_hidden(s_heard_lbl, true);
         }
         if (s_mode == UI_MODE_FACE) {
             eye_set_expression(EYE_EXPR_HAPPY, 2500);
@@ -565,6 +661,9 @@ static void listen_done_timer_cb(lv_timer_t *t)
     if (s_listen_lbl != NULL) {
         lv_obj_set_hidden(s_listen_lbl, true);
     }
+    if (s_heard_lbl != NULL) {
+        lv_obj_set_hidden(s_heard_lbl, true);
+    }
     if (s_mode == UI_MODE_FACE) {
         ui_set_mode(UI_MODE_CLOCK);
     }
@@ -573,9 +672,13 @@ static void listen_done_timer_cb(lv_timer_t *t)
 static void ui_voice_listen_done_apply(const char *label, uint32_t hold_ms)
 {
     s_listening = true; /* 유휴 10초 복귀 타이머가 먼저 돌지 않게 */
+    s_listen_seq++;      /* 이전 복귀 예약을 무효로 */
+    if (s_heard_lbl != NULL) {
+        lv_obj_set_hidden(s_heard_lbl, true);
+    }
     if (label != NULL && label[0] != '\0' && s_listen_lbl != NULL) {
         lv_label_set_text(s_listen_lbl, label);
-        lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, -26);
+        lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, LISTEN_LBL_BOTTOM);
         lv_obj_set_hidden(s_listen_lbl, false);
         lv_obj_move_foreground(s_listen_lbl);
     }
@@ -635,6 +738,158 @@ bool ui_voice_listen_done(const char *label, uint32_t hold_ms)
     lv_unlock();
     if (r != LV_RESULT_OK) {
         free(c->label);
+        free(c);
+        return false;
+    }
+    return true;
+}
+
+/* ---------- v0.5.0: 즉석 음성 비서 — 들은 말 + 답변 요약 표시 ---------- */
+
+/* UTF-8 글자를 반 토막 내지 않고 max_chars글자까지만 dst에 복사한다.
+ * 잘렸고 ellipsis=true면 끝에 "..."를 붙인다. */
+static void copy_utf8_chars(char *dst, size_t cap, const char *src, int max_chars, bool ellipsis)
+{
+    if (dst == NULL || cap == 0) {
+        return;
+    }
+    dst[0] = '\0';
+    if (src == NULL) {
+        return;
+    }
+    size_t o = 0;
+    int chars = 0;
+    bool cut = false;
+    for (const unsigned char *p = (const unsigned char *)src; *p != '\0'; p++) {
+        const bool lead = ((*p) & 0xC0) != 0x80;
+        if (lead) {
+            if (chars >= max_chars) {
+                cut = true;
+                break;
+            }
+            chars++;
+        }
+        if (o + 1 >= cap - 3) {
+            cut = true;
+            break;
+        }
+        dst[o++] = (char)*p;
+    }
+    if (cut && ellipsis && o + 3 < cap) {
+        dst[o++] = '.';
+        dst[o++] = '.';
+        dst[o++] = '.';
+    }
+    dst[o] = '\0';
+}
+
+static void ui_voice_qa_apply(const char *heard, const char *answer, uint32_t hold_ms)
+{
+    s_listening = true;
+    s_listen_seq++;
+    if (s_mode != UI_MODE_FACE) {
+        ui_set_mode(UI_MODE_FACE);
+    } else {
+        s_last_touch = lv_tick_get();
+    }
+    if (s_heard_lbl != NULL) {
+        if (heard != NULL && heard[0] != '\0') {
+            char hb[200];
+            static const char pre[] = "들은 말: ";
+            const size_t plen = sizeof(pre) - 1;
+            memcpy(hb, pre, plen);
+            copy_utf8_chars(hb + plen, sizeof(hb) - plen, heard, 60, false);
+            lv_label_set_text(s_heard_lbl, hb);
+            lv_obj_set_hidden(s_heard_lbl, false);
+            lv_obj_move_foreground(s_heard_lbl);
+        } else {
+            lv_obj_set_hidden(s_heard_lbl, true);
+        }
+    }
+    if (s_listen_lbl != NULL) {
+        if (answer != NULL && answer[0] != '\0') {
+            char ab[220];
+            /* 22px 글씨로 폭 456px → 한 줄 약 20자, 최대 3줄(60자)까지 보여 준다 */
+            copy_utf8_chars(ab, sizeof(ab), answer, 60, true);
+            lv_label_set_text(s_listen_lbl, ab);
+            lv_obj_align(s_listen_lbl, LV_ALIGN_BOTTOM_MID, 0, LISTEN_LBL_BOTTOM);
+            lv_obj_set_hidden(s_listen_lbl, false);
+            lv_obj_move_foreground(s_listen_lbl);
+        } else {
+            lv_obj_set_hidden(s_listen_lbl, true);
+        }
+    }
+    if (s_mode == UI_MODE_FACE) {
+        eye_set_expression(EYE_EXPR_HAPPY, 1600);
+    }
+    lv_timer_t *t = lv_timer_create(listen_done_timer_cb, (hold_ms > 0) ? hold_ms : 1,
+                                    (void *)(uintptr_t)(s_listen_seq + 1));
+    if (t != NULL) {
+        lv_timer_set_repeat_count(t, 1);
+    } else {
+        s_listening = false;
+        if (s_mode == UI_MODE_FACE) {
+            ui_set_mode(UI_MODE_CLOCK);
+        }
+    }
+}
+
+typedef struct {
+    char *heard;
+    char *answer;
+    uint32_t hold_ms;
+} ui_qa_cmd_t;
+
+static char *dup_str(const char *s)
+{
+    if (s == NULL) {
+        return NULL;
+    }
+    const size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (p != NULL) {
+        memcpy(p, s, n);
+    }
+    return p;
+}
+
+static void qa_async_cb(void *arg)
+{
+    ui_qa_cmd_t *c = (ui_qa_cmd_t *)arg;
+    ui_voice_qa_apply(c->heard, c->answer, c->hold_ms);
+    free(c->heard);
+    free(c->answer);
+    free(c);
+}
+
+bool ui_voice_qa(const char *heard, const char *answer, uint32_t hold_ms)
+{
+    if (ui_lock(500)) {
+        ui_voice_qa_apply(heard, answer, hold_ms);
+        ui_unlock();
+        return true;
+    }
+    ESP_LOGW(TAG, "음성 답변 표시: LVGL 락 시간 초과 → lv_async_call로 예약");
+    ui_qa_cmd_t *c = (ui_qa_cmd_t *)malloc(sizeof(*c));
+    if (c == NULL) {
+        return false;
+    }
+    memset(c, 0, sizeof(*c));
+    c->hold_ms = hold_ms;
+    c->heard = dup_str(heard);
+    c->answer = dup_str(answer);
+    if ((heard != NULL && c->heard == NULL) || (answer != NULL && c->answer == NULL)) {
+        free(c->heard);
+        free(c->answer);
+        free(c);
+        return false;
+    }
+    lv_lock();
+    const lv_result_t r = lv_async_call(qa_async_cb, c);
+    lv_unlock();
+    if (r != LV_RESULT_OK) {
+        free(c->heard);
+        free(c->answer);
         free(c);
         return false;
     }

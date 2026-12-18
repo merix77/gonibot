@@ -39,6 +39,13 @@ bool audio_tts_speak(const char *text);
  * dst는 RIFF WAV로 채워지고, 성공하면 true + *out_len(바이트). */
 bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *out_len);
 
+/* v0.5.0: 보드 내 즉석 음성 비서 — STT로 받은 질문을 OpenAI Chat(gpt-4o-mini)으로 보내
+ *  1~2문장 한국어 답을 받는다. 정육 원가·마진 계산 규칙(1근=600g, 판매가 기준 마진율 포함)은
+ *  시스템 프롬프트에 들어 있다. 성공하면 true + answer_out(UTF-8, 줄바꿈 정리), 실패 시 err_out에 사유.
+ *  받은 답은 호출한 쪽에서 audio_tts_speak(answer)로 스피커에 들려준다. */
+bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len, char *err_out,
+                       size_t err_len);
+
 /* OpenAI Whisper STT(/v1/audio/transcriptions) — WAV 바이트를 보내 텍스트를 받는다.
  * 성공 시 true (text_out은 빈 문자열일 수 있음). 실패 시 err_out에 사유.
  *

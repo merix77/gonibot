@@ -1,6 +1,9 @@
 /* 고니봇 음성 기능 — 녹음·STT·음성메모·브리핑 낭독·"아리야" 호출어
  * (v0.4.0 호출어 "고니야" → v0.4.10 "자비스" → v0.4.16 "아리야/아리아"로 교체
- *  v0.4.11: "차비스" 계열 인식 추가 + 집/가게 적응형 VAD 감도) */
+ *  v0.4.11: "차비스" 계열 인식 추가 + 집/가게 적응형 VAD 감도)
+ * v0.5.0: "아리야" 호출 뒤 말한 질문은 즉석 음성 비서로 — Whisper STT → gpt-4o-mini 답변
+ *         (정육 원가·마진 계산 포함) → OpenAI TTS로 바로 들려주고, 화면에 들은 말·답 요약을 띄운다.
+ *         메모·호출 응답 캐시 저장은 SD카드(/sdcard) 우선, 없으면 SPIFFS(/storage)로 폴백한다. */
 #include "voice.h"
 
 #include <ctype.h>
@@ -126,6 +129,15 @@ static void st_set_text(const char *text)
     }
 }
 
+/* v0.5.0: 즉석 음성 비서 답변 (웹 상태창·진단용) */
+static void st_set_answer(const char *answer)
+{
+    if (s_st_mtx != NULL && xSemaphoreTake(s_st_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        snprintf(s_status.last_answer, sizeof(s_status.last_answer), "%s", (answer == NULL) ? "" : answer);
+        xSemaphoreGive(s_st_mtx);
+    }
+}
+
 static void st_set_memo_id(int id)
 {
     if (s_st_mtx != NULL && xSemaphoreTake(s_st_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -191,6 +203,8 @@ void voice_get_status(voice_status_t *out)
     /* v0.4.8 진단 — 메모 저장소 상태와 호출 응답 캐시 여부 */
     out->memo_count = memo_store_count();
     out->memo_free_kb = (int)(memo_store_free_bytes() / 1024);
+    out->memo_total_kb = (int)(memo_store_total_bytes() / 1024);
+    out->memo_on_sd = memo_store_on_sd();
     out->wake_reply_cached = (s_wake_wav != NULL);
     snprintf(out->memo_error, sizeof(out->memo_error), "%s", memo_store_last_error());
 }
@@ -439,7 +453,12 @@ static void wake_reply_free(void)
 
 static bool wake_reply_load_file(void)
 {
-    FILE *fp = fopen(WAKE_REPLY_PATH, "rb");
+    /* v0.5.0: 호출 응답 캐시도 SD카드 우선(/sdcard/wake_reply.wav), 없으면 /storage */
+    char path[96];
+    if (!memo_store_cache_path(WAKE_REPLY_NAME, path, sizeof(path))) {
+        return false;
+    }
+    FILE *fp = fopen(path, "rb");
     if (fp == NULL) {
         return false;
     }
@@ -473,9 +492,14 @@ static bool wake_reply_load_file(void)
 
 static void wake_reply_save_file(const uint8_t *wav, size_t len)
 {
-    FILE *fp = fopen(WAKE_REPLY_PATH, "wb");
+    char path[96];
+    if (!memo_store_cache_path(WAKE_REPLY_NAME, path, sizeof(path))) {
+        ESP_LOGW(TAG, "호출 응답 캐시 경로를 만들지 못했습니다");
+        return;
+    }
+    FILE *fp = fopen(path, "wb");
     if (fp == NULL) {
-        ESP_LOGW(TAG, "호출 응답 캐시 파일을 열지 못했습니다 (errno %d)", errno);
+        ESP_LOGW(TAG, "호출 응답 캐시 파일을 열지 못했습니다: %s (errno %d)", path, errno);
         return;
     }
     const size_t w = fwrite(wav, 1, len, fp);
@@ -599,8 +623,12 @@ static bool stt_is_hallucination(const char *text)
 }
 
 /* v0.4.8: Whisper는 무음·잡음에서 prompt 글을 그대로 따라 읽는(메아리) 경우가 있다.
- *  prompt에 넣은 매장 용어가 두 개 이상 겹치면 메아리로 보고 메모 텍스트에서 뺀다.
- *  v0.4.9: 호출어 감시에는 prompt를 보내지 않으므로 이 필터는 본 명령 녹음에만 쓰인다. */
+ *  prompt에 넣은 매장 용어가 두 개 이상 겹치면 메아리로 보고 메모 텍스트에서 뺐다.
+ *  v0.4.9: 호출어 감시에는 prompt를 보내지 않으므로 이 필터는 본 명령 녹음에만 쓰인다.
+ *  v0.5.0: "아리야" 질문이 "삼겹살 목살 갈비 마진 계산해줘"처럼 정육 용어를 두 개 이상 담아도
+ *    막히지 않게 바꿨다. 힌트 문장(STT_PROMPT_KO = 고니봇, 알람, 세금계산서, 납품, 마감, 삼겹살,
+ *    목살, 갈비, 정육, 아리야)의 절반 이상(5개)이 겹치거나, 앞 세 단어(알람→계산서→납품)가
+ *    순서대로 나올 때만 메아리로 본다. */
 static bool stt_is_prompt_echo(const char *text)
 {
     if (text == NULL || text[0] == '\0') {
@@ -609,7 +637,17 @@ static bool stt_is_prompt_echo(const char *text)
     static const char *const words[] = {"알람", "계산서", "납품", "마감", "삼겹살", "목살", "갈비", "정육", "고니봇"};
     int hits = 0;
     for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
-        if (strstr(text, words[i]) != NULL && ++hits >= 2) {
+        if (strstr(text, words[i]) != NULL) {
+            hits++;
+        }
+    }
+    if (hits >= 5) {
+        return true;
+    }
+    const char *a = strstr(text, "알람");
+    if (a != NULL) {
+        const char *b = strstr(a + 1, "계산서");
+        if (b != NULL && strstr(b + 1, "납품") != NULL) {
             return true;
         }
     }
@@ -731,6 +769,45 @@ static void do_record_cmd(int max_sec, bool from_wake)
 
     st_set_record_sec(0);
     st_set_state("idle", false);
+
+    /* v0.5.0: "아리야"로 깨어나 말한 질문은 즉석 음성 비서로 답한다.
+     *  STT 글 → OpenAI Chat(gpt-4o-mini, 정육 원가·마진 규칙) → 답을 화면에 띄우고 TTS로 스피커에 읽어 준다.
+     *  (녹음은 지금처럼 메모로도 저장해 둔다) */
+    if (from_wake && text[0] != '\0' && oai_key_is_set()) {
+        char answer[320] = "";
+        char aerr[128] = "";
+        st_set_answer("");
+        st_set_state("transcribing", false); /* 답을 기다리는 동안에도 KITT 스캐너 활발 모드 */
+        ui_voice_listen(true, "생각 중");
+        ui_post_note("답변 생각 중");
+        if (audio_chat_answer(text, answer, sizeof(answer), aerr, sizeof(aerr))) {
+            st_set_answer(answer);
+            st_set_error("");
+            st_set_state("playing", false);
+            /* 답을 화면에 띄운 채 TTS로 읽어 준다. 말하는 동안 화면 유지를 위해 긴 hold,
+             * 재생이 끝나면 다시 짧은 hold로 불러 복귀를 예약한다. */
+            ui_voice_qa(text, answer, 120000);
+            const bool spoke = audio_tts_speak(answer);
+            st_set_state("idle", false);
+            if (!spoke) {
+                st_set_error(audio_last_error());
+                ui_post_note("답변 소리 재생 실패");
+                ui_voice_qa(text, answer, 4000);
+            } else {
+                ui_post_note("답변 완료");
+                ui_voice_qa(text, answer, 6000);
+            }
+            ESP_LOGI(TAG, "즉석 답변: \"%.120s\" (TTS %s)", answer, spoke ? "ok" : "실패");
+            return;
+        }
+        st_set_error(aerr[0] != '\0' ? aerr : "답변 실패");
+        ui_post_note("답변 실패");
+        st_set_state("idle", false);
+        ui_voice_listen_done("답변 실패", 2500);
+        ESP_LOGW(TAG, "즉석 답변 실패: %s", aerr[0] != '\0' ? aerr : "(사유 없음)");
+        return;
+    }
+
     /* v0.4.8: 호출어로 깨어난 경우 결과를 잠깐 보여 주고 탁상시계로 자연스럽게 돌아간다 */
     if (from_wake) {
         ui_voice_listen_done(done, 2000);
@@ -1182,9 +1259,10 @@ void voice_init(void)
         s_voice_task = NULL;
         return;
     }
-    ESP_LOGI(TAG, "음성 기능 시작 (볼륨 %d%%, OpenAI 키 %s, 상시 호출어 %s, 메모 %d개, 남은 공간 %uKB)",
+    ESP_LOGI(TAG, "음성 기능 시작 (볼륨 %d%%, OpenAI 키 %s, 상시 호출어 %s, 저장소 %s, 메모 %d개, 남은 공간 %uKB)",
              audio_volume_get(), oai_key_is_set() ? "있음" : "없음", s_hotword ? "ON" : "OFF",
-             memo_store_count(), (unsigned)(memo_store_free_bytes() / 1024));
+             memo_store_on_sd() ? "SD카드" : "SPIFFS", memo_store_count(),
+             (unsigned)(memo_store_free_bytes() / 1024));
     /* v0.4.8: "네, 말씀하세요!" 응답 캐시를 미리 준비해 둔다 (키·Wi-Fi가 준비된 뒤 동작) */
     wake_cache_kick();
 }

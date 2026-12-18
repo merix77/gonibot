@@ -326,6 +326,7 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "bat", p.percent);
     cJSON_AddNumberToObject(o, "mvolt", p.millivolt);
     cJSON_AddBoolToObject(o, "charging", p.charging);
+    cJSON_AddBoolToObject(o, "vbus", p.vbus); /* v0.5.0: USB 전원 연결 여부 */
     cJSON_AddBoolToObject(o, "present", p.present);
     cJSON_AddStringToObject(o, "ap_ssid", AP_SSID);
     cJSON_AddStringToObject(o, "expr", eye_expr_key(eye_get_expression()));
@@ -394,6 +395,12 @@ static esp_err_t api_info_get(httpd_req_t *req)
         cJSON_AddNumberToObject(v, "memo_free_kb", vs.memo_free_kb);
         cJSON_AddBoolToObject(v, "wake_reply_cached", vs.wake_reply_cached);
         cJSON_AddStringToObject(v, "memo_error", vs.memo_error);
+        /* v0.5.0 — 즉석 음성 비서 답변 · SD카드 저장소 상태 */
+        cJSON_AddStringToObject(v, "last_answer", vs.last_answer);
+        cJSON_AddNumberToObject(v, "memo_total_kb", vs.memo_total_kb);
+        cJSON_AddBoolToObject(v, "memo_on_sd", vs.memo_on_sd);
+        cJSON_AddStringToObject(v, "storage",
+                                !memo_store_mounted() ? "none" : (vs.memo_on_sd ? "sdcard" : "spiffs"));
     }
 
     cJSON *slots = cJSON_AddArrayToObject(o, "slots");
@@ -609,18 +616,20 @@ static esp_err_t api_mode_post(httpd_req_t *req)
         httpd_query_key_value(query, "m", val, sizeof(val)) == ESP_OK) {
         if (strcmp(val, "face") == 0 || strcmp(val, "eyes") == 0) {
             mode = UI_MODE_FACE;
+        } else if (strcmp(val, "check") == 0) {
+            mode = UI_MODE_CHECK;
         } else if (strcmp(val, "clock") == 0) {
             mode = UI_MODE_CLOCK;
         }
     }
     if (mode < 0) {
-        return send_err(req, "m=clock|face required");
+        return send_err(req, "m=clock|face|check required");
     }
     const bool applied = ui_apply_mode(mode);
 
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", applied);
-    cJSON_AddStringToObject(o, "screen", (mode == UI_MODE_FACE) ? "face" : "clock");
+    cJSON_AddStringToObject(o, "screen", ui_mode_key());
     if (!applied) {
         cJSON_AddStringToObject(o, "error", "display busy");
     }
@@ -771,6 +780,12 @@ static esp_err_t api_voice_status_get(httpd_req_t *req)
     cJSON_AddNumberToObject(v, "memo_free_kb", vs.memo_free_kb);
     cJSON_AddBoolToObject(v, "wake_reply_cached", vs.wake_reply_cached);
     cJSON_AddStringToObject(v, "memo_error", vs.memo_error);
+    /* v0.5.0 — 즉석 음성 비서 답변 · SD카드 저장소 상태 */
+    cJSON_AddStringToObject(v, "last_answer", vs.last_answer);
+    cJSON_AddNumberToObject(v, "memo_total_kb", vs.memo_total_kb);
+    cJSON_AddBoolToObject(v, "memo_on_sd", vs.memo_on_sd);
+    cJSON_AddStringToObject(v, "storage",
+                            !memo_store_mounted() ? "none" : (vs.memo_on_sd ? "sdcard" : "spiffs"));
     const esp_err_t send = send_json(req, o);
     cJSON_Delete(o);
     return send;
@@ -897,7 +912,13 @@ static esp_err_t api_memos_get(httpd_req_t *req)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddBoolToObject(o, "mounted", memo_store_mounted());
+    /* v0.5.0: SD카드 인식 여부·여유/전체 용량 */
+    cJSON_AddBoolToObject(o, "on_sd", memo_store_on_sd());
+    cJSON_AddStringToObject(o, "storage",
+                            !memo_store_mounted() ? "none" : (memo_store_on_sd() ? "sdcard" : "spiffs"));
+    cJSON_AddStringToObject(o, "root", memo_store_root());
     cJSON_AddNumberToObject(o, "free_kb", (double)(memo_store_free_bytes() / 1024));
+    cJSON_AddNumberToObject(o, "total_kb", (double)(memo_store_total_bytes() / 1024));
     cJSON_AddStringToObject(o, "last_error", memo_store_last_error());
     cJSON *arr = cJSON_AddArrayToObject(o, "memos");
     const int n = memo_store_count();
