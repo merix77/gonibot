@@ -14,7 +14,8 @@
  * - OpenAI 키는 NVS("oai_key")에서 읽는다. 코드·저장소에 하드코딩하지 않는다.
  */
 
-/* 스피커 볼륨 0~100 (NVS "vol", 기본 70) */
+/* 스피커 볼륨 0~100 (NVS "vol", 기본 70)
+ * v0.6.2: 재생 중(코덱 열림)이면 esp_codec_dev_set_out_vol()로 즉시 반영하고, 소프트 게인도 다음 조각부터 바뀐다. */
 int audio_volume_get(void);
 bool audio_volume_set(int vol);
 
@@ -24,7 +25,7 @@ bool audio_play_beep(int freq_hz, int ms);
 
 /* WAV(PCM 16bit/8bit, mono/stereo → mono 다운믹스) 재생.
  * 지원 샘플레이트 8~48kHz.
- * v0.4.13: 출력 PCM에는 볼륨 비례 소프트 게인(100%에서 ×2.4, 소프트 니+클램프)이 들어간다.
+ * v0.4.13: 출력 PCM에는 볼륨 비례 소프트 게인(100%에서 ×2.4 → v0.6.2 ×3.5, 소프트 니+클램프)이 들어간다.
  *  - memory: 메모리에서 바로 재생 (TTS·브리핑·응답 캐시)
  *  - url: WAV 전체를 PSRAM(최대 AUDIO_WAV_BUF_MAX)에 받은 뒤 메모리에서 재생 (끊김 방지) */
 bool audio_play_wav_memory(const uint8_t *wav, size_t len);

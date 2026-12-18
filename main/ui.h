@@ -62,3 +62,8 @@ bool ui_voice_listen_done(const char *label, uint32_t hold_ms);
  * 큰 눈 아래에 보여 주고 hold_ms 뒤 탁상시계로 돌아간다. 말하는 동안 hold_ms를 크게 줘서
  * 재생이 끝날 때까지 유지하고, 재생이 끝나면 다시 이 함수를 짧은 hold_ms로 불러 복귀 예약한다. */
 bool ui_voice_qa(const char *heard, const char *answer, uint32_t hold_ms);
+
+/* v0.6.2: 소리 크기 바(OSD) — 화면 가운데에 진행 바 + "볼륨 80%"를 띄우고 VOLUME_OSD_MS(2초) 뒤
+ * 스스로 숨긴다. 시계·큰 눈·알림·마감 체크 어느 모드에서 불러도 맨 위에 뜬다(회전도 그대로 적용).
+ * 물리 버튼 태스크 같은 다른 태스크에서 불러도 안전하다. */
+bool ui_show_volume_osd(int vol);

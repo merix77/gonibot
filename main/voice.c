@@ -32,8 +32,14 @@
 
 static const char *TAG = "voice";
 
-#define KEY3_GPIO GPIO_NUM_18
-#define KEY3_DEBOUNCE_MS 60
+/* v0.6.2 — 옆 물리 버튼 2개 (Waveshare 보드 스키매틱 KEYS 블록 기준, app_config.h BTN_* 참고)
+ *   - Key3 "+/KEY"  = GPIO18 (active low, 외부 10K 풀업) : 짧게 → 볼륨 +10 · 1초 이상 길게 → 녹음 시작/중지(기존 KEY3 기능)
+ *   - Key2 "BOOT/-" = GPIO0  (active low, 외부 10K 풀업) : 짧게 → 볼륨 -10
+ *   - Key1 "PWR"    = GPIO16(SYS_OUT 모스펫 경유) · AXP2101 PWRON — 이 기능에서는 건드리지 않는다 */
+#define BTN_PLUS_GPIO  ((gpio_num_t)BTN_VOL_PLUS_GPIO)
+#define BTN_MINUS_GPIO ((gpio_num_t)BTN_VOL_MINUS_GPIO)
+#define BTN_DEBOUNCE_MS 40
+#define BTN_POLL_MS 15
 
 #define HOTWORD_FRAME_SAMPLES (AUDIO_REC_RATE * 30 / 1000) /* 30ms = 480 샘플 */
 #define WAKE_PRE_MS           400   /* 호출어 앞부분("아리야" 첫 음절이 시작되기 전 여유) */
@@ -1222,36 +1228,90 @@ static void voice_task(void *arg)
     }
 }
 
-/* KEY3(GPIO18) — 누르면(active low) 큐에 KEY_PRESS를 넣는다 */
+/* v0.6.2: 물리 버튼으로 볼륨을 ±10 바꾸고 화면에 소리 크기 바를 띄운다.
+ *  audio_volume_set()이 재생 중이면 열린 코덱에도 즉시 반영하고 NVS "vol"에 저장한다.
+ *  이 태스크는 NVS를 쓰므로 스택을 내부 RAM에 둬야 한다(플래시 쓰기 중에는 PSRAM 스택을 쓸 수 없음). */
+static void button_volume_step(int delta)
+{
+    const int cur = audio_volume_get();
+    int vol = cur + delta;
+    if (vol < 0) {
+        vol = 0;
+    }
+    if (vol > 100) {
+        vol = 100;
+    }
+    if (vol != cur) {
+        audio_volume_set(vol);
+    }
+    ui_show_volume_osd(vol);
+    ESP_LOGI(TAG, "물리 버튼 볼륨 %+d → %d%%", delta, vol);
+}
+
+typedef struct {
+    gpio_num_t pin;
+    const char *name;
+    int stable; /* 디바운스된 레벨 (1=뗌, 0=눌림) */
+    int last;
+    TickType_t last_change;
+    TickType_t pressed_at;
+    bool long_fired;
+} btn_t;
+
+/* 물리 버튼 폴링 — 짧게 누르면 볼륨, "+/KEY"를 길게 누르면 녹음 토글 */
 static void key_task(void *arg)
 {
     (void)arg;
+    btn_t btns[2] = {
+        {.pin = BTN_PLUS_GPIO, .name = "+/KEY(GPIO18)", .stable = 1, .last = 1, .long_fired = false},
+        {.pin = BTN_MINUS_GPIO, .name = "BOOT/-(GPIO0)", .stable = 1, .last = 1, .long_fired = false},
+    };
     gpio_config_t io;
     memset(&io, 0, sizeof(io));
-    io.pin_bit_mask = 1ULL << KEY3_GPIO;
+    io.pin_bit_mask = (1ULL << BTN_VOL_PLUS_GPIO) | (1ULL << BTN_VOL_MINUS_GPIO);
     io.mode = GPIO_MODE_INPUT;
     io.pull_up_en = GPIO_PULLUP_ENABLE;
     io.pull_down_en = GPIO_PULLDOWN_DISABLE;
     io.intr_type = GPIO_INTR_DISABLE;
     if (gpio_config(&io) != ESP_OK) {
-        ESP_LOGW(TAG, "KEY3(GPIO18) 설정 실패");
+        ESP_LOGW(TAG, "물리 버튼(GPIO%d·GPIO%d) 설정 실패", BTN_VOL_PLUS_GPIO, BTN_VOL_MINUS_GPIO);
         vTaskDelete(NULL);
         return;
     }
+    ESP_LOGI(TAG, "물리 버튼 시작: +/KEY=GPIO%d(짧게 볼륨+%d · 길게 녹음), BOOT/-=GPIO%d(볼륨-%d)",
+             BTN_VOL_PLUS_GPIO, BTN_VOL_STEP, BTN_VOL_MINUS_GPIO, BTN_VOL_STEP);
 
-    int stable = 1;
-    int last = 1;
-    TickType_t last_change = xTaskGetTickCount();
+    TickType_t now = xTaskGetTickCount();
+    for (int i = 0; i < 2; i++) {
+        btns[i].last_change = now;
+        btns[i].pressed_at = now;
+    }
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(20));
-        const int lvl = gpio_get_level(KEY3_GPIO) ? 1 : 0;
-        if (lvl != last) {
-            last = lvl;
-            last_change = xTaskGetTickCount();
-        } else if (lvl != stable && (xTaskGetTickCount() - last_change) >= pdMS_TO_TICKS(KEY3_DEBOUNCE_MS)) {
-            stable = lvl;
-            if (stable == 0) {
-                ESP_LOGI(TAG, "KEY3 눌림");
+        vTaskDelay(pdMS_TO_TICKS(BTN_POLL_MS));
+        now = xTaskGetTickCount();
+        for (int i = 0; i < 2; i++) {
+            btn_t *b = &btns[i];
+            const int lvl = gpio_get_level(b->pin) ? 1 : 0;
+            if (lvl != b->last) {
+                b->last = lvl;
+                b->last_change = now;
+            } else if (lvl != b->stable && (now - b->last_change) >= pdMS_TO_TICKS(BTN_DEBOUNCE_MS)) {
+                b->stable = lvl;
+                if (b->stable == 0) {
+                    /* 눌림 확정 — 길게 누르기 판정은 아래에서 계속 본다 */
+                    b->pressed_at = now;
+                    b->long_fired = false;
+                    ESP_LOGI(TAG, "%s 눌림", b->name);
+                } else if (!b->long_fired && (now - b->pressed_at) < pdMS_TO_TICKS(BTN_LONG_PRESS_MS)) {
+                    /* 짧게 눌렀다 뗌 → 볼륨 ±10 + 소리 크기 바 */
+                    button_volume_step((i == 0) ? BTN_VOL_STEP : -BTN_VOL_STEP);
+                }
+            }
+            /* "+/KEY"를 1초 이상 누르고 있으면 녹음 시작/중지 (기존 KEY3 기능) */
+            if (i == 0 && b->stable == 0 && !b->long_fired &&
+                (now - b->pressed_at) >= pdMS_TO_TICKS(BTN_LONG_PRESS_MS)) {
+                b->long_fired = true;
+                ESP_LOGI(TAG, "%s 길게 누름 → 녹음 시작/중지", b->name);
                 send_cmd(CMD_KEY_PRESS, 0);
             }
         }
@@ -1298,11 +1358,9 @@ void voice_init(void)
     }
     s_hotword = (hw != 0) && oai_key_is_set();
 
-    /* v0.4.6: KEY3 폴링 태스크는 GPIO 읽기·큐 전송만 하므로 스택 2.5KB를 PSRAM에 둔다 (실패 시 내부 RAM). */
-    if (xTaskCreatePinnedToCoreWithCaps(key_task, "key", 2560, NULL, 4, &s_key_task, tskNO_AFFINITY,
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS &&
-        xTaskCreate(key_task, "key", 2560, NULL, 4, &s_key_task) != pdPASS) {
-        ESP_LOGW(TAG, "KEY3 태스크 생성 실패");
+    /* v0.6.2: 물리 버튼 태스크 — 볼륨 변경 때 NVS "vol"을 쓰므로 스택을 내부 RAM에 둔다 (4KB). */
+    if (xTaskCreate(key_task, "btn", 4096, NULL, 4, &s_key_task) != pdPASS) {
+        ESP_LOGW(TAG, "물리 버튼 태스크 생성 실패");
         s_key_task = NULL;
     }
     if (xTaskCreate(voice_task, "voice", 10240, NULL, 4, &s_voice_task) != pdPASS) {

@@ -102,6 +102,8 @@ static bool audio_bufs_ensure(void)
 /* ---------- 볼륨 (NVS "vol", 기본 70) ---------- */
 
 static int s_vol = -1;
+static esp_codec_dev_handle_t s_spk = NULL; /* v0.6.2: audio_volume_set()에서 열린 코덱에 즉시 반영하려고 위로 옮겼다 */
+static volatile bool s_spk_is_open = false;
 
 int audio_volume_get(void)
 {
@@ -128,6 +130,12 @@ bool audio_volume_set(int vol)
         vol = 100;
     }
     s_vol = vol;
+    /* v0.6.2: 물리 버튼으로 볼륨을 바꿀 때 재생 중인 스피커(ES8311)에도 바로 반영한다.
+     *  소프트 게인(audio_gain_q8)은 재생 조각마다 다시 읽으므로 다음 조각부터 함께 커진다.
+     *  코덱이 닫혀 있으면 건드리지 않는다(다음 spk_open에서 새 볼륨으로 열림). */
+    if (s_spk != NULL && s_spk_is_open) {
+        esp_codec_dev_set_out_vol(s_spk, vol);
+    }
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
         return false;
@@ -142,7 +150,6 @@ bool audio_volume_set(int vol)
 
 /* ---------- 코덱 핸들 (BSP API, 처음 필요할 때 한 번) ---------- */
 
-static esp_codec_dev_handle_t s_spk = NULL;
 static esp_codec_dev_handle_t s_mic = NULL;
 static bool s_spk_tried = false;
 static bool s_mic_tried = false;
@@ -198,12 +205,14 @@ static bool spk_open(uint32_t rate)
         set_err("스피커 열기 실패 (%d)", r);
         return false;
     }
+    s_spk_is_open = true;
     esp_codec_dev_set_out_vol(spk, audio_volume_get());
     return true;
 }
 
 static void spk_close(void)
 {
+    s_spk_is_open = false;
     if (s_spk != NULL) {
         esp_codec_dev_close(s_spk);
     }
@@ -214,7 +223,10 @@ static void spk_close(void)
  *  빼면 볼륨 100%에서도 ES8311 DAC 레지스터는 +3.6dB(0xC6)에 머문다. 사용자가 볼륨 100%에서도
  *  작다고 해서, 재생 PCM 경로에 볼륨 비례 소프트 게인(100%에서 ×2.4)을 더한다.
  *  int32로 곱한 뒤 풀스케일의 75%를 넘는 부분은 기울기를 1/4로 눌러(소프트 니) 찢어지는 소리를
- *  줄이고, 마지막에 -32768..32767로 클램프한다. */
+ *  줄이고, 마지막에 -32768..32767로 클램프한다.
+ * v0.6.2: "네, 주인님!"·AI 답변·음성메모 WAV가 브리핑보다 작다는 피드백 → 100%에서 ×3.5
+ *  (AUDIO_SOFT_GAIN_MAX_Q8 896, 기존 614 = ×2.4의 약 1.46배). 문턱은 87.5%(28672)로 올리고,
+ *  문턱 위는 기울기가 연속인 소프트 새터레이터(32767에 점근)로 누르므로 딱딱하게 잘리는 구간이 없다. */
 static int32_t audio_gain_q8(void)
 {
     int vol = audio_volume_get();
@@ -229,14 +241,21 @@ static int32_t audio_gain_q8(void)
 
 static inline int16_t audio_soft_limit(int32_t v)
 {
-    const int32_t knee = 24576; /* 32767의 약 75% */
+    /* v0.6.2: 문턱(87.5%, 28672)까지는 그대로, 그 위는 32767에 부드럽게 점근하는 소프트 새터레이터:
+     *   out = knee + head * d / (d + head),  d = |v| - knee,  head = 32767 - knee (4095)
+     *  문턱에서 기울기가 1로 연속이라 딱딱하게 잘리는 구간이 없고, v가 커져도 32767을 넘지 않는다.
+     *  d <= 약 86,000(×3.5 × 풀스케일)이라 head*d ≈ 3.5억 < INT32_MAX — int32 오버플로 없음. */
+    const int32_t knee = 28672;        /* 32767의 약 87.5% (v0.4.13~0.6.1은 75% = 24576) */
+    const int32_t head = 32767 - knee; /* 4095 */
     if (v > knee) {
-        v = knee + (v - knee) / 4;
+        const int32_t d = v - knee;
+        v = knee + (head * d) / (d + head);
         if (v > 32767) {
             v = 32767;
         }
     } else if (v < -knee) {
-        v = -knee + (v + knee) / 4;
+        const int32_t d = -v - knee;
+        v = -(knee + (head * d) / (d + head));
         if (v < -32768) {
             v = -32768;
         }
@@ -269,7 +288,6 @@ static bool play_tone(int freq_hz, int ms, float amp)
     }
     const int total = AUDIO_REC_RATE * ms / 1000;
     const int fade = AUDIO_REC_RATE * 8 / 1000; /* 8ms 페이드 */
-    const int32_t gain_q8 = audio_gain_q8(); /* v0.4.13: 딩동·응답음도 소프트 게인 */
     int pos = 0;
     bool ok = true;
     while (pos < total) {
@@ -289,7 +307,8 @@ static bool play_tone(int freq_hz, int ms, float amp)
                             amp * env;
             s_tone_buf[i] = (int16_t)(v * 32767.0f);
         }
-        audio_apply_gain(s_tone_buf, chunk, gain_q8);
+        /* v0.6.2: 재생 중에 물리 버튼으로 볼륨을 바꿔도 다음 조각부터 바로 반영되게 조각마다 다시 읽는다 */
+        audio_apply_gain(s_tone_buf, chunk, audio_gain_q8());
         if (esp_codec_dev_write(spk, s_tone_buf, chunk * 2) != ESP_CODEC_DEV_OK) {
             set_err("스피커 쓰기 실패");
             ok = false;
@@ -473,7 +492,6 @@ static bool wav_stream_play(wav_src_t *src)
     const int bytes_per_sample = w.bits / 8;
     const int frame = (int)w.channels * bytes_per_sample;
     const int want_max = (HTTP_BUF / frame) * frame;
-    const int32_t gain_q8 = audio_gain_q8(); /* v0.4.13: PCM 출력 전 소프트 게인 */
     uint32_t played_frames = 0;
     bool ok = true;
 
@@ -521,7 +539,9 @@ static bool wav_stream_play(wav_src_t *src)
             out_bytes = frames * 2;
         }
 
-        audio_apply_gain(out16, frames, gain_q8);
+        /* v0.6.2: "네, 주인님!"·AI 답변·음성메모·브리핑 WAV 모두 이 경로다. 조각(약 85ms~0.25s)마다
+         *  audio_gain_q8()를 다시 읽어, 재생 도중 물리 버튼으로 볼륨을 바꿔도 바로 커지고 작아진다. */
+        audio_apply_gain(out16, frames, audio_gain_q8());
 
         if (esp_codec_dev_write(spk, (void *)out16, out_bytes) != ESP_CODEC_DEV_OK) {
             set_err("스피커 쓰기 실패");

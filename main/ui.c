@@ -48,6 +48,13 @@ static lv_obj_t *s_heard_lbl;  /* v0.5.0: 즉석 음성 비서 — 들은 말 (�
 static lv_obj_t *s_rec_btn;    /* 시계 화면 [녹음] 버튼 (v0.4.0) */
 /* v0.6.0: 시계 화면 오른쪽 아래 [마감 체크] 버튼(s_check_btn)은 없앴다 — 상단 '마감 미입력' 배지를 누르면 열린다 */
 
+/* v0.6.2: 물리 볼륨 버튼을 누를 때 잠깐 뜨는 소리 크기 바(OSD) */
+static lv_obj_t *s_osd;
+static lv_obj_t *s_osd_lbl;
+static lv_obj_t *s_osd_bar;
+static uint32_t s_osd_until; /* 숨길 시각(lv_tick, 0=숨김) */
+static void osd_timer_cb(lv_timer_t *t);
+
 #define LISTEN_LBL_W 456
 #define LISTEN_LBL_BOTTOM (-12)
 #define HEARD_LBL_Y 48
@@ -290,6 +297,45 @@ void ui_init(void)
     lv_label_set_text(s_lbl_bat, "--%");
     lv_obj_align(s_lbl_bat, LV_ALIGN_TOP_RIGHT, -16, 10);
 
+    /* v0.6.2: 소리 크기 바(OSD) — scr의 마지막 자식이라 시계·큰 눈·알림·마감 체크 어느 모드에서도
+     *  맨 위에 뜬다. 터치는 통과시키고(clickable=false), 2초 뒤 osd_timer_cb가 스스로 숨긴다. */
+    s_osd = lv_obj_create(scr);
+    lv_obj_set_scrollable(s_osd, false);
+    lv_obj_set_clickable(s_osd, false);
+    lv_obj_set_style_radius(s_osd, 26, 0);
+    lv_obj_set_style_bg_color(s_osd, lv_color_hex(0x0E1116), 0);
+    lv_obj_set_style_bg_opa(s_osd, LV_OPA_90, 0);
+    lv_obj_set_style_border_width(s_osd, 2, 0);
+    lv_obj_set_style_border_color(s_osd, lv_color_hex(0xFF9C33), 0);
+    lv_obj_set_style_pad_all(s_osd, 0, 0);
+    lv_obj_set_style_shadow_width(s_osd, 0, 0);
+    lv_obj_set_size(s_osd, 320, 104);
+    lv_obj_align(s_osd, LV_ALIGN_CENTER, 0, 0);
+    {
+        s_osd_lbl = lv_label_create(s_osd);
+        lv_obj_set_style_text_font(s_osd_lbl, &gonibot_font_alert22, 0);
+        lv_obj_set_style_text_color(s_osd_lbl, lv_color_hex(0xFFC247), 0);
+        lv_obj_set_clickable(s_osd_lbl, false);
+        lv_label_set_text(s_osd_lbl, "볼륨 70%");
+        lv_obj_align(s_osd_lbl, LV_ALIGN_TOP_MID, 0, 16);
+
+        s_osd_bar = lv_bar_create(s_osd);
+        lv_obj_set_clickable(s_osd_bar, false);
+        lv_obj_set_size(s_osd_bar, 256, 18);
+        lv_obj_align(s_osd_bar, LV_ALIGN_TOP_MID, 0, 62);
+        lv_bar_set_range(s_osd_bar, 0, 100);
+        lv_obj_set_style_bg_color(s_osd_bar, lv_color_hex(0x2A2F36), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(s_osd_bar, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_radius(s_osd_bar, 9, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_osd_bar, lv_color_hex(0xFF9C33), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(s_osd_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_obj_set_style_radius(s_osd_bar, 9, LV_PART_INDICATOR);
+        lv_bar_set_value(s_osd_bar, 70, LV_ANIM_OFF);
+    }
+    lv_obj_set_hidden(s_osd, true);
+    s_osd_until = 0;
+    lv_timer_create(osd_timer_cb, 100, NULL);
+
     s_last_link[0] = '\0';
     s_last_bat[0] = '\0';
     s_last_touch = lv_tick_get();
@@ -529,6 +575,61 @@ void ui_post_note(const char *note)
     if (!post_cmd(-1, -1, -1, n)) {
         ESP_LOGW(TAG, "화면 안내 문구 예약 실패");
     }
+}
+
+/* ---------- v0.6.2: 소리 크기 바(OSD) ---------- */
+
+static void osd_apply(int vol)
+{
+    if (s_osd == NULL || s_osd_lbl == NULL || s_osd_bar == NULL) {
+        return;
+    }
+    if (vol < 0) {
+        vol = 0;
+    }
+    if (vol > 100) {
+        vol = 100;
+    }
+    lv_label_set_text_fmt(s_osd_lbl, "볼륨 %d%%", vol);
+    lv_bar_set_value(s_osd_bar, vol, LV_ANIM_OFF);
+    lv_obj_set_hidden(s_osd, false);
+    lv_obj_move_foreground(s_osd); /* 어떤 레이어가 위에 있어도 맨 위에 */
+    s_osd_until = lv_tick_get() + VOLUME_OSD_MS;
+    ESP_LOGI(TAG, "소리 크기 바: 볼륨 %d%%", vol);
+}
+
+static void osd_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_osd != NULL && s_osd_until != 0 && (int32_t)(lv_tick_get() - s_osd_until) >= 0) {
+        s_osd_until = 0;
+        lv_obj_set_hidden(s_osd, true);
+    }
+}
+
+static void osd_async_cb(void *arg)
+{
+    osd_apply((int)(intptr_t)arg);
+}
+
+bool ui_show_volume_osd(int vol)
+{
+    if (vol < 0) {
+        vol = 0;
+    }
+    if (vol > 100) {
+        vol = 100;
+    }
+    if (ui_lock(200)) {
+        osd_apply(vol);
+        ui_unlock();
+        return true;
+    }
+    /* LVGL 락을 못 잡았으면 LVGL 태스크에 넘긴다 */
+    lv_lock();
+    const lv_result_t r = lv_async_call(osd_async_cb, (void *)(intptr_t)vol);
+    lv_unlock();
+    return r == LV_RESULT_OK;
 }
 
 /* ---------- 음성 상태 표시 (v0.4.0) ---------- */

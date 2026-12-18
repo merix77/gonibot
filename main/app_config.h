@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.6.1"
+#define FW_VERSION "0.6.2"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -57,8 +57,21 @@
 #define AUDIO_VOL_DEFAULT 70
 /* v0.4.13: 체감 음량을 키우는 소프트웨어 디지털 게인. 볼륨 100%에서 ×2.4 (Q8: 256 = ×1.0)
  *  - ESP-IDF esp_codec_dev 기본 볼륨 곡선은 0~100% = -50~0dB(하드웨어 게인 보정 후 DAC +3.6dB)라
- *    최대여도 작다. 재생 PCM에 int32 곱 + 소프트 니/클램프로 게인을 더한다. */
-#define AUDIO_SOFT_GAIN_MAX_Q8 614
+ *    최대여도 작다. 재생 PCM에 int32 곱 + 소프트 니/클램프로 게인을 더한다.
+ * v0.6.2: "네, 주인님!"·AI 답변·음성메모 WAV가 브리핑보다 작다는 피드백 → 상한을 ×2.4(614)에서 ×3.5(896)로
+ *  약 1.46배 올렸다(볼륨 70%에서 ×2.75, 기존 ×1.98). 소프트 니 문턱도 75% → 87.5%로 올리고 문턱 위는 32767에 점근하는 소프트 새터레이터로 눌러(기울기 연속) 찢어짐은 줄였다. */
+#define AUDIO_SOFT_GAIN_MAX_Q8 896
+
+/* v0.6.2 — 옆면 물리 버튼 2개로 스피커 볼륨 조절 (Waveshare 보드 스키매틱 KEYS 블록 기준)
+ *  - Key3 "+/KEY"  = GPIO18 (active low, 외부 10K 풀업 R18): 짧게 → 볼륨 +10 · 1초 이상 길게 → 녹음 시작/중지(기존 KEY3 기능)
+ *  - Key2 "BOOT/-" = GPIO0  (active low, 외부 10K 풀업 R9) : 짧게 → 볼륨 -10
+ *    (GPIO0는 리셋 때만 부트 모드용 스트래핑 핀 — 평소에는 입력으로 읽기만 한다)
+ *  - Key1 "PWR"    = GPIO16(SYS_OUT 모스펫 T1 경유) · AXP2101 PWRON — 펌웨어에서 건드리지 않는다 */
+#define BTN_VOL_PLUS_GPIO  18 /* Key3 "+/KEY"  */
+#define BTN_VOL_MINUS_GPIO 0  /* Key2 "BOOT/-" */
+#define BTN_VOL_STEP       10 /* 한 번 누를 때 볼륨 ±10 (0~100 범위) */
+#define BTN_LONG_PRESS_MS  1000 /* "+/KEY"를 이만큼 누르고 있으면 녹음 시작/중지 */
+#define VOLUME_OSD_MS      2000 /* 소리 크기 바를 띄워 두는 시간 */
 /* v0.4.13: TTS·URL WAV를 통째로 PSRAM에 받은 뒤 재생할 때의 버퍼 상한 (약 52초 @24kHz 16bit) */
 #define AUDIO_WAV_BUF_MAX (2500 * 1024)
 #define AUDIO_MIC_GAIN_DB 33.0f /* v0.4.7: 30→33dB (2~3m 원거리 수음. ES7210 PGA는 0~37.5dB, 3dB 단계) */

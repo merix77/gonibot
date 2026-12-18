@@ -748,6 +748,7 @@ static esp_err_t api_volume_post(httpd_req_t *req)
         return send_err(req, "vol=0..100 required");
     }
     const bool ok = audio_volume_set(vol);
+    ui_show_volume_osd(audio_volume_get()); /* v0.6.2: 웹에서 바꿔도 기기 화면에 소리 크기 바 */
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", ok);
     cJSON_AddNumberToObject(o, "vol", audio_volume_get());

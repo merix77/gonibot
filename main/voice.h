@@ -7,7 +7,8 @@
 
 /*
  * 고니봇 음성 기능 (v0.4.0)
- *  - KEY3(GPIO18) 버튼 · 화면 [녹음] 버튼 · 웹 [음성 녹음]: 16kHz 16bit mono WAV 녹음
+ *  - KEY3(GPIO18, "+/KEY") 버튼 · 화면 [녹음] 버튼 · 웹 [음성 녹음]: 16kHz 16bit mono WAV 녹음
+ *    (v0.6.2: "+/KEY"는 짧게 누르면 볼륨 +10, 1초 이상 길게 누르면 녹음 시작/중지 — "BOOT/-"(GPIO0)는 볼륨 -10)
  *    → SPIFFS /storage/memo_NNNN.wav 저장 → OpenAI 키가 있으면 Whisper로 텍스트 변환
  *  - 웹 [녹음 중지/취소] · 재생 · 다운로드
  *  - 아침 브리핑(gonibot-status.json의 briefing_audio_url 또는 briefing_text) 낭독

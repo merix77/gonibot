@@ -15,16 +15,17 @@
 | **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 큰 눈(터치·"아리야") — v0.4.12부터 시계 화면에는 눈이 없다 |
 | **탁상시계 · 날짜 · 날씨 · 하단 IP 줄 · KITT 스캐너** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184`, v0.4.14 KITT 빨간 LED 막대(`KITT_Y=80`, v0.6.0 `KITT_X=33`·414×10, 14칸, 40ms 타이머) |
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱(`ntfy_topic` 포함) + 배지 알약(터치 영역 44px·`LV_EVENT_CLICKED`, user_data 0/1/2) + 터치 시 직행(v0.6.0: 0 미입력→`UI_MODE_CHECK`, 1 납품·2 OK→`UI_MODE_ALERT`) |
+| **물리 버튼 볼륨 · 소리 크기 바 (v0.6.2)** | `main/voice.c`(`key_task`, `button_volume_step`), `main/audio.c`(`audio_volume_set`), `main/ui.c`(`ui_show_volume_osd`, `osd_timer_cb`) | `+/KEY`=GPIO18(짧게 +10 · 1초 이상 길게 녹음) · `BOOT/-`=GPIO0(짧게 -10) · `PWR`=GPIO16는 건드리지 않음. 버튼 태스크 `btn`은 NVS를 쓰므로 내부 RAM 4KB. OSD는 `scr`의 마지막 자식·중앙 320×104·2초(`VOLUME_OSD_MS`) 후 숨김 |
 | **퇴근 전 마감 체크 화면 (v0.5.0, v0.6.0 배지 직행)** | `main/closing.c/.h`, `main/ui.c` | 시계 상단 왼쪽 `마감 미입력` 배지(→ `UI_MODE_CHECK`, v0.5.0의 [마감 체크] 버튼은 제거). Gist `sales_missing` 날짜 범위로 제일/곤이네 오늘 미입력 판정, `deliveries` 오늘 합계, 터치 체크 3개(NVS `chk_date`/`chk_bits`, 날짜 바뀌면 초기화). 스냅샷은 PSRAM 힙 1개만 보관 |
 | **SD카드 우선 저장소 (v0.5.0)** | `main/memo_store.c/.h`, `sdkconfig.defaults` | `bsp_sdcard_mount()`(SDMMC 1bit: CLK GPIO2·CMD GPIO1·D0 GPIO3) → `/sdcard`(FAT32, 최대 20건). 실패/없음이면 SPIFFS `/storage`(3건) 폴백. `wake_reply.wav`도 `memo_store_cache_path()`로 SD 우선. `CONFIG_FATFS_LFN_HEAP=y` 필요 |
 | **즉석 음성 비서 (v0.5.0) · 피클 전달 (v0.6.0)** | `main/audio.c`(`audio_chat_answer`, `audio_ntfy_send`, `audio_chat_is_pickle`), `main/voice.c`, `main/ui.c`(`ui_voice_qa`) | "아리야" 호출 뒤 STT 글 → `gpt-4o-mini`(정육 원가·마진 시스템 프롬프트: 1근=600g, 판매가 기준 마진율) → `audio_tts_speak()`(tts-1/alloy). v0.6.0: 피클 실행 명령이면 모델이 `[PICKLE]`로 답하고 ntfy로 원문 JSON 전송 → "피클에 전달했어요!". 요청/응답 버퍼 각 4KB는 PSRAM 힙(`s_chat_body`/`s_chat_resp`). 화면: 위 `s_heard_lbl`(hint16, y 48) · 아래 `s_listen_lbl`(alert22, 폭 456, 최대 3줄·60자, bottom -12) |
 | **충전 표시 (v0.5.0) · 충전 전류 상향 (v0.6.0)** | `main/ui.c`(`ui_set_battery`), `main/power.c`, `main/main.c` | AXP2101 `charging`/`vbus` → 배터리 라벨(`lv_font_montserrat_16`에 LV_SYMBOL_CHARGE 0xF0E7·LV_SYMBOL_USB 0xF287 포함 확인). 충전 중 초록 번개+%, vbus만 하늘색 USB표+%, 방전 중에는 잔량별 색. v0.6.0 `power_init()`에서 REG 0x16=011b(1000mA) · REG 0x62[4:0]=01110b(800mA) · REG 0x18 bit1 chg_en=1 |
 | **USB 웹 플래셔 manifest (v0.5.0)** | `tools/make_manifest.py`, `docs/index.html` | 파티션별 4 parts(0x0/0x8000/0xF000/0x20000)로 nvs(0x9000) 보존. `new_install_prompt_erase: true` 유지(Erase 미체크 시 parts만 쓰기). `build/`에서 개별 bin을 manifest 옆 `firmware/`로 복사 — 워크플로 수정 불필요 |
 | **"아리야/아리아" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.16: 아리야/아리아/알이야/알리아/알리야/하리야/하리아 + ariya/aria/arya, 두 음절 "아리"·"리야"와 일상어 "아니야"·"아이야"·"아기야" 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 3건(`/storage/memo_NNNN.wav`, v0.4.13: 4→3·여유 256KB·ENOSPC 시 오래된 메모 정리 후 재시도) |
-| **브리핑 재생 · 스피커 게인 (v0.4.13)** | `main/audio.c`, `main/app_config.h` | `audio_tts_speak()`·`audio_play_wav_url()`은 WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤 `audio_play_wav_memory()`로 재생(끊김 제거). `wav_stream_play()`·`play_tone()`에 Q8 소프트 게인(볼륨 100% ×2.4, `AUDIO_SOFT_GAIN_MAX_Q8 614`, 75% 위 소프트 니 + ±32767 클램프) |
+| **브리핑 재생 · 스피커 게인 (v0.4.13, v0.6.2 상향)** | `main/audio.c`, `main/app_config.h` | `audio_tts_speak()`·`audio_play_wav_url()`은 WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤 `audio_play_wav_memory()`로 재생(끊김 제거). `wav_stream_play()`·`play_tone()`에 Q8 소프트 게인(볼륨 100% **×3.5**, `AUDIO_SOFT_GAIN_MAX_Q8` **896**; 기본 70% ×2.75). 문턱 87.5%(28672) 위 소프트 새터레이터(32767에 점근) + `[-32768, 32767]` 클램프. 게인은 PCM 조각마다 다시 읽어 재생 중 버튼으로 바꿔도 바로 반영 |
 | **Gist 즉시 새로고침 (v0.4.13)** | `main/status_client.c`, `main/web_server.c`, `main/web/index.html` | `status_client_refresh_now()` → 폴링 태스크 즉시 깨움. 요청 시에만 `?t=<epoch>`(매번 증가) + `Cache-Control: no-cache`/`Pragma: no-cache`. 웹 `소리 · 아침 브리핑` 카드 [상태 새로고침]. `briefing_text` 1024바이트. **v0.4.15**: 요청 버퍼(`status_fetch_buf_t` — 스냅샷+본문 3KB)는 PSRAM 힙, `status` 태스크 스택 12KB, `status_to_json()`도 힙 — **`status_snapshot_t`를 절대 지역변수로 두지 않는다** |
 | **호출 응답 음성 캐시("네, 주인님!")** | `main/voice.c`, `main/audio.c`, `main/app_config.h` | `wake_cache_task` → TTS 1회 → `WAKE_REPLY_NAME`(`wake_reply_master.wav`, v0.6.0 — 옛 `wake_reply.wav` 재사용 안 함) + PSRAM |
-| **음성 상태 표시(큰 눈 · 결과 문구 · 시계 복귀)** | `main/ui.c`, `main/eye.c` | `ui_voice_listen()`, `ui_voice_listen_done()` |
+| **음성 상태 표시(큰 눈 · 결과 문구 · 시계 복귀) · 소리 크기 바** | `main/ui.c`, `main/eye.c` | `ui_voice_listen()`, `ui_voice_listen_done()`, `ui_show_volume_osd()`(v0.6.2) |
 | **공릉동 날씨 · 시간 동기화** | `main/weather.c`, `main/timesync.c` | Open-Meteo HTTPS + `Date` 헤더 백업 + SNTP |
 | **와이파이 멀티 슬롯(1~3) · AP 모드** | `main/wifi_mgr.c` | 끊김 시 저장 슬롯 자동 스캔·전환 |
 | **웹 제어판 UI · REST API** | `main/web/index.html`, `main/web_server.c` | `/api/info`, `/api/autorot`, `/api/voice/*` 등 |
@@ -42,8 +43,8 @@
 2. **PSRAM 캐시 동기화 (`screen_rot.c`)**:
    - PSRAM 드로우 버퍼를 폴백으로 쓸 때는 반드시 `esp_cache_msync(..., ESP_CACHE_MSYNC_FLAG_DIR_C2M)`를 호출해 가로 줄무늬 잔상을 막습니다.
 3. **내부 SRAM 보호**:
-   - 큰 버퍼(`audio.c`, `voice.c`)와 플래시/NVS를 쓰지 않는 태스크 스택(`weather`, `status`, `autorot`, `dns`, `KEY3`)은 **PSRAM**에 둡니다.
-   - NVS/SPIFFS를 직접 쓰는 태스크(`main`, `lvgl`, `voice`, `httpd`, `ota`, `wifi_mgr`) 스택은 내부 RAM에 유지합니다.
+   - 큰 버퍼(`audio.c`, `voice.c`)와 플래시/NVS를 쓰지 않는 태스크 스택(`weather`, `status`, `autorot`, `dns`)은 **PSRAM**에 둡니다.
+   - NVS/SPIFFS를 직접 쓰는 태스크(`main`, `lvgl`, `voice`, `httpd`, `ota`, `wifi_mgr`, v0.6.2 물리 버튼 `btn`) 스택은 내부 RAM에 유지합니다.
 4. **QMI8658 실측 좌표 (`autorot.c`)**:
    - 버튼 3개가 위쪽인 정방향에서 **`imu_ay ≈ +1.01g`**입니다.
    - `ay > +0.6g → 0°`, `ay < -0.6g → 180°`, `ax < -0.6g → 90°`, `ax > +0.6g → 270°`.
@@ -66,10 +67,11 @@
    - 받침 ㄹ 이동(`알이야`·`알리아`)·ㅇ→ㅎ 혼동(`하리야`·`하리아`)처럼 Whisper가 바꿔 적기 쉬운 표기를 함께 넣어 두면 같은 일이 줄어듭니다.
    - 안내 문구는 `main/web/index.html`(카드 제목·버튼·설명·켤 때 안내), 로그는 `voice.c`(`상시 호출어(아리야)`), 본 명령 힌트는 `app_config.h`의 `STT_PROMPT_KO`.
    - 호출 응답 캐시(`네, 주인님!`)는 호출어와 무관하므로 호출어를 바꿔도 그대로 쓰면 됩니다. v0.6.0에서 문구를 바꾸며 파일 이름을 `wake_reply_master.wav`로 새로 받았습니다.
-10. **오디오 버퍼 재생·소프트 게인 (v0.4.13)**:
+10. **오디오 버퍼 재생·소프트 게인 (v0.4.13, v0.6.2 상향)**:
     - `audio_tts_speak()`·`audio_play_wav_url()`는 **WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤** `audio_play_wav_memory()`로 재생합니다. 스트리밍 재생으로 되돌리면 Wi-Fi가 출렁일 때 브리핑이 다시 끊깁니다.
-    - 소프트 게인은 `wav_stream_play()`·`play_tone()` 두 경로에만 있습니다 — 새 PCM 재생 경로를 추가하면 `audio_apply_gain()`을 거쳐야 볼륨이 일관됩니다.
-    - 게인은 `audio_volume_get()`에 비례합니다(0% ×1.0 ~ 100% ×2.4, `AUDIO_SOFT_GAIN_MAX_Q8 614`). 볼륨 0은 코덱 자체가 무음.
+    - 소프트 게인은 `wav_stream_play()`·`play_tone()` 두 경로에 있습니다 — 새 PCM 재생 경로를 추가하면 `audio_apply_gain()`을 거쳐야 볼륨이 일관됩니다.
+    - 게인은 `audio_volume_get()`에 비례합니다(0% ×1.0 ~ 100% ×3.5, `AUDIO_SOFT_GAIN_MAX_Q8 896`; v0.4.13~0.6.1은 614=×2.4). `audio_soft_limit()`는 87.5%(28672)까지 그대로 통과시키고 그 위는 `knee + head*d/(d+head)`(head=4095)로 32767에 부드럽게 점근시킨 뒤 `[-32768, 32767]`로 클램프합니다(기울기 연속 — 딱딱하게 잘리는 구간 없음). 볼륨 0은 코덱 자체가 무음.
+    - 게인은 `wav_stream_play()`의 조각마다 `audio_gain_q8()`를 다시 읽습니다(v0.6.2) — 재생 중 물리 버튼으로 볼륨을 바꿔도 다음 조각부터 반영. `audio_volume_set()`은 열려 있으면(`s_spk_is_open`) `esp_codec_dev_set_out_vol()`로 코덱에도 즉시 반영합니다.
 11. **SPIFFS 메모 저장 재시도 (v0.4.13)**:
     - 보관 `MEMO_MAX_FILES` 3건, 저장 전 여유 `MEMO_SPACE_HEADROOM` 256KB. SPIFFS는 남은 바이트가 있어도 ENOSPC(28)를 낼 수 있으므로 실패 시 반쪽 파일 삭제 → 오래된 메모 1~2건 정리 → 최대 2회 재시도(총 3번)를 유지합니다.
     - `wake_reply.wav`는 `memo_NNNN.wav` 패턴이 아니라 정리 대상에 안 들어갑니다.
@@ -111,3 +113,9 @@
     - 시계 화면 자체 터치(`scr` `LV_EVENT_CLICKED`)는 이제 아무 동작도 하지 않습니다 — 큰 눈은 "아리야" 호출(`ui_voice_listen`)과 웹 [큰 눈 모드]로만 깨어납니다. 알림 상세·마감 체크에서 항목 바깥을 누르면 시계로 복귀합니다.
     - 배지 알약(`alerts.c`)은 `LV_EVENT_CLICKED`에 `user_data` 0(미입력)→`UI_MODE_CHECK`, 1(납품)·2(OK)→`UI_MODE_ALERT`. 터치 영역은 `lv_obj_set_ext_click_area(4)`로 36+8=44px 높이.
     - ntfy 토픽 우선순위: NVS `ntfy_topic`(웹 `POST /api/ntfy_topic`) > Gist `ntfy_topic` > 없음. 토픽 문자열은 공개 저장소에 넣지 않습니다. `audio_ntfy_send()`는 `https://ntfy.sh/<topic>`에 `Content-Type: text/plain`으로 `{"source":"gonibot","text":"<원문>","ts":<epoch>}`를 POST합니다(ntfy 메시지 `message` 안에 이 JSON이 그대로 실림).
+
+20. **v0.6.2 물리 버튼 볼륨 · 소리 크기 바(OSD)**:
+    - 버튼 핀은 보드 회로도(`hardware/schematic/ESP32-S3-Touch-AMOLED-2.16-Schematic.pdf`) KEYS 블록 기준입니다: **Key3 `+/KEY` = GPIO18**, **Key2 `BOOT/-` = GPIO0**(리셋 때만 부트 스트래핑, 평소엔 입력으로 읽기만 함), **Key1 `PWR` = GPIO16(SYS_OUT 모스펫 T1 경유) · AXP2101 PWRON — 건드리지 않습니다**. 둘 다 active low + 외부 10K 풀업(R18·R9).
+    - `voice.c`의 `key_task`(태스크 이름 `btn`, **내부 RAM 4KB** — NVS를 쓰므로 PSRAM 스택 금지)가 15ms마다 폴링·40ms 디바운스합니다. 짧게(떼는 순간) `+/KEY` → 볼륨 +10, `BOOT/-` → 볼륨 -10(0~100). `+/KEY`를 1초(`BTN_LONG_PRESS_MS`) 이상 누르고 있으면 `CMD_KEY_PRESS`를 큐에 넣어 녹음 시작/중지를 토글합니다(길게 누른 뒤 떼도 볼륨은 바뀌지 않음).
+    - 볼륨 변경은 `audio_volume_set()`(즉시 반영 + NVS `vol`) → `ui_show_volume_osd(vol)`. 피드백 비프음은 넣지 않습니다 — 음성 태스크가 스피커를 쓰는 중이라 다른 태스크에서 `play_tone`을 부르면 I2S가 겹칩니다.
+    - OSD(`ui.c`): `scr`의 마지막 자식(모든 모드 위, 터치 통과 `clickable=false`) 중앙 320×104 · 라벨 `볼륨 N%`(alert22, y 16) · `lv_bar` 256×18(y 62, 트랙 `#2A2F36`·채움 `#FF9C33`). `s_osd_until = lv_tick_get() + VOLUME_OSD_MS(2000)`이고 100ms `osd_timer_cb`가 숨깁니다. 다른 태스크에서는 `ui_lock(200)`로 바로 그리고, 못 잡으면 `lv_async_call`로 넘깁니다. 웹 `POST /api/volume`도 같은 함수를 부릅니다.
