@@ -12,10 +12,10 @@
 | **버전 번호 · 주기 · 감도 상수** | `main/app_config.h`, `VERSION` | `AUTOROT_*`, `VOICE_*`, `AUDIO_MIC_GAIN_DB` 등 |
 | **자동 회전 방향·각도 매핑** | `main/autorot.c`, `main/qmi8658.c` | 정방향 `ay ≈ +1.0g → 0°` (v0.4.7 실측 보정) |
 | **화면 회전·DMA 전송·캐시 동기화** | `main/screen_rot.c` | 부팅 시 48KB 내부 DMA 버퍼 영구 확보, `auto_rot2` NVS |
-| **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 큰 눈(터치·"자비스") — v0.4.12부터 시계 화면에는 눈이 없다 |
+| **눈 표정 · 애니메이션 · 터치 전환** | `main/eye.c`, `main/ui.c` | 큰 눈(터치·"아리야") — v0.4.12부터 시계 화면에는 눈이 없다 |
 | **탁상시계 · 날짜 · 날씨 · 하단 IP 줄 · KITT 스캐너** | `main/deskclock.c` | 좌표 `Y_CLOCK=58`, `Y_DATE=290`, `Y_WEATHER=361`, 시계 폰트 `clock184`, v0.4.14 KITT 빨간 LED 막대(`KITT_Y=80`, 250×10, 8칸, 40ms 타이머) |
 | **마감·납품 배지 (Gist 연동)** | `main/alerts.c`, `main/status_client.c` | Gist JSON 파싱 + 배지 알약 + 터치 상세 팝업 |
-| **"자비스" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.11: 자비스/자비쓰/자비즈/쟈비스 + 차비스/차비쓰/짜비스/사비스/샤비스 + jarvis/javis/jarbis/jervis, "자비"·"차비" 두 음절 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 3건(`/storage/memo_NNNN.wav`, v0.4.13: 4→3·여유 256KB·ENOSPC 시 오래된 메모 정리 후 재시도) |
+| **"아리야/아리아" 호출어 · 음성메모 · 딩동** | `main/voice.c`, `main/audio.c`, `main/memo_store.c` | 호출어 판정 조각은 `contains_wake_word()`(v0.4.16: 아리야/아리아/알이야/알리아/알리야/하리야/하리아 + ariya/aria/arya, 두 음절 "아리"·"리야"와 일상어 "아니야"·"아이야"·"아기야" 제외), VAD 감도(`noise×3+40`·최소 200 — 집/가게 적응), Whisper STT(`prompt` 힌트는 본 명령만·호출어는 NULL, 환각·메아리 필터), 33dB 게인, SPIFFS 3건(`/storage/memo_NNNN.wav`, v0.4.13: 4→3·여유 256KB·ENOSPC 시 오래된 메모 정리 후 재시도) |
 | **브리핑 재생 · 스피커 게인 (v0.4.13)** | `main/audio.c`, `main/app_config.h` | `audio_tts_speak()`·`audio_play_wav_url()`은 WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤 `audio_play_wav_memory()`로 재생(끊김 제거). `wav_stream_play()`·`play_tone()`에 Q8 소프트 게인(볼륨 100% ×2.4, `AUDIO_SOFT_GAIN_MAX_Q8 614`, 75% 위 소프트 니 + ±32767 클램프) |
 | **Gist 즉시 새로고침 (v0.4.13)** | `main/status_client.c`, `main/web_server.c`, `main/web/index.html` | `status_client_refresh_now()` → 폴링 태스크 즉시 깨움. 요청 시에만 `?t=<epoch>`(매번 증가) + `Cache-Control: no-cache`/`Pragma: no-cache`. 웹 `소리 · 아침 브리핑` 카드 [상태 새로고침]. `briefing_text` 1024바이트. **v0.4.15**: 요청 버퍼(`status_fetch_buf_t` — 스냅샷+본문 3KB)는 PSRAM 힙, `status` 태스크 스택 12KB, `status_to_json()`도 힙 — **`status_snapshot_t`를 절대 지역변수로 두지 않는다** |
 | **호출 응답 음성 캐시("네, 말씀하세요!")** | `main/voice.c`, `main/audio.c` | `wake_cache_task` → TTS 1회 → `/storage/wake_reply.wav` + PSRAM |
@@ -54,11 +54,13 @@
    - `audio_stt_wav(wav, len, out, len, err, errlen, prompt)` — **`prompt`는 본 명령 녹음에만** 넘깁니다(`STT_PROMPT_KO`).
      호출어 감시는 `NULL` — 힌트에 호출어가 있으면 소음에도 Whisper가 힌트를 메아리로 반환해 저절로 녹음됩니다(v0.4.8 실물 증상).
    - 머리말은 prompt 있을 때 455바이트(힌트 97바이트), 없을 때 321바이트입니다. `STT_PREFIX_MAX`(640)를 줄이면 multipart가 잘려 요청이 깨집니다.
-9. **호출어를 바꿀 때 (v0.4.10 "자비스", v0.4.11 유사 발음 추가)**:
-   - 판정 문구는 `voice.c`의 `contains_wake_word()` `pats[]`만 고치면 됩니다. 공백·문장부호를 지운 뒤 부분 일치로 보므로 `자비스야`·`자비스.`·`자비스가`가 모두 잡힙니다.
-   - **두 음절(예: `자비`, `차비`)은 넣지 마세요** — `자비(慈悲)`·`차비(교통비)` 같은 보통 말에 걸립니다. 세 음절 이상만 인정합니다.
-   - 초성 혼동은 Whisper가 자주 바꿔 적습니다(v0.4.11 실측: "자비스!" → `"차비스!"`). ㅈ/ㅊ/ㅉ/ㅅ 계열 표기를 함께 넣어 두면 같은 일이 줄어듭니다.
-   - 안내 문구는 `main/web/index.html`(카드 제목·버튼·설명·켤 때 안내), 로그는 `voice.c`(`상시 호출어(자비스)`), 본 명령 힌트는 `app_config.h`의 `STT_PROMPT_KO`.
+9. **호출어를 바꿀 때 (v0.4.16 "아리야/아리아", 이전 v0.4.10~v0.4.15 "자비스", v0.4.11 유사 발음 추가)**:
+   - 판정 문구는 `voice.c`의 `contains_wake_word()` `pats[]`만 고치면 됩니다. 공백·문장부호를 지운 뒤 부분 일치로 보므로 `아리야!`·`아리 야`·`아리야.`·`아리야가`가 모두 잡힙니다.
+   - 지금 조각: `아리야`·`아리아`·`알이야`·`알리아`·`알리야`·`하리야`·`하리아` + `ariya`·`aria`·`arya`.
+   - **두 음절(예: `아리`, `리야`)은 넣지 마세요** — "아리 3천원" 같은 보통 말에 걸립니다. 세 음절 이상만 인정합니다. `아니야`(부정)·`아이야`·`아기야`도 일상어라 뺐습니다.
+   - 받침 ㄹ 이동(`알이야`·`알리아`)·ㅇ→ㅎ 혼동(`하리야`·`하리아`)처럼 Whisper가 바꿔 적기 쉬운 표기를 함께 넣어 두면 같은 일이 줄어듭니다.
+   - 안내 문구는 `main/web/index.html`(카드 제목·버튼·설명·켤 때 안내), 로그는 `voice.c`(`상시 호출어(아리야)`), 본 명령 힌트는 `app_config.h`의 `STT_PROMPT_KO`.
+   - 호출 응답 캐시(`네, 말씀하세요!`)는 호출어와 무관하므로 호출어를 바꿔도 그대로 쓰면 됩니다.
 10. **오디오 버퍼 재생·소프트 게인 (v0.4.13)**:
     - `audio_tts_speak()`·`audio_play_wav_url()`는 **WAV 전체를 PSRAM(`AUDIO_WAV_BUF_MAX` 2.5MB)에 받은 뒤** `audio_play_wav_memory()`로 재생합니다. 스트리밍 재생으로 되돌리면 Wi-Fi가 출렁일 때 브리핑이 다시 끊깁니다.
     - 소프트 게인은 `wav_stream_play()`·`play_tone()` 두 경로에만 있습니다 — 새 PCM 재생 경로를 추가하면 `audio_apply_gain()`을 거쳐야 볼륨이 일관됩니다.

@@ -173,7 +173,7 @@
   </div>
 
   <div class="card">
-    <h2>음성메모 · "자비스" 호출어</h2>
+    <h2>음성메모 · "아리야" 호출어</h2>
     <div class="row"><span>상태</span><b id="voiceState">-</b></div>
     <div class="row"><span>최근 변환 글</span><b id="voiceText" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
     <div class="row"><span>마이크</span><b id="voiceMic" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
@@ -192,10 +192,10 @@
 
     <div style="height:14px"></div>
     <div class="btns" style="align-items:center">
-      <button class="mini" id="btnHotword">상시 호출어 "자비스": -</button>
+      <button class="mini" id="btnHotword">상시 호출어 "아리야": -</button>
     </div>
     <div class="muted" id="hotMsg" style="margin-top:8px">
-      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 Whisper로 확인해 "자비스"·"차비스"·"자비쓰"·"짜비스"·"Jarvis"가 들어 있을 때만 큰 눈("네, 듣고 있어요")으로 깨어나
+      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 Whisper로 확인해 "아리야"·"아리아"·"알리야"·"하리야"·"Aria"가 들어 있을 때만 큰 눈("네, 듣고 있어요")으로 깨어나
       "네, 말씀하세요!"라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. OpenAI 키가 필요하고 호출어 확인마다 API 사용료가 발생합니다.
       마이크 게인 33dB·발화 문턱은 바탕 소음에 맞춰 자동으로 오르내립니다(조용한 방은 민감하게, 시끄러운 가게는 높게). 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
     </div>
@@ -436,7 +436,7 @@ function renderVoice(i){
   $('#btnRecCancel').style.display = rec ? '' : 'none';
 
   const hb = $('#btnHotword');
-  hb.textContent = '상시 호출어 "자비스": ' + (i.hotword ? 'ON' : 'OFF');
+  hb.textContent = '상시 호출어 "아리야": ' + (i.hotword ? 'ON' : 'OFF');
   hb.classList.toggle('primary', !!i.hotword);
   setText($('#keyMsg'), i.oai_key_set
       ? '키 저장됨 — 음성 변환(STT)·브리핑 TTS·상시 호출어를 쓸 수 있습니다.'
@@ -821,7 +821,7 @@ $('#btnHotword').onclick = async () => {
   try{
     const r = await fetch('/api/voice/hotword?on=' + want, {method:'POST'});
     const j = await r.json();
-    if (j.ok){ setText($('#hotMsg'), '상시 호출어를 ' + (j.hotword ? '켰습니다. "자비스"라고 말해 보세요.' : '껐습니다.')); refresh(); }
+    if (j.ok){ setText($('#hotMsg'), '상시 호출어를 ' + (j.hotword ? '켰습니다. "아리야"라고 말해 보세요.' : '껐습니다.')); refresh(); }
     else setText($('#hotMsg'), '실패: ' + (j.error || ''));
   }catch(e){ setText($('#hotMsg'), '요청 실패'); }
 };

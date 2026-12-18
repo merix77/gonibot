@@ -1,5 +1,5 @@
-/* 고니봇 음성 기능 — 녹음·STT·음성메모·브리핑 낭독·"자비스" 호출어
- * (v0.4.0 호출어 "고니야" → v0.4.10 "자비스"로 교체
+/* 고니봇 음성 기능 — 녹음·STT·음성메모·브리핑 낭독·"아리야" 호출어
+ * (v0.4.0 호출어 "고니야" → v0.4.10 "자비스" → v0.4.16 "아리야/아리아"로 교체
  *  v0.4.11: "차비스" 계열 인식 추가 + 집/가게 적응형 VAD 감도) */
 #include "voice.h"
 
@@ -33,9 +33,9 @@ static const char *TAG = "voice";
 #define KEY3_DEBOUNCE_MS 60
 
 #define HOTWORD_FRAME_SAMPLES (AUDIO_REC_RATE * 30 / 1000) /* 30ms = 480 샘플 */
-#define WAKE_PRE_MS           400   /* 호출어 앞부분("자비스" 첫 음절이 시작되기 전 여유) */
+#define WAKE_PRE_MS           400   /* 호출어 앞부분("아리야" 첫 음절이 시작되기 전 여유) */
 #define WAKE_POST_MS          900   /* v0.4.7: 1400 → 900 (호출어 뒤 여유. 무음이 이어지면 더 일찍 끊는다) */
-#define WAKE_MIN_POST_MS      400   /* v0.4.7: 이만큼은 반드시 녹음해 "자비스" 뒷부분이 잘리지 않게 */
+#define WAKE_MIN_POST_MS      400   /* v0.4.7: 이만큼은 반드시 녹음해 "아리야" 뒷부분이 잘리지 않게 */
 #define WAKE_SILENCE_MS       450   /* v0.4.7: 연속 무음이 이만큼 이어지면 녹음을 즉시 끝내고 STT로 넘어간다 */
 #define WAKE_COOLDOWN_MS      800   /* v0.4.7: 호출어 아님 판정 후 다시 듣기 시작할 때까지 (1500틱=1.5초 → 0.8초) */
 /* v0.4.11 — 집(조용한 방)과 가게(시끄러운 곳)에 함께 맞는 VAD 감도
@@ -280,7 +280,7 @@ bool voice_hotword_set(bool on)
         return false;
     }
     s_hotword = on;
-    ESP_LOGI(TAG, "상시 호출어(자비스) %s", on ? "ON" : "OFF");
+    ESP_LOGI(TAG, "상시 호출어(아리야) %s", on ? "ON" : "OFF");
     return true;
 }
 
@@ -321,7 +321,7 @@ static void wav_write_header(uint8_t *h, uint32_t pcm_bytes)
 
 /* s_rec_buf+44에 PCM을 채우고 샘플 수(16bit mono 샘플)를 돌려준다.
  * 취소/너무 짧음이면 0. stop_on_silence=true면 발화 후 1.5초 침묵에 멈추고
- * no_speech_cancel_ms 동안 아무 소리도 없으면 취소한다 ("자비스" 호출 후 명령 녹음용).
+ * no_speech_cancel_ms 동안 아무 소리도 없으면 취소한다 ("아리야" 호출 후 명령 녹음용).
  * peak_out에는 녹음 중 가장 큰 100ms RMS를 넣는다 (v0.4.8: 너무 조용한 클립 판정). */
 static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_ms, bool *cancelled,
                        bool *saw_speech, int *peak_out)
@@ -632,7 +632,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
     st_set_text("");
     s_recording = true;
 
-    /* v0.4.8: "자비스"로 깨어나면 (1) 바로 큰 눈 얼굴 모드로 전환하고 (2) 딩동 + "네, 말씀하세요!"를
+    /* v0.4.8: "아리야"로 깨어나면 (1) 바로 큰 눈 얼굴 모드로 전환하고 (2) 딩동 + "네, 말씀하세요!"를
      * 재생한 다음 (3) 잠깐 기다려 마이크를 연다. 재생이 끝난 뒤 마이크를 열어야 자기 목소리를
      * 다시 녹음하지 않는다 (audio_play_wav_memory는 동기 블로킹 재생). */
     if (from_wake) {
@@ -798,28 +798,29 @@ static void do_briefing(void)
     st_set_state("idle", false);
 }
 
-/* ---------- "자비스" 호출어 (v0.4.10 → v0.4.11 "차비스" 계열 추가) ---------- */
+/* ---------- "아리야/아리아" 호출어 (v0.4.16, 이전 v0.4.10~v0.4.15 "자비스") ---------- */
 
 /* Whisper 결과에 호출어가 들어 있는지.
  *  v0.4.7: 오인식 보완 — 공백·문장부호를 모두 지우고 소문자로 맞춘 뒤 아래 조각 중 하나라도 있으면 호출어.
  *  v0.4.9: "고미"·"구니"는 일반 단어·이름에서도 자주 잡혀 뺐다(예: "구니없다").
  *  v0.4.10: 사용자가 호출어를 "고니야" → **"자비스"**로 바꿨다. "고니" 계열은 모두 뺐다.
- *  v0.4.11: 실물에서 사용자가 "자비스!"라고 불렀는데 Whisper가 **"차비스!"**로 적어 호출어 인정이 0회였다.
- *    한국어 초성 ㅈ/ㅊ/ㅉ/ㅅ 혼동 표기를 모두 인정한다(차비스·차비쓰·짜비스·사비스·샤비스).
- *    - 한국어: 자비스 / 자비쓰 / 자비즈 / 쟈비스 / 차비스 / 차비쓰 / 짜비스 / 사비스 / 샤비스
- *      — "자비스"·"자비스야"·"자비스."처럼 뒤에 호격·조사가 붙어도 잡힌다(부분 일치).
- *    - 영어: jarvis / javis / jarbis / jervis — Whisper가 자주 쓰는 표기를 받아 둔다.
- *    - **"자비"·"차비" 두 음절은 넣지 않는다**: "자비(慈悲)"·"자비를 베풀다"·"차비(車費·교통비)" 같은
- *      보통 말과 겹친다.
- *    - 세 음절 이상 조각만 두어 "서비스"·"고기" 같은 일반 단어는 걸리지 않게 한다. */
+ *  v0.4.11: 실물에서 사용자가 "자비스!"라고 불렀는데 Whisper가 **"차비스!"**로 적어 호출어 인정이 0회였다 → 초성 혼동 표기 추가.
+ *  v0.4.16: 사용자가 호출어를 **"아리"("아리야" / "아리아")**로 골랐다. "자비스" 계열은 모두 뺐다.
+ *    - 한국어: 아리야 / 아리아 / 알이야 / 알리아 / 알리야 / 하리야 / 하리아
+ *      — 공백·문장부호를 지우므로 "아리야!"·"아리 야"·"아리야."도 잡힌다(부분 일치).
+ *      받침 ㄹ 이동(알이야·알리아·알리야)·ㅇ→ㅎ 혼동(하리야·하리아)처럼 Whisper가 바꿔 적기 쉬운 표기를 받아 둔다.
+ *    - 영어: ariya / aria / arya — 한국어 설정이어도 Whisper가 가끔 로마자로 적는다.
+ *    - **두 음절("아리"·"리야")과 일상어 혼동은 넣지 않는다**: "아리 3천원", "아니야"(부정),
+ *      "아이야"·"아기야"·"아가야"(아이 호칭)는 보통 말과 겹쳐 오탐이 잦다.
+ *    - 세 음절 이상 조각만 두어 "마리아"·"서비스" 같은 일반 단어는 걸리지 않게 한다. */
 static bool contains_wake_word(const char *text)
 {
     if (text == NULL) {
         return false;
     }
-    static const char *const pats[] = {"자비스", "자비쓰", "자비즈", "쟈비스",
-                                       "차비스", "차비쓰", "짜비스", "사비스", "샤비스",
-                                       "jarvis", "javis", "jarbis", "jervis"};
+    static const char *const pats[] = {"아리야", "아리아", "알이야", "알리아", "알리야",
+                                       "하리야", "하리아",
+                                       "ariya", "aria", "arya"};
     char norm[256];
     size_t o = 0;
     for (const unsigned char *p = (const unsigned char *)text; *p != '\0' && o < sizeof(norm) - 1; p++) {
@@ -939,7 +940,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
 
         /* 호출어 후보 발화 캡처: 직전 400ms(링 버퍼) + 다음 최대 900ms.
          * v0.4.7: 400ms는 무조건 채우고, 그 뒤로 450ms 연속 무음이면 기다리지 않고 바로 STT로 넘긴다
-         *         (기존에는 무조건 1400ms를 다 기다려 "자비스" 뒤 반응이 느렸다). */
+         *         (기존에는 무조건 1400ms를 다 기다려 "아리야" 뒤 반응이 느렸다). */
         int total = 0;
         if (ring_fill >= pre_samples) {
             for (int i = 0; i < pre_samples && total < wake_max; i++) {
@@ -1008,7 +1009,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         st_set_state("transcribing", false);
         /* v0.4.9: 호출어 감시는 prompt 없이(NULL) 보낸다 — v0.4.8은 힌트 첫 단어가 호출어라
          * 소음에도 Whisper가 힌트를 메아리로 돌려주어 저절로 녹음되는 오탐이 있었다.
-         * v0.4.10: 힌트(STT_PROMPT_KO)에는 "자비스"만 덧붙이고, 호출어 감시는 계속 NULL이다. */
+         * v0.4.16: 힌트(STT_PROMPT_KO)에는 "아리야"만 덧붙이고, 호출어 감시는 계속 NULL이다. */
         const bool ok = audio_stt_wav(s_wake_buf, 44 + (size_t)total * 2, text, sizeof(text), err,
                                       sizeof(err), NULL);
         if (!ok) {

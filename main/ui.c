@@ -5,7 +5,7 @@
  *   알림 상세 : 미입력 매출·예정 납품 내역 (배지를 누르면 열림)
  *
  * - 시계 모드에서 배지를 누르면 알림 상세, 그 밖을 누르면 큰 눈 모드로 깨어난다.
- *   (v0.4.12: 시계 화면의 작은 눈을 없애고 그 자리를 시계에 내줬다. 터치·"자비스"로
+ *   (v0.4.12: 시계 화면의 작은 눈을 없애고 그 자리를 시계에 내줬다. 터치·"아리야"로
  *    큰 눈이 깨어나는 동작은 그대로다.)
  * - 큰 눈 모드·알림 상세에서 10초 동안 터치가 없으면 시계 모드로 돌아간다.
  * - 알림 상세에서 화면을 누르면 바로 시계 모드로 돌아간다.
@@ -471,7 +471,7 @@ static void ui_voice_listen_apply(bool on, const char *label)
     s_listening = on;
     if (on) {
         s_listen_seq++;
-        /* v0.4.8: "자비스"로 깨어나면 바로 큰 눈 얼굴 모드로 전환 (눈이 작은 시계 화면이면 깨어난다) */
+        /* v0.4.8: "아리야"로 깨어나면 바로 큰 눈 얼굴 모드로 전환 (눈이 작은 시계 화면이면 깨어난다) */
         if (s_mode != UI_MODE_FACE) {
             ui_set_mode(UI_MODE_FACE);
         } else {
@@ -555,7 +555,7 @@ bool ui_voice_listen(bool on, const char *label)
 
 static void listen_done_timer_cb(lv_timer_t *t)
 {
-    /* user_data = 예약할 때의 듣기 세션 번호+1. 그 사이 "자비스"로 새로 듣기 시작했으면 복귀를 취소한다. */
+    /* user_data = 예약할 때의 듣기 세션 번호+1. 그 사이 "아리야"로 새로 듣기 시작했으면 복귀를 취소한다. */
     const uint32_t seq = (uint32_t)(uintptr_t)lv_timer_get_user_data(t);
     lv_timer_delete(t);
     if (seq != 0 && seq != s_listen_seq + 1) {

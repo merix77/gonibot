@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.4.15</div>
+    <div class="tag" id="ver">v0.4.16</div>
   </header>
 
   <div class="card">
@@ -58,6 +58,21 @@
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
     </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.4.16 호출어 "아리야 / 아리아" 변경</h2>
+    <ul>
+      <li><b>호출어</b>: v0.4.10~v0.4.15의 “자비스” 계열을 모두 빼고 <b>“아리야” · “아리아”</b>로 바꿨습니다. Whisper가 바꿔 적기 쉬운 <b>알이야 · 알리아 · 알리야 · 하리야 · 하리아</b>와 영문 <b>ariya · aria · arya</b>도 인정합니다.</li>
+      <li><b>오탐 방지</b>: 두 음절 <code>아리</code>·<code>리야</code>와 일상어 <code>아니야</code>·<code>아이야</code>·<code>아기야</code>는 넣지 않았습니다.</li>
+      <li><b>응답은 그대로</b>: 큰 눈(“네, 듣고 있어요”) + 딩동 + 캐시된 <b>“네, 말씀하세요!”</b> → 8초 명령 녹음.</li>
+      <li><b>안내 문구</b>: 웹 음성 카드 제목·버튼·켤 때 안내·로그·본 명령 힌트를 “아리야”로 바꿨습니다.</li>
+      <li>계속 유지: v0.4.15의 무한 재부팅 긴급 수정 · 브리핑 자동 낭독 끄기, v0.4.14의 KITT 빨간 스캐너 불빛, v0.4.13의 브리핑 끊김 제거 · 스피커 소리 2배(×2.4) · 메모 ENOSPC 해결 · 상태 즉시 새로고침, v0.4.12의 초대형 시계(184px), v0.4.7의 자동 회전.</li>
+    </ul>
+    <div class="warn">
+      <b>v0.4.0~v0.4.15에서 업데이트:</b> 웹페이지의 <b>GitHub 최신 버전으로 업데이트</b> 버튼 한 번이면 됩니다.<br>
+      v0.1.0~v0.3.0에서 원클릭 OTA가 실패하는 보드는 아래 USB 설치(웹 플래셔)로 한 번 올려 주세요. 그 뒤부터는 원클릭 OTA가 정상 동작합니다.
+    </div>
   </div>
 
   <div class="card">
@@ -139,7 +154,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.4.15 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.4.16 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 
