@@ -19,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "mdns.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -53,6 +54,7 @@ static int s_cand_num = 0;
 static TaskHandle_t s_mgr_task = NULL;
 static SemaphoreHandle_t s_result_sem = NULL;
 static SemaphoreHandle_t s_scan_mtx = NULL;
+static bool s_mdns_started = false; /* v0.6.3: http://gonibot.local mDNS */
 
 /* ---------- 슬롯 저장소 ---------- */
 
@@ -361,6 +363,29 @@ static void event_handler(void *arg, esp_event_base_t base, int32_t id, void *da
     }
 }
 
+/* v0.6.3: Wi-Fi 연결 뒤 mDNS 시작 — http://gonibot.local (instance "Gonibot", _http._tcp:80).
+ *  한 번만 초기화하고, 끊겼다 다시 붙을 때는 mdns 컴포넌트가 IP 이벤트를 받아 다시 광고한다. */
+static void mdns_start_once(void)
+{
+    if (s_mdns_started) {
+        return;
+    }
+    esp_err_t err = mdns_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS 초기화 실패: %s", esp_err_to_name(err));
+        return;
+    }
+    mdns_hostname_set("gonibot");
+    mdns_instance_name_set("Gonibot");
+    err = mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS 서비스 등록 실패: %s", esp_err_to_name(err));
+        return;
+    }
+    s_mdns_started = true;
+    ESP_LOGI(TAG, "mDNS 시작: http://gonibot.local (instance \"Gonibot\", _http._tcp:80)");
+}
+
 /* ---------- 연결 관리 태스크 ---------- */
 
 static void apply_slot(int slot)
@@ -432,6 +457,7 @@ static void wifi_mgr_task(void *arg)
         build_candidates();
         const bool ok = try_round();
         if (ok) {
+            mdns_start_once(); /* v0.6.3: 연결되면 http://gonibot.local 광고 */
             continue;
         }
         if (s_forced >= 0) {

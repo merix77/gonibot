@@ -1,9 +1,13 @@
 # 고니봇 (GoniBot) 펌웨어
 
 공릉동 정육점 「제일축산」 카운터에서 쓰는 ESP32-S3 데스크 로봇 **고니봇**의 펌웨어입니다.
-**v0.6.2**는 **옆면 물리 버튼(`+/KEY`·`BOOT/-`) 볼륨 조절 + 화면 소리 크기 바(OSD) + “네, 주인님!”·AI 답변 소리 상향**한 버전입니다. v0.6.1의 한글 폰트 2,350자 전체, v0.6.0의 **배지 직행([마감 체크] 버튼 제거) · 시계 터치로 눈 안 넘어감 · 호출 응답 “네, 주인님!” · AXP2101 충전 전류 상향 · KITT 스캐너 좌우 끝까지 · 고니봇→피클 직접 명령(ntfy)**은 그대로입니다.
+**v0.6.3**는 **가운데 물리 버튼 `PWR`을 짧게 누르면 탁상시계로 복귀 · 호출 응답 “네, 주인님! 말씀하세요.” · KITT 스캐너 속도 고정 · mDNS `http://gonibot.local`**을 더한 버전입니다. v0.6.2의 **옆면 물리 버튼(`+/KEY`·`BOOT/-`) 볼륨 조절 + 화면 소리 크기 바(OSD) + AI 답변 소리 상향(×3.5)**, v0.6.1의 한글 폰트 2,350자 전체, v0.6.0의 **배지 직행([마감 체크] 버튼 제거) · 시계 터치로 눈 안 넘어감 · AXP2101 충전 전류 상향 · KITT 스캐너 좌우 끝까지 · 고니봇→피클 직접 명령(ntfy)**은 그대로입니다.
 
-- **물리 버튼 볼륨 (v0.6.2, `voice.c`, `audio.c`, `app_config.h`)**: 보드 스키매틱 KEYS 블록에서 확인한 핀으로 — `+/KEY`(Key3, **GPIO18**)를 짧게 누르면 볼륨 **+10**, `BOOT/-`(Key2, **GPIO0**)를 짧게 누르면 볼륨 **-10**(0~100, 즉시 적용+코덱 반영+NVS `vol` 저장). `+/KEY`를 **1초 이상 길게** 누르면 기존처럼 녹음 시작/중지. `PWR`(Key1, GPIO16/AXP PWRON) 버튼은 건드리지 않습니다.
+- **PWR 버튼 → 시계 복귀 (v0.6.3, `voice.c`, `ui.c`, `power.c`, `app_config.h`)**: 보드 가운데 물리 버튼 `PWR`(Key1, **GPIO16/SYS_OUT**, active high — 회로: Key1 → AXP2101 `PWRON`(30번, 내부 100k 풀업) + RP6 510R → T1 BSS138 게이트(R11 1K), T1 드레인 `SYS_OUT`은 R8 10K로 VCC3V3 풀업 → GPIO16)을 **1.5초 안에 짧게 누르면** 큰 눈·알림 상세·퇴근 전 마감 체크 화면에서 **탁상시계로 즉시 복귀**합니다. 음성 녹음·변환·재생 중(`voice_is_active()`)에는 방해하지 않고 그대로 둡니다. AXP2101 `INTSTS2(0x49)` bit3 `POWERON Short PRESS IRQ`(RW1C, 짧은 누름 기준 `IRQLEVEL` 기본 1.5s)도 약 150ms마다 함께 확인해 같은 누름을 한 번만 처리합니다. 길게 누르기(`OFFLEVEL` 기본 6s) 전원 꺼짐은 AXP2101 하드웨어 기능 그대로이며 설정 레지스터(0x27·0x22)는 건드리지 않습니다.
+- **호출 응답 “네, 주인님! 말씀하세요.” (v0.6.3, `app_config.h`)**: `WAKE_REPLY_TEXT`를 `"네, 주인님! 말씀하세요."`로 바꾸고 캐시 파일 이름을 `wake_reply_master2.wav`로 새로 받아, 보드에 이미 남아 있던 `wake_reply_master.wav` 캐시를 쓰지 않습니다.
+- **KITT 스캐너 속도 고정 (v0.6.3, `deskclock.c`)**: `kitt_timer_cb()`가 고정 틱당 step을 더하지 않고 `esp_timer_get_time()` 실제 경과 시간 `dt_ms`(1~120ms로 제한)로 이동합니다. 속도는 `s_kitt_lively`와 무관하게 항상 일정(2750 Q8/s, 약 2.4초 1왕복)이며, 활발 모드는 밝기(88%/100%)와 꼬리 길이(2.6/3.2칸)에만 반영합니다.
+- **mDNS `http://gonibot.local` (v0.6.3, `wifi_mgr.c`, `idf_component.yml`, `CMakeLists.txt`)**: `espressif/mdns` 컴포넌트를 추가해 Wi-Fi 연결 뒤 `mdns_init()` · `mdns_hostname_set("gonibot")` · `mdns_instance_name_set("Gonibot")` · `mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0)`을 한 번 초기화합니다. 같은 Wi-Fi의 PC·휴대폰에서 IP 또는 `http://gonibot.local`로 접속할 수 있습니다.
+- **물리 버튼 볼륨 (v0.6.2, `voice.c`, `audio.c`, `app_config.h`)**: 보드 스키매틱 KEYS 블록에서 확인한 핀으로 — `+/KEY`(Key3, **GPIO18**)를 짧게 누르면 볼륨 **+10**, `BOOT/-`(Key2, **GPIO0**)를 짧게 누르면 볼륨 **-10**(0~100, 즉시 적용+코덱 반영+NVS `vol` 저장). `+/KEY`를 **1초 이상 길게** 누르면 기존처럼 녹음 시작/중지. `PWR`(Key1, GPIO16/AXP PWRON)는 v0.6.3부터 짧게 누르면 시계 복귀입니다.
 - **소리 크기 바 (v0.6.2, `ui.c`)**: `ui_show_volume_osd(vol)` — 화면 가운데 320×104 패널에 `볼륨 80%`(alert22) + 진행 바(256×18)가 뜨고 2초(`VOLUME_OSD_MS`) 뒤 스스로 숨습니다. 시계·큰 눈·알림·마감 체크 어느 화면에서도 맨 위에 뜨고, 화면 회전에서도 같은 프레임 경로로 회전됩니다. 웹 `POST /api/volume`에서도 뜡니다.
 - **소프트 게인 상향 (v0.6.2, `audio.c`)**: 100% 기준 ×2.4(614) → **×3.5(896, 약 1.46배)**, 기본 70%에서 ×1.98 → ×2.75. 소프트 니 문턱 75% → 87.5%(28672), 문턱 위는 32767에 부드럽게 점근하는 소프트 새터레이터(기울기 연속), `[-32768, 32767]` 클램프. “네, 주인님!”·AI 답변 TTS·음성메모·브리핑 모두 적용되며, 재생 중 버튼으로 볼륨을 바꿔도 PCM 조각마다 다시 읽어 바로 반영됩니다.
 - **한글 폰트 2,350자 전체 (v0.6.1, `tools/gen_fonts.sh`, `main/fonts/`)**: v0.6.0에서 한글 `□`로 깨지던 문제를 고쳤습니다. `gonibot_font_hint16`(16px 안내줄·마감 체크 보조줄·큰 눈 “들은 말”)이 151자 subset이었고 `date24`·`weather22`도 21자·52자 subset이라, gpt-4o-mini 답변이나 Whisper 받아쓰기·Gist 매장명에 없는 한글이 오면 네모로 표시됐습니다. 이제 한글이 들어가는 4종(`hint16`, `alert22`, `date24`, `weather22`)을 모두 **ASCII 0x20-0x7E + KS X 1001 한글 2,350자 + 기호(`·°—℃±→↔∞`)** = 2,453자로 생성합니다. 전체 `AC00-D7A3` 11,172자는 4종 비트맵만 약 8.68MB로 `ota` 파티션 한도(0x700000 = 7.34MB)를 넘어서 2,350자를 택했습니다.
@@ -15,7 +19,7 @@
 - **고니봇 → 피클 직접 명령 (`audio.c`, `voice.c`, `status_client.c`, `web_server.c`)**: “아리야” 호출 뒤 말한 내용이 알람·세금계산서·납품·매출 기록·메일/시트 작업처럼 피클이 실행해야 할 명령이면 gpt-4o-mini가 답 대신 `[PICKLE]`을 돌려주고, 보드는 `https://ntfy.sh/<ntfy_topic>`으로 `{"source":"gonibot","text":"<원문>","ts":<epoch>}`를 HTTPS POST한 뒤 **“피클에 전달했어요!”**라고 TTS로 답합니다. 토픽 문자열은 공개 저장소에 없고 비공개 Gist `gonibot-status.json`의 `"ntfy_topic"` 필드(또는 웹에서 저장하는 NVS `ntfy_topic` 오버라이드)에서 읽습니다. 토픽이 비어 있으면 “피클 연결이 아직 설정되지 않았어요”라고 안내합니다.
 
 v0.5.0의 **SD카드 저장 · 즉석 음성 비서(gpt-4o-mini + TTS) · USB 설치 NVS 보존 · 충전 표시**는 그대로입니다.
-- **SD카드 저장소 (`memo_store.c`)**: FAT32 microSD를 BSP `bsp_sdcard_mount()`(SDMMC 1bit, CLK GPIO2·CMD GPIO1·D0 GPIO3)로 `/sdcard`에 먼저 마운트하고 음성메모 `memo_NNNN.wav`·호출 응답 캐시 `wake_reply_master.wav`를 SD카드에 저장(최대 20건). SD카드가 없을 때만 기존 SPIFFS(`/storage`, 3건)로 폴백. 웹 상태창에 SD 인식 여부·여유/전체 용량 표시. (`sdkconfig.defaults`에 `CONFIG_FATFS_LFN_HEAP=y` 필요)
+- **SD카드 저장소 (`memo_store.c`)**: FAT32 microSD를 BSP `bsp_sdcard_mount()`(SDMMC 1bit, CLK GPIO2·CMD GPIO1·D0 GPIO3)로 `/sdcard`에 먼저 마운트하고 음성메모 `memo_NNNN.wav`·호출 응답 캐시 `wake_reply_master2.wav`(v0.6.3)를 SD카드에 저장(최대 20건). SD카드가 없을 때만 기존 SPIFFS(`/storage`, 3건)로 폴백. 웹 상태창에 SD 인식 여부·여유/전체 용량 표시. (`sdkconfig.defaults`에 `CONFIG_FATFS_LFN_HEAP=y` 필요)
 - **즉석 음성 비서 (`audio.c`, `voice.c`, `ui.c`)**: `"아리야"` 호출 뒤 말한 질문을 Whisper STT → OpenAI Chat `gpt-4o-mini`(정육 원가·마진 규칙: 1근=600g, 판매가 기준 마진율·원가 대비 수익률, `"즉, ○○ 팔면 △△원 남고, 판매가 기준 마진율은 약 □%"` 요약) → `audio_tts_speak()`(tts-1/alloy)로 스피커에 바로 읽어 줌. 큰 눈 위에는 들은 말, 아래에는 답 요약(최대 3줄·60자)을 표시. v0.6.0부터 피클 실행 명령은 `[PICKLE]`로 구분해 ntfy로 넘깁니다.
 - **퇴근 전 마감 체크 화면 (`closing.c`)**: 시계 화면 왼쪽 **마감 미입력** 배지(또는 웹 `POST /api/mode?m=check`) → 제일축산·곤이네 마감 미입력 여부(Gist `sales_missing` 날짜 범위), 오늘 납품 건수·중량, 터치 체크 3개(NVS `chk_date`·`chk_bits`, 날짜 바뀌면 초기화).
 - **USB 웹 플래셔 NVS 보존 (`tools/make_manifest.py`)**: `gonibot-merged.bin` 한 덩어리 대신 파티션별 4개 parts(bootloader 0x0 · partition-table 0x8000 · otadata 0xF000 · app 0x20000)로 쓰고 nvs(0x9000~0xEFFF)는 건드리지 않음. `new_install_prompt_erase: true`의 "Erase device" 체크박스(기본 꺼짐)를 체크하지 않고 Next를 누르면 Wi-Fi·OpenAI 키가 유지됨.
@@ -30,7 +34,7 @@ v0.4.14의 **전격 Z작전 키트(KITT) 빨간 스캐너 불빛**, v0.4.13의 �
   바뀐 칸 색만 바꾸고 막대만 무효화하며, 480px 전체 폭 밴드 규칙으로 프레임당 **480×12×2 ≈ 11.5KB**만 전송합니다.
   시계 화면 레이어(`s_clock`) 안에만 있어 큰 눈·알림 상세 화면에서는 숨겨지고, 숨어 있는 동안은 그리기를 건너뜁니다.
 - **활발 모드 (`voice.c`, `voice.h`, `main.c`)**: `voice_is_active()`(녹음·변환·재생/브리핑 낭독 중)를 1초 상태 타이머에서
-  `deskclock_set_lively()`로 넘겨 **약 1.2초 1왕복 · 100% 밝기 · 꼬리 3.2칸**으로 살립니다. 평소에는 88% 밝기로 차분하게 돕니다.
+  `deskclock_set_lively()`로 넘겨 **100% 밝기 · 꼬리 3.2칸**으로 살립니다(v0.6.3부터 속도는 항상 일정, 평소에는 88% 밝기·꼬리 2.6칸).
 
 v0.4.13의 브리핑 끊김 제거(PSRAM 통짜 버퍼 재생)·소프트 게인(v0.6.2부터 ×3.5)·메모 ENOSPC 재시도·Gist 상태 즉시 새로고침,
 v0.4.12의 시계 화면 작은 눈 제거 + 초대형 시계(184px), v0.4.11의 집·가게 적응형 VAD,
@@ -68,17 +72,17 @@ v0.4.8의 메모 저장(SPIFFS 폴더) 수정, v0.4.7의 자동 회전 기본 ON
 | 전원 관리 | AXP2101 (배터리 %, 전압) |
 | IMU | QMI8658 (6축, I2C `0x6B`, 공유 버스 GPIO14/15) |
 | 오디오 | ES8311 스피커(PA_CTRL GPIO46) + ES7210 듀얼 마이크 (I2S, 공유 버스) |
-| 사용자 버튼 | `+/KEY` = KEY3 **GPIO18** (짧게 볼륨+10 · 1초 길게 녹음) · `BOOT/-` = **GPIO0** (짧게 볼륨-10) · `PWR` = GPIO16/AXP PWRON (미사용) — v0.6.2 |
+| 사용자 버튼 | `+/KEY` = KEY3 **GPIO18** (짧게 볼륨+10 · 1초 길게 녹음) · `BOOT/-` = **GPIO0** (짧게 볼륨-10) · `PWR` = **GPIO16**/SYS_OUT (v0.6.3: 짧게 시계 복귀 — active high) — v0.6.3 |
 | 프레임워크 | ESP-IDF **v5.5.5** + LVGL **9.6.1** |
 | 보드 패키지 | `waveshare/esp32_s3_touch_amoled_2_16` **2.0.2** (공식 BSP) |
 
-## 기능 (v0.6.2)
+## 기능 (v0.6.3)
 
 - **탁상시계 모드(기본)**: **184px 초대형 디지털 시계(KST, `23:59` 폭 458px)** + `12월 18일 금요일` + `공릉동 3°C · 흐림` + 하단 안내 + **[녹음] 버튼**.
   v0.4.12부터 시계 화면에 **눈은 없습니다**. **v0.6.0부터 시계 화면을 터치해도 큰 눈으로 넘어가지 않습니다** — **"아리야"**로 부르거나 웹 [큰 눈 모드]로만 깨어나고, 10초 무터치면 시계로 돌아옵니다.
   - **v0.6.0 KITT 빨간 스캐너 불빛**: 배지 아래·시계 위 `y 80~89`(v0.4.14 그대로)에 어두운 붉은 막대(`#220404`, 414×10)와 둥근 LED **14칸(24×8px, 간격 6px)** — x 33~447, 좌우 여백 33px만 남기고 끝까지 쓸어갑니다.
     밝은 머리(`#FF6666` 코어 → `#FF1E1E`)가 좌↔우로 약 **2.4초 1왕복**(25fps, 40ms 타이머)하며 진행 반대쪽 2.6칸에 빨간 꼬리를 남깁니다.
-    브리핑 낭독·음성 처리 중에는 **약 1.2초 1왕복·100% 밝기·꼬리 3.2칸**으로 더 밝고 빠르게 움직입니다. 시계 화면 레이어에만 있어 큰 눈·알림 상세에서는 보이지 않습니다.
+    v0.6.3부터는 `esp_timer_get_time()` 실제 경과 시간(1~120ms 제한)으로 이동해 LVGL 타이머가 밀려도 속도가 출렁이지 않고 항상 일정합니다. 브리핑 낭독·음성 처리 중(활발 모드)에도 속도는 그대로이고 **100% 밝기·꼬리 3.2칸**만 달라집니다. 시계 화면 레이어에만 있어 큰 눈·알림 상세에서는 보이지 않습니다.
     갱신은 480px 전체 폭 밴드 규칙으로 가로 480×12px(약 11.5KB/프레임)만 전송합니다.
 - **마감·납품 알림 배지**: 상태줄 아래(y 38~74) 알약 배지(`마감 미입력 N`, `내일 납품 N건`, `오늘 일정 OK`).
   **v0.6.0**: 왼쪽 `마감 미입력` 배지를 누르면 마감 체크 화면, 오른쪽 `오늘/내일 납품` 배지(또는 `오늘 일정 OK`)를 누르면 알림 상세 화면으로 바로 갑니다. 배지 터치 영역은 높이 44px(위아래 4px 여유), 이벤트는 화면과 같은 `LV_EVENT_CLICKED`.
@@ -122,7 +126,7 @@ v0.4.8의 메모 저장(SPIFFS 폴더) 수정, v0.4.7의 자동 회전 기본 ON
   (두 음절 `아리`·`리야`와 일상어 `아니야`·`아이야`·`아기야`는 넣지 않아 오탐을 막습니다)
   8초 명령 녹음(말이 없으면 4초 뒤 종료, 발화 후 1.5초 침묵이면 종료) → 변환 → 메모 저장 → 결과를 2초 보여 주고 시계 화면 복귀.
   VAD 문턱은 바탕 소음에 따라 자동으로 오르내립니다(집 유휴 RMS 17 → **200**, 가게 바탕 소음 200 → **640**).
-  응답 음성은 부팅 뒤 한 번만 TTS로 받아 `/storage/wake_reply_master.wav`(v0.6.0, SD카드 우선) + PSRAM에 캐시합니다(호출마다 API 요청 없음). 예전 문구가 든 `wake_reply.wav`는 쓰지 않습니다.
+  응답 음성은 부팅 뒤 한 번만 TTS로 받아 `/storage/wake_reply_master2.wav`(v0.6.3, SD카드 우선) + PSRAM에 캐시합니다(호출마다 API 요청 없음). 예전 문구가 든 `wake_reply.wav`·`wake_reply_master.wav`는 쓰지 않습니다.
   **v0.6.0 피클 직접 명령**: 호출 뒤 말한 내용이 피클 실행 명령이면 gpt-4o-mini가 `[PICKLE]`로 답하고, 보드는 ntfy 토픽으로 원문 JSON을 보낸 뒤 "피클에 전달했어요!"로 답합니다.
   **호출어 감시 STT에는 `prompt`를 보내지 않습니다**(v0.4.9 — 힌트에 호출어가 들어 있으면 소음에 메아리로 돌아와 저절로 녹음되는 오탐 차단).
   `prompt`(한국어 힌트: 고니봇·알람·세금계산서·납품·마감·삼겹살·목살…·아리야)는 **본 명령 녹음에만** 넣고,
@@ -141,7 +145,7 @@ v0.4.8의 메모 저장(SPIFFS 폴더) 수정, v0.4.7의 자동 회전 기본 ON
   **v0.4.1**: HTTP 버퍼 2048, 실패 시 15초 뒤 재시도, `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`(PSRAM)로
   내부 RAM 부족에 의한 TLS 실패를 막습니다.
 - **Wi-Fi 3슬롯**: 집·가게·핫스팟 저장, 부팅 때 스캔해 신호 센 슬롯부터 자동 연결. 6회 실패 시 `GoniBot-Setup` SoftAP + 캡티브 포털(`192.168.4.1`).
-- **로컬 웹** (`http://<IP>/`): 슬롯 관리, 시계/큰 눈 모드, 표정/색상 테스트, 마감·납품 알림 상태·새로고침·주소·**피클 ntfy 토픽 오버라이드(v0.6.0)**,
+- **로컬 웹** (`http://<IP>/` 또는 `http://gonibot.local/`): 슬롯 관리, 시계/큰 눈 모드, 표정/색상 테스트, 마감·납품 알림 상태·새로고침·주소·**피클 ntfy 토픽 오버라이드(v0.6.0)**,
   **화면 방향·자동 회전, 소리(볼륨·브리핑·상태 새로고침·딩동), 음성메모 녹음·목록·재생·다운로드, OpenAI 키, 상시 호출어**,
   `.bin` 업로드 OTA, GitHub 원클릭 OTA, 재부팅.
 - **OTA 2슬롯**: `ota_0` / `ota_1` 각 7MB.
@@ -201,7 +205,7 @@ ESP-IDF 5.5.5 기준입니다. 첫 빌드 때 컴포넌트 매니저가 BSP·LVG
 | phy_init | data/phy | 0x11000 | 4KB |
 | ota_0 | app/ota_0 | 0x20000 | 7MB |
 | ota_1 | app/ota_1 | 0x720000 | 7MB |
-| storage | data/spiffs | 0xE20000 | 1.875MB (음성메모 `/storage/memo_NNNN.wav`, 최근 3개 + `wake_reply_master.wav`) |
+| storage | data/spiffs | 0xE20000 | 1.875MB (음성메모 `/storage/memo_NNNN.wav`, 최근 3개 + `wake_reply_master2.wav`) |
 
 ## 자동 빌드 / 배포
 
@@ -220,8 +224,8 @@ ESP-IDF 5.5.5 기준입니다. 첫 빌드 때 컴포넌트 매니저가 BSP·LVG
 main/
   main.c         부팅, 상태 타이머, 새 브리핑 감지(해시) → 낭독 요청
   eye.c/.h       눈 스프라이트 렌더링 (큰 눈 232x216, 작은 눈 64x64) + 표정/깜빡임/시선
-  deskclock.c/.h 탁상시계 화면(시계·날짜·날씨·하단 안내)
-  ui.c/.h        모드 전환, 상태줄, [녹음] 버튼, 배지 직행(미입력→마감 체크 · 납품→알림 상세), 음성 상태 표시("네, 주인님! 말씀하세요" → 결과 → 시계 복귀), 10초 무터치 복귀, v0.6.2 소리 크기 바(OSD)
+  deskclock.c/.h 탁상시계 화면(시계·날짜·날씨·하단 안내) + KITT 스캐너(v0.6.3 실제 경과 시간 기반 일정 속도)
+  ui.c/.h        모드 전환, 상태줄, [녹음] 버튼, 배지 직행(미입력→마감 체크 · 납품→알림 상세), 음성 상태 표시("네, 주인님! 말씀하세요." → 결과 → 시계 복귀), 10초 무터치 복귀, v0.6.2 소리 크기 바(OSD), v0.6.3 PWR 시계 복귀(ui_return_to_clock)
   timesync.c/.h  SNTP(KST) + NVS 마지막 시각
   weather.c/.h   Open-Meteo 공릉동 날씨 + WMO 한국어
   status_client.c/.h 비공개 Gist 알림 JSON 폴링 (5분, NVS "st_url", briefing_text/audio_url · v0.6.0 ntfy_topic 포함)
@@ -232,9 +236,9 @@ main/
   audio.c/.h     ES8311 스피커/ES7210 마이크, WAV 버퍼 재생 + 소프트 게인(v0.6.2 ×3.5), 딩동, OpenAI TTS/Whisper STT, Chat(gpt-4o-mini) 즉석 답변, v0.6.0 ntfy 전송, v0.6.2 재생 중 볼륨 즉시 반영
   memo_store.c/.h SPIFFS /storage/memo_NNNN.wav 음성메모 저장·목록·읽기
   oai_key.c/.h   OpenAI API 키 NVS 보관 (코드/저장소에 넣지 않음)
-  voice.c/.h     녹음·STT·메모·브리핑·"아리야" 호출어 상태 머신, v0.6.2 물리 버튼 태스크(+/KEY GPIO18 · BOOT/- GPIO0 → 볼륨·길게 녹음)
-  power.c/.h     AXP2101 배터리 + v0.6.0 충전 설정(입력 1000mA · 충전 800mA · chg_en)
-  wifi_mgr.c/.h  Wi-Fi 3슬롯 + 스캔 자동 연결 / SoftAP 설정 모드
+  voice.c/.h     녹음·STT·메모·브리핑·"아리야" 호출어 상태 머신, v0.6.2 물리 버튼 태스크(+/KEY GPIO18 · BOOT/- GPIO0 → 볼륨·길게 녹음), v0.6.3 PWR(GPIO16) 짧게 시계 복귀
+  power.c/.h     AXP2101 배터리 + v0.6.0 충전 설정(입력 1000mA · 충전 800mA · chg_en) + v0.6.3 PWR short press 감지/클리어(INTSTS2 0x49 bit3)
+  wifi_mgr.c/.h  Wi-Fi 3슬롯 + 스캔 자동 연결 / SoftAP 설정 모드 / v0.6.3 mDNS(gonibot.local)
   web_server.c/.h 로컬 웹 + 캡티브 DNS + OTA 업로드
   ota_github.c/.h GitHub Releases 원클릭 OTA (리다이렉트 버퍼 4096 수정)
   fonts/         한글 LVGL 폰트 (gen_fonts.sh로 생성)

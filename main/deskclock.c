@@ -20,7 +20,10 @@
  * v0.6.0: 사용자 요청("키트 불빛을 좌우로 좀더 가게")으로 스캐너 폭을 250px(8칸) → 414px(14칸,
  *   x 33~447, 좌우 여백 33px)로 넓혔다. y 위치와 막대 높이(10px)·LED 높이(8px)는 그대로다.
  *   LED 14칸 × 24px, 간격 6px → 14×24 + 13×6 = 414px. 머리 이동 속도도 넓어진 폭에 맞춰
- *   약간 올렸다(평소 110 · 활발 220 Q8/틱 → 왕복 약 2.4초 / 1.2초).
+ *   올렸다(110 Q8/틱 → 왕복 약 2.4초).
+ * v0.6.3: 속도 출렁임 수정 — 고정 틱당 step 대신 esp_timer_get_time() 실제 경과 시간(dt_ms, 1~120ms 제한)으로
+ *   이동량을 계산하고, s_kitt_lively와 무관하게 항상 일정 속도(2750 Q8/s ≈ 2.4초 1왕복)로 왕복한다.
+ *   s_kitt_lively는 밝기(88%/100%)·꼬리 길이(2.6/3.2칸)에만 쓴다.
  * 이 막대는 시계 화면 레이어(s_clock) 안에만 있어 큰 눈·알림 상세 화면에서는 보이지 않는다.
  * screen_rot.c의 무효화 규칙으로 갱신 밴드는 가로 480px가 되므로, 띠 높이를 10px로 얇게
  * 유지한다(프레임당 480×12×2 ≈ 11.5KB 전송).
@@ -32,6 +35,7 @@
 #include <time.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "lvgl.h"
 
 #include "app_config.h"
@@ -70,8 +74,10 @@ static const char *TAG = "clock";
 #define KITT_SEG_GAP  6
 #define KITT_TICK_MS  40
 #define KITT_MAX_POS  ((KITT_SEG_N - 1) * 256) /* Q8 고정소수점 0..13칸 */
-#define KITT_STEP_CALM   110                    /* 3328/110 ≈ 30틱 한쪽 → 약 2.4초에 1왕복 */
-#define KITT_STEP_LIVELY 220                    /* 약 1.2초에 1왕복 */
+#define KITT_STEP_CALM   110                    /* 40ms 틱 기준 이동량(Q8) — 3328/110 ≈ 30틱 한쪽 → 약 2.4초에 1왕복 */
+#define KITT_SPEED_Q8_S (KITT_STEP_CALM * (1000 / KITT_TICK_MS)) /* v0.6.3: 2750 Q8/초 — 항상 일정한 속도 */
+#define KITT_DT_MIN_MS 1
+#define KITT_DT_MAX_MS 120                      /* LVGL 타이머가 크게 밀려도 한 번에 1.3칸 넘게 튀지 않게 */
 #define KITT_COL_OFF  0x220404
 #define KITT_COL_RED  0xFF1E1E
 #define KITT_COL_CORE 0xFF6666
@@ -85,8 +91,10 @@ static lv_obj_t *s_kitt_bar;
 static lv_obj_t *s_kitt_seg[KITT_SEG_N];
 static uint32_t s_kitt_col[KITT_SEG_N];
 static int32_t s_kitt_pos; /* Q8 (1칸 = 256) */
+static int32_t s_kitt_frac; /* Q8·ms 누적 나머지 — dt_ms가 40의 배수가 아니어도 평균 속도 일정 */
 static int8_t s_kitt_dir = 1;
 static bool s_kitt_lively = false;
+static int64_t s_kitt_last_us; /* v0.6.3: 직전 타이머 호출 시각 (esp_timer_get_time) */
 
 static char s_last_clock[8];
 static char s_last_date[40];
@@ -197,10 +205,29 @@ static bool obj_shown_in_tree(const lv_obj_t *o)
 static void kitt_timer_cb(lv_timer_t *t)
 {
     (void)t;
+    const int64_t now_us = esp_timer_get_time();
+    /* v0.6.3: 실제 경과 시간으로 이동한다. LVGL 타이머가 다른 작업으로 밀려도 속도가 출렁이지 않는다.
+     *  숨은 동안(큰 눈·알림 상세)은 시간만 기록해 두고, 다시 보일 때 그 공백을 반영하지 않는다. */
     if (s_kitt_bar == NULL || !obj_shown_in_tree(s_kitt_bar)) {
+        s_kitt_last_us = now_us;
         return;
     }
-    const int32_t step = s_kitt_lively ? KITT_STEP_LIVELY : KITT_STEP_CALM;
+    int32_t dt_ms = (s_kitt_last_us == 0) ? KITT_TICK_MS : (int32_t)((now_us - s_kitt_last_us) / 1000);
+    s_kitt_last_us = now_us;
+    if (dt_ms < KITT_DT_MIN_MS) {
+        dt_ms = KITT_DT_MIN_MS;
+    } else if (dt_ms > KITT_DT_MAX_MS) {
+        dt_ms = KITT_DT_MAX_MS;
+    }
+
+    /* 속도는 s_kitt_lively로 2배 뛰지 않고 항상 일정(KITT_SPEED_Q8_S = 2750 Q8/s ≈ 2.4초 1왕복). */
+    s_kitt_frac += KITT_SPEED_Q8_S * dt_ms;
+    int32_t step = s_kitt_frac / 1000;
+    s_kitt_frac -= step * 1000;
+    if (step <= 0) {
+        kitt_draw(false);
+        return;
+    }
     s_kitt_pos += (int32_t)s_kitt_dir * step;
     if (s_kitt_pos >= KITT_MAX_POS) {
         s_kitt_pos = 2 * KITT_MAX_POS - s_kitt_pos;
@@ -266,6 +293,8 @@ void deskclock_init(lv_obj_t *parent)
         s_kitt_col[i] = KITT_COL_OFF;
     }
     s_kitt_pos = 0;
+    s_kitt_frac = 0;
+    s_kitt_last_us = 0;
     s_kitt_dir = 1;
     s_kitt_lively = false;
     kitt_draw(true);

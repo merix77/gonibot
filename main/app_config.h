@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.6.2"
+#define FW_VERSION "0.6.3"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -66,11 +66,19 @@
  *  - Key3 "+/KEY"  = GPIO18 (active low, 외부 10K 풀업 R18): 짧게 → 볼륨 +10 · 1초 이상 길게 → 녹음 시작/중지(기존 KEY3 기능)
  *  - Key2 "BOOT/-" = GPIO0  (active low, 외부 10K 풀업 R9) : 짧게 → 볼륨 -10
  *    (GPIO0는 리셋 때만 부트 모드용 스트래핑 핀 — 평소에는 입력으로 읽기만 한다)
- *  - Key1 "PWR"    = GPIO16(SYS_OUT 모스펫 T1 경유) · AXP2101 PWRON — 펌웨어에서 건드리지 않는다 */
+ * v0.6.3 — 가운데 물리 버튼 Key1 "PWR" = GPIO16(SYS_OUT, active high): 짧게 누르면 시계 모드로 복귀
+ *    회로(스키매틱 KEYS 블록): Key1을 누르면 PWRON(AXP2101 30번 핀, 내부 100k 풀업 to VINT)이 GND로 당겨지고
+ *    RP6 510R → T1(BSS138 N-MOSFET) 게이트(R11 1K)가 LOW가 된다. T1 소스 GND · 드레인 SYS_OUT은
+ *    R8 10K로 VCC3V3에 풀업 → GPIO16. 안 누르면 게이트 HIGH → T1 ON → GPIO16 LOW,
+ *    누르면 게이트 LOW → T1 OFF → GPIO16 HIGH (active high, NuttX 보드 문서와 동일).
+ *    AXP2101은 PWRON 짧은 누름(IRQLEVEL 기본 1.5s 미만)에 INTSTS2(0x49) bit3 PKEY Short Press IRQ(RW1C)만 세우고
+ *    전원은 유지한다. 길게 누르기(OFFLEVEL 기본 6s) 전원 꺼짐은 AXP2101 하드웨어 기능을 그대로 둔다(설정 레지스터 0x27/0x22 미변경). */
 #define BTN_VOL_PLUS_GPIO  18 /* Key3 "+/KEY"  */
 #define BTN_VOL_MINUS_GPIO 0  /* Key2 "BOOT/-" */
+#define BTN_PWR_GPIO       16 /* Key1 "PWR" (SYS_OUT → 게이트 T1 경유, active high) */
 #define BTN_VOL_STEP       10 /* 한 번 누를 때 볼륨 ±10 (0~100 범위) */
 #define BTN_LONG_PRESS_MS  1000 /* "+/KEY"를 이만큼 누르고 있으면 녹음 시작/중지 */
+#define BTN_PWR_SHORT_MAX_MS 1500 /* PWR를 이 안에 떼면 짧은 누름(시계 복귀) — AXP2101 IRQLEVEL 기본 1.5s와 동일 */
 #define VOLUME_OSD_MS      2000 /* 소리 크기 바를 띄워 두는 시간 */
 /* v0.4.13: TTS·URL WAV를 통째로 PSRAM에 받은 뒤 재생할 때의 버퍼 상한 (약 52초 @24kHz 16bit) */
 #define AUDIO_WAV_BUF_MAX (2500 * 1024)
@@ -107,16 +115,17 @@
 #define MEMO_TEXT_MAX    512
 #define MEMO_SPACE_HEADROOM (256 * 1024) /* v0.4.13: 8KB → 256KB (저장 전 여유 바이트, SPIFFS GC 고려) */
 
-/* v0.4.8 — "아리야" 호출에 말로 대답("네, 주인님!").
- *  부팅 뒤 한 번만 TTS로 받아 저장소(SD카드 /sdcard/wake_reply_master.wav, 없으면 /storage/wake_reply_master.wav)에
+/* v0.4.8 — "아리야" 호출에 말로 대답("네, 주인님! 말씀하세요.").
+ *  부팅 뒤 한 번만 TTS로 받아 저장소(SD카드 /sdcard/wake_reply_master2.wav, 없으면 /storage/wake_reply_master2.wav)에
  *  캐시하고, 호출될 때는 캐시를 바로 재생한다.
  *  v0.4.16: 호출어가 "아리야/아리아"로 바뀌어도 응답 문구와 캐시는 그대로다.
  *  v0.5.0: 경로를 고정 매크로 대신 memo_store_cache_path(WAKE_REPLY_NAME)로 만든다(SD 우선).
  *  v0.6.0: 응답 문구를 "네, 말씀하세요!" → "네, 주인님!"으로 바꾸고, SD카드/SPIFFS에 남아 있던
  *          예전 문구 캐시(wake_reply.wav)를 다시 쓰지 않도록 파일 이름도 wake_reply_master.wav로 바꿨다.
- *          (처음 부팅 때 새 문구를 TTS로 한 번 받아 새 이름으로 저장한다) */
-#define WAKE_REPLY_TEXT  "네, 주인님!"
-#define WAKE_REPLY_NAME  "wake_reply_master.wav"
+ *  v0.6.3: 응답 문구를 "네, 주인님! 말씀하세요."로 바꾸고, 보드에 이미 캐시된 wake_reply_master.wav를
+ *          다시 쓰지 않도록 파일 이름을 wake_reply_master2.wav로 바꿨다(처음 부팅 때 새 문구를 TTS로 받아 저장). */
+#define WAKE_REPLY_TEXT  "네, 주인님! 말씀하세요."
+#define WAKE_REPLY_NAME  "wake_reply_master2.wav"
 #define WAKE_REPLY_MAX   (192 * 1024) /* 캐시 최대 크기 (약 1초 WAV는 30~60KB) */
 
 /* v0.6.0 — 고니봇 → 피클 직접 명령 (ntfy.sh 경유).

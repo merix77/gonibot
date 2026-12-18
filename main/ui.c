@@ -544,6 +544,52 @@ bool ui_apply_mode(int mode)
     return post_cmd(-1, -1, mode, NULL);
 }
 
+/* ---------- v0.6.3: PWR 버튼 짧은 누름 → 탁상시계로 즉시 복귀 ---------- */
+
+/* 시계가 아닌 화면이거나 음성 상태 문구가 떠 있으면 정리하고 시계 모드로 돌린다.
+ * s_listen_seq를 올려 예약된 ui_voice_listen_done 복귀 타이머가 나중에 돌지 않게 한다. */
+static bool return_to_clock_apply(void)
+{
+    if (s_mode == UI_MODE_CLOCK && !s_listening) {
+        return false;
+    }
+    s_listening = false;
+    s_listen_seq++; /* 예약된 listen_done 타이머 무효화 */
+    if (s_listen_lbl != NULL) {
+        lv_obj_set_hidden(s_listen_lbl, true);
+    }
+    if (s_heard_lbl != NULL) {
+        lv_obj_set_hidden(s_heard_lbl, true);
+    }
+    if (s_mode != UI_MODE_CLOCK) {
+        ui_set_mode(UI_MODE_CLOCK);
+    } else {
+        s_last_touch = lv_tick_get();
+    }
+    return true;
+}
+
+static void clock_async_cb(void *arg)
+{
+    (void)arg;
+    return_to_clock_apply();
+}
+
+bool ui_return_to_clock(void)
+{
+    if (ui_lock(200)) {
+        const bool changed = return_to_clock_apply();
+        ui_unlock();
+        return changed;
+    }
+    /* 락을 못 잡았으면 LVGL 태스크에 넘긴다 */
+    ESP_LOGW(TAG, "시계 복귀: LVGL 락 200ms 시간 초과 → lv_async_call로 예약");
+    lv_lock();
+    const lv_result_t r = lv_async_call(clock_async_cb, NULL);
+    lv_unlock();
+    return r == LV_RESULT_OK;
+}
+
 static void redraw_async_cb(void *arg)
 {
     (void)arg;

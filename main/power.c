@@ -19,6 +19,14 @@ static const char *TAG = "power";
 #define REG_BAT_DET_CTRL    0x68
 #define REG_BAT_PERCENT     0xA4
 
+/* v0.6.3: PWR 버튼 짧은 누름 감지 — AXP2101 데이터시트 V1.4 6.13.2.44 REG 49 (IRQ Status 1 = INTSTS2)
+ *  bit3 POWERON Short PRESS IRQ (RW1C: 1을 쓰면 지워짐, System Reset 기본 0)
+ *  짧은 누름 기준은 REG 0x27[5:4] IRQLEVEL (기본 01b = 1.5s). 길게 누르기 전원 꺼짐은
+ *  REG 0x27[3:2] OFFLEVEL (기본 01b = 6s)로 AXP2101이 알아서 처리하므로 여기서는 손대지 않는다.
+ *  INTEN2(0x41) bit3 ponsp_irq_en도 System Reset 기본 1b라 켜 두지 않아도 상태 비트가 선다. */
+#define REG_INTSTS2         0x49
+#define INTSTS2_PKEY_SHORT  0x08 /* bit3 */
+
 /* v0.6.0 — AXP2101 충전 설정 (AXP2101 데이터시트 V1.4 8.2절 레지스터 설명 기준)
  *
  * 1) REG 0x16  iin_lim  [2:0] RW (POR 기본 001b = 500mA, [7:3] reserved RO)
@@ -121,6 +129,25 @@ esp_err_t power_init(void)
 
     ESP_LOGI(TAG, "AXP2101 준비 완료 (0x%02X)", AXP2101_ADDR);
     return ESP_OK;
+}
+
+/* v0.6.3: PWR(Key1) 짧은 누름 플래그만 읽어 지운다. 다른 IRQ 비트는 건드리지 않는다(RW1C라 0 쓰기는 유지). */
+bool power_pwr_short_press_take(void)
+{
+    uint8_t v = 0;
+    if (axp_read(REG_INTSTS2, &v) != ESP_OK) {
+        return false;
+    }
+    if ((v & INTSTS2_PKEY_SHORT) == 0) {
+        return false;
+    }
+    axp_write(REG_INTSTS2, INTSTS2_PKEY_SHORT); /* RW1C: bit3만 1 */
+    return true;
+}
+
+void power_pwr_short_press_clear(void)
+{
+    axp_write(REG_INTSTS2, INTSTS2_PKEY_SHORT);
 }
 
 /* 전압 -> 잔량 근사 (리튬이온 방전 곡선) */

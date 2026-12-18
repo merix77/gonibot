@@ -26,6 +26,7 @@
 #include "audio.h"
 #include "memo_store.h"
 #include "oai_key.h"
+#include "power.h"
 #include "status_client.h"
 #include "ui.h"
 #include "wifi_mgr.h"
@@ -35,11 +36,16 @@ static const char *TAG = "voice";
 /* v0.6.2 — 옆 물리 버튼 2개 (Waveshare 보드 스키매틱 KEYS 블록 기준, app_config.h BTN_* 참고)
  *   - Key3 "+/KEY"  = GPIO18 (active low, 외부 10K 풀업) : 짧게 → 볼륨 +10 · 1초 이상 길게 → 녹음 시작/중지(기존 KEY3 기능)
  *   - Key2 "BOOT/-" = GPIO0  (active low, 외부 10K 풀업) : 짧게 → 볼륨 -10
- *   - Key1 "PWR"    = GPIO16(SYS_OUT 모스펫 경유) · AXP2101 PWRON — 이 기능에서는 건드리지 않는다 */
+ * v0.6.3 — 가운데 물리 버튼 Key1 "PWR" = GPIO16(SYS_OUT 모스펫 T1 경유, active high)
+ *   짧게 누르면(1.5초 미만) 큰 눈·알림 상세·마감 체크 화면에서 탁상시계로 즉시 복귀한다.
+ *   음성 녹음·변환·재생 중에는 방해하지 않는다. AXP2101 INTSTS2 bit3(짧은 누름 IRQ)도 같이 확인한다. */
 #define BTN_PLUS_GPIO  ((gpio_num_t)BTN_VOL_PLUS_GPIO)
 #define BTN_MINUS_GPIO ((gpio_num_t)BTN_VOL_MINUS_GPIO)
+#define PWR_BTN_PIN    ((gpio_num_t)BTN_PWR_GPIO)
 #define BTN_DEBOUNCE_MS 40
 #define BTN_POLL_MS 15
+#define PWR_AXP_POLL_TICKS 10 /* 버튼 폴링 10번(약 150ms)마다 AXP2101 INTSTS2 bit3 확인 */
+#define PWR_DEDUPE_MS 500     /* GPIO16과 AXP2101 비트가 같은 누름을 두 번 알려도 한 번만 처리 */
 
 #define HOTWORD_FRAME_SAMPLES (AUDIO_REC_RATE * 30 / 1000) /* 30ms = 480 샘플 */
 #define WAKE_PRE_MS           400   /* 호출어 앞부분("아리야" 첫 음절이 시작되기 전 여유) */
@@ -726,7 +732,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
      * 재생한 다음 (3) 잠깐 기다려 마이크를 연다. 재생이 끝난 뒤 마이크를 열어야 자기 목소리를
      * 다시 녹음하지 않는다 (audio_play_wav_memory는 동기 블로킹 재생). */
     if (from_wake) {
-        ui_voice_listen(true, "네, 주인님! 말씀하세요");
+        ui_voice_listen(true, WAKE_REPLY_TEXT);
         audio_play_dingdong();
         if (!wake_reply_play()) {
             ESP_LOGI(TAG, "호출 응답 캐시 없음 — 딩동만 재생");
@@ -1248,23 +1254,39 @@ static void button_volume_step(int delta)
     ESP_LOGI(TAG, "물리 버튼 볼륨 %+d → %d%%", delta, vol);
 }
 
+/* v0.6.3: PWR 버튼 짧은 누름 → 시계가 아닌 화면(큰 눈·알림 상세·마감 체크)이면 탁상시계로 즉시 복귀.
+ *  음성 녹음·변환·재생 중에는 방해하지 않는다(그대로 진행). */
+static void pwr_back_to_clock(const char *source)
+{
+    if (voice_is_active()) {
+        ESP_LOGI(TAG, "PWR 짧게 누름(%s) — 음성 처리 중이라 시계 복귀를 건너뜀", source);
+        return;
+    }
+    if (ui_return_to_clock()) {
+        ESP_LOGI(TAG, "PWR 짧게 누름(%s) → 탁상시계 모드로 복귀", source);
+    }
+}
+
 typedef struct {
     gpio_num_t pin;
     const char *name;
-    int stable; /* 디바운스된 레벨 (1=뗌, 0=눌림) */
+    int pressed_level; /* 0 = active low (+/KEY·BOOT/-), 1 = active high (PWR/SYS_OUT) */
+    bool is_pwr;
+    int stable; /* 디바운스된 레벨 (pressed_level=눌림, 반대=뗌) */
     int last;
     TickType_t last_change;
     TickType_t pressed_at;
     bool long_fired;
 } btn_t;
 
-/* 물리 버튼 폴링 — 짧게 누르면 볼륨, "+/KEY"를 길게 누르면 녹음 토글 */
+/* 물리 버튼 폴링 — +/KEY·BOOT/-: 짧게 볼륨 / "+/KEY" 길게 녹음 토글, PWR: 짧게 시계 복귀 */
 static void key_task(void *arg)
 {
     (void)arg;
-    btn_t btns[2] = {
-        {.pin = BTN_PLUS_GPIO, .name = "+/KEY(GPIO18)", .stable = 1, .last = 1, .long_fired = false},
-        {.pin = BTN_MINUS_GPIO, .name = "BOOT/-(GPIO0)", .stable = 1, .last = 1, .long_fired = false},
+    btn_t btns[3] = {
+        {.pin = BTN_PLUS_GPIO, .name = "+/KEY(GPIO18)", .pressed_level = 0, .is_pwr = false, .long_fired = false},
+        {.pin = BTN_MINUS_GPIO, .name = "BOOT/-(GPIO0)", .pressed_level = 0, .is_pwr = false, .long_fired = false},
+        {.pin = PWR_BTN_PIN, .name = "PWR(GPIO16)", .pressed_level = 1, .is_pwr = true, .long_fired = false},
     };
     gpio_config_t io;
     memset(&io, 0, sizeof(io));
@@ -1278,41 +1300,92 @@ static void key_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    ESP_LOGI(TAG, "물리 버튼 시작: +/KEY=GPIO%d(짧게 볼륨+%d · 길게 녹음), BOOT/-=GPIO%d(볼륨-%d)",
-             BTN_VOL_PLUS_GPIO, BTN_VOL_STEP, BTN_VOL_MINUS_GPIO, BTN_VOL_STEP);
+    /* v0.6.3: PWR(GPIO16/SYS_OUT) — 누르면 T1(BSS138)이 꺼져 R8 10K가 VCC3V3로 당기므로 active high.
+     *  평소에는 T1이 켜져 LOW로 확실히 눌려 있으니 내부 풀업/풀다운 없이 입력으로만 읽는다. */
+    gpio_config_t io_pwr;
+    memset(&io_pwr, 0, sizeof(io_pwr));
+    io_pwr.pin_bit_mask = (1ULL << BTN_PWR_GPIO);
+    io_pwr.mode = GPIO_MODE_INPUT;
+    io_pwr.pull_up_en = GPIO_PULLUP_DISABLE;
+    io_pwr.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    io_pwr.intr_type = GPIO_INTR_DISABLE;
+    if (gpio_config(&io_pwr) != ESP_OK) {
+        ESP_LOGW(TAG, "PWR 버튼(GPIO%d) 설정 실패 — PWR 시계 복귀는 AXP2101 비트로만 확인", BTN_PWR_GPIO);
+        btns[2].pin = GPIO_NUM_NC;
+    }
+    ESP_LOGI(TAG, "물리 버튼 시작: +/KEY=GPIO%d(짧게 볼륨+%d · 길게 녹음), BOOT/-=GPIO%d(볼륨-%d), PWR=GPIO%d(짧게 시계 복귀)",
+             BTN_VOL_PLUS_GPIO, BTN_VOL_STEP, BTN_VOL_MINUS_GPIO, BTN_VOL_STEP, BTN_PWR_GPIO);
+
+    /* v0.6.3: 부팅 때 남아 있는 AXP2101 PKEY Short Press 플래그를 먼저 비운다 */
+    power_pwr_short_press_clear();
 
     TickType_t now = xTaskGetTickCount();
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
+        if (btns[i].pin == GPIO_NUM_NC) {
+            btns[i].stable = 0;
+            btns[i].last = 0;
+        } else {
+            btns[i].last = gpio_get_level(btns[i].pin) ? 1 : 0;
+            btns[i].stable = btns[i].last; /* 전원 켜느라 누르고 있던 상태를 '눌림'으로 오인하지 않게 */
+        }
         btns[i].last_change = now;
         btns[i].pressed_at = now;
     }
+    TickType_t pwr_last_action = 0;
+    uint32_t pwr_poll_cnt = 0;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(BTN_POLL_MS));
         now = xTaskGetTickCount();
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < 3; i++) {
             btn_t *b = &btns[i];
+            if (b->pin == GPIO_NUM_NC) {
+                continue;
+            }
             const int lvl = gpio_get_level(b->pin) ? 1 : 0;
             if (lvl != b->last) {
                 b->last = lvl;
                 b->last_change = now;
             } else if (lvl != b->stable && (now - b->last_change) >= pdMS_TO_TICKS(BTN_DEBOUNCE_MS)) {
                 b->stable = lvl;
-                if (b->stable == 0) {
+                if (b->stable == b->pressed_level) {
                     /* 눌림 확정 — 길게 누르기 판정은 아래에서 계속 본다 */
                     b->pressed_at = now;
                     b->long_fired = false;
-                    ESP_LOGI(TAG, "%s 눌림", b->name);
+                    ESP_LOGI(TAG, "%s 눌림 (level %d)", b->name, lvl);
+                } else if (b->is_pwr) {
+                    /* v0.6.3: PWR를 1.5초 안에 뗐으면 짧은 누름 → 시계 복귀 */
+                    const TickType_t held = now - b->pressed_at;
+                    if (!b->long_fired && held < pdMS_TO_TICKS(BTN_PWR_SHORT_MAX_MS)) {
+                        if (pwr_last_action == 0 || (now - pwr_last_action) >= pdMS_TO_TICKS(PWR_DEDUPE_MS)) {
+                            pwr_last_action = now;
+                            pwr_back_to_clock("GPIO16");
+                        }
+                    } else {
+                        ESP_LOGI(TAG, "%s 길게 누름(%ums) — 시계 복귀 안 함 (AXP2101 6초 전원 꺼짐은 그대로)",
+                                 b->name, (unsigned)(held * 1000 / configTICK_RATE_HZ));
+                    }
                 } else if (!b->long_fired && (now - b->pressed_at) < pdMS_TO_TICKS(BTN_LONG_PRESS_MS)) {
                     /* 짧게 눌렀다 뗌 → 볼륨 ±10 + 소리 크기 바 */
                     button_volume_step((i == 0) ? BTN_VOL_STEP : -BTN_VOL_STEP);
                 }
             }
             /* "+/KEY"를 1초 이상 누르고 있으면 녹음 시작/중지 (기존 KEY3 기능) */
-            if (i == 0 && b->stable == 0 && !b->long_fired &&
+            if (i == 0 && b->stable == b->pressed_level && !b->long_fired &&
                 (now - b->pressed_at) >= pdMS_TO_TICKS(BTN_LONG_PRESS_MS)) {
                 b->long_fired = true;
                 ESP_LOGI(TAG, "%s 길게 누름 → 녹음 시작/중지", b->name);
                 send_cmd(CMD_KEY_PRESS, 0);
+            }
+        }
+        /* v0.6.3: AXP2101 INTSTS2(0x49) bit3 PKEY Short Press IRQ도 약 150ms마다 확인한다.
+         *  GPIO16 모스펫 경로와 같은 누름을 두 번 알릴 수 있어 PWR_DEDUPE_MS 안에는 한 번만 처리. */
+        if (++pwr_poll_cnt >= PWR_AXP_POLL_TICKS) {
+            pwr_poll_cnt = 0;
+            if (power_pwr_short_press_take()) {
+                if (pwr_last_action == 0 || (now - pwr_last_action) >= pdMS_TO_TICKS(PWR_DEDUPE_MS)) {
+                    pwr_last_action = now;
+                    pwr_back_to_clock("AXP2101 PKEY short");
+                }
             }
         }
     }

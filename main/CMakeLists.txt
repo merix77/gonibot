@@ -49,6 +49,7 @@ idf_component_register(
         esp_mm
         spiffs
         fatfs
+        mdns
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE FW_VERSION="${GONIBOT_VERSION}")

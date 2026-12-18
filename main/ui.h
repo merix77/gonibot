@@ -46,6 +46,12 @@ void ui_unlock(void);
 
 bool ui_apply_face(int expr, int color); /* expr/color: -1이면 그대로 */
 bool ui_apply_mode(int mode);
+
+/* v0.6.3: PWR 버튼 짧은 누름 → 큰 눈·알림 상세·마감 체크 화면과 음성 상태 문구를 정리하고
+ * 탁상시계로 즉시 복귀한다(예약된 ui_voice_listen_done 복귀 타이머도 무효화).
+ * 이미 시계 모드이고 문구도 없으면 false. 다른 태스크에서 불러도 안전하다.
+ * 음성 녹음·변환·재생 중인지는 호출 쪽(voice.c)에서 voice_is_active()로 먼저 보고 건너뛴다. */
+bool ui_return_to_clock(void);
 void ui_post_note(const char *note);
 bool ui_redraw_all(void); /* 화면 전체를 다시 그린다 (화면 방향 바꾼 뒤) */
 

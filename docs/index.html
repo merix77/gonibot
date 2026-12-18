@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.6.2</div>
+    <div class="tag" id="ver">v0.6.3</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.6.3 — 가운데 PWR 버튼 시계 복귀 · 호출 응답 문구 · KITT 속도 고정 · gonibot.local</h2>
+    <ul>
+      <li><b>PWR 버튼 → 시계 복귀</b>: 보드 가운데 물리 버튼 <code>PWR</code>(Key1, GPIO16/SYS_OUT · AXP2101 PWRON)을 <b>짧게 누르면</b> 큰 눈·알림 상세·퇴근 전 마감 체크 화면에서 <b>탁상시계로 바로</b> 돌아옵니다. 음성 녹음·변환·재생 중에는 방해하지 않습니다. 길게 누르기(기본 6초) 전원 꺼짐은 기존 AXP2101 기능 그대로입니다.</li>
+      <li><b>호출 응답 “네, 주인님! 말씀하세요.”</b>: 호출 응답 문구를 바꾸고 캐시 파일 이름을 <code>wake_reply_master2.wav</code>로 새로 받아, 보드에 남아 있던 예전 캐시(<code>wake_reply_master.wav</code>)를 쓰지 않습니다.</li>
+      <li><b>KITT 스캐너 속도 고정</b>: LVGL 타이머가 밀리거나 활발 모드로 바뀌어도 속도가 출렁이지 않고 항상 일정(약 2.4초 1왕복)하게 실제 경과 시간으로 이동합니다. 활발 모드는 밝기·꼬리 길이에만 반영합니다.</li>
+      <li><b>mDNS <code>http://gonibot.local</code></b>: Wi-Fi에 연결되면 같은 네트워크의 PC·휴대폰에서 IP 대신 <code>http://gonibot.local</code>로 접속할 수 있습니다.</li>
+      <li>계속 유지: v0.6.2의 물리 버튼 볼륨(+/KEY·BOOT/-)·소리 크기 바·소프트 게인 ×3.5, v0.6.1의 한글 폰트 2,350자 전체, v0.6.0의 배지 직행·시계 터치로 눈 안 넘어감·충전 상향·KITT 14칸·피클 ntfy 전달.</li>
     </ul>
   </div>
 
@@ -178,7 +189,7 @@
       <li>휴대폰 Wi-Fi 목록에서 <code>GoniBot-Setup</code> 에 접속합니다. (비밀번호 <code>gonibot1234</code>)</li>
       <li>자동으로 열리는 페이지(또는 <code>http://192.168.4.1</code>)에서 <b>집·가게·핫스팟 Wi-Fi를 3개까지</b> 저장합니다.</li>
       <li>재부팅하면 주변 AP를 훑어 신호가 잡히는 저장 슬롯에 자동으로 붙습니다.
-        화면 아래에 잠깐씩 IP가 표시되니, 같은 Wi-Fi의 PC·휴대폰에서 그 IP로 접속하면
+        화면 아래에 잠깐씩 IP가 표시되니, 같은 Wi-Fi의 PC·휴대폰에서 그 IP 또는 <code>http://gonibot.local</code>로 접속하면
         <b>화면 모드 테스트</b>·<b>눈 표정</b>·<b>펌웨어 업데이트</b>를 할 수 있습니다.</li>
     </ol>
     <div class="warn">
@@ -198,7 +209,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.6.2 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.6.3 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

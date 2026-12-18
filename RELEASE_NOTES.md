@@ -1,3 +1,50 @@
+## 고니봇 v0.6.3 — 가운데 PWR 버튼 시계 복귀 · 호출 응답 “네, 주인님! 말씀하세요.” · KITT 속도 고정 · gonibot.local
+
+보드 가운데 물리 버튼 **`PWR`(Key1)**을 짧게 누르면 큰 눈·알림 상세·퇴근 전 마감 체크 화면에서 **탁상시계로 바로 돌아옵니다.** 호출 응답 문구를 “네, 주인님! 말씀하세요.”로 바꾸고, KITT 스캐너 속도를 항상 일정하게 고쳤으며, **`http://gonibot.local` mDNS**로도 접속할 수 있습니다. v0.6.2의 물리 버튼 볼륨(+/KEY·BOOT/-)·소리 크기 바(OSD)·소프트 게인 ×3.5, v0.6.1의 한글 폰트 2,350자 전체, v0.6.0의 기능은 그대로입니다.
+
+### 1. PWR 버튼 짧은 누름 → 시계 복귀 (`main/app_config.h`, `main/power.c/.h`, `main/voice.c`, `main/ui.c/.h`)
+
+**하드웨어 확인 (Waveshare ESP32-S3-Touch-AMOLED-2.16 스키매틱 KEYS 블록 · AXP2101 Datasheet V1.4 · NuttX 보드 문서)**
+
+| 연결 | 확인 내용 |
+|---|---|
+| Key1 `PWR` → `PWRON` | 누르면 AXP2101 30번 핀 `PWRON`(내부 100k 풀업 to VINT)이 GND로 당겨짐 |
+| `PWRON` → RP6 510R → T1(BSS138) 게이트(R11 1K) | 누르면 게이트 LOW → T1 OFF |
+| T1 드레인 `SYS_OUT` (R8 10K 풀업 → VCC3V3) → ESP32-S3 **GPIO16**(24번 핀) | **누르면 HIGH, 안 누르면 T1 ON으로 LOW — active high** (NuttX 보드 문서의 “PWR | GPIO16 | AXP2101 PWRON key, mirrored to GPIO16 (active high)”와 일치) |
+| AXP2101 `INTSTS2`(0x49) bit3 `POWERON Short PRESS IRQ` | RW1C(1을 쓰면 지워짐) · `INTEN2`(0x41) bit3 기본 1b · 짧은 누름 기준 `REG 0x27[5:4] IRQLEVEL` 기본 **1.5s** |
+| 길게 누르기 전원 꺼짐 | `REG 0x27[3:2] OFFLEVEL` 기본 **6s** — AXP2101 하드웨어 기능 그대로 두고 **설정 레지스터는 건드리지 않음** |
+
+- **동작**: 큰 눈(`UI_MODE_FACE`)·알림 상세(`ALERT`)·마감 체크(`CHECK`) 화면에서 `PWR`을 1.5초 안에 짧게 누르면 `ui_return_to_clock()`이 음성 상태 문구와 예약된 복귀 타이머를 정리하고 **`UI_MODE_CLOCK`으로 즉시 전환**합니다. 음성 **녹음·변환·재생 중(`voice_is_active()`)에는 방해하지 않고 건너뜁니다.** 길게 누르면(1.5초 이상) 시계 복귀를 하지 않습니다(6초 전원 꺼짐은 AXP2101이 처리).
+- **감지 두 가지**: ① `key_task`가 15ms마다 GPIO16(active high, 내부 풀업/풀다운 없음)을 40ms 디바운스로 읽어 떼는 순간 누른 시간이 `BTN_PWR_SHORT_MAX_MS`(1500ms) 미만이면 실행. ② 약 150ms마다 `power_pwr_short_press_take()`가 AXP2101 `INTSTS2(0x49)` bit3를 읽어 있으면 `0x08`만 써서 지우고 실행. 같은 누름이 두 경로로 와도 `PWR_DEDUPE_MS`(500ms) 안에는 한 번만. 부팅 때는 `power_pwr_short_press_clear()`로 남은 비트를 비웁니다.
+- `+/KEY`·`BOOT/-` 볼륨·길게 녹음·소리 크기 바·게인은 그대로입니다.
+
+### 2. 호출 응답 “네, 주인님! 말씀하세요.” (`main/app_config.h`, `main/voice.c`)
+
+- `WAKE_REPLY_TEXT` `"네, 주인님!"` → **`"네, 주인님! 말씀하세요."`**
+- `WAKE_REPLY_NAME` `"wake_reply_master.wav"` → **`"wake_reply_master2.wav"`** — 기존 보드에 이미 캐시된 예전 문구 WAV를 쓰지 않고, 처음 부팅 때 새 문구를 TTS로 한 번 받아 SD카드(또는 SPIFFS)에 저장합니다.
+- 큰 눈 아래 안내 문구도 `WAKE_REPLY_TEXT`를 그대로 씁니다.
+
+### 3. KITT 스캐너 속도 출렁임 수정 (`main/deskclock.c`)
+
+- `kitt_timer_cb()`가 고정 40ms 틱당 step을 더하던 것을 **`esp_timer_get_time()` 실제 경과 시간 `dt_ms`(1~120ms로 클램프)** 기반으로 바꿨습니다. 다른 작업(호출어 확인·네트워크 등)으로 LVGL 타이머가 밀려도 이동 속도가 출렁이지 않습니다.
+- 속도는 `s_kitt_lively`로 2배 뛰지 않고 **항상 일정**(`KITT_SPEED_Q8_S = 110 × 25 = 2750 Q8/s`, 약 2.4초 1왕복). 소수 나머지는 `s_kitt_frac`에 누적합니다. `s_kitt_lively`는 밝기(88%/100%)와 꼬리 길이(2.6/3.2칸)에만 씁니다.
+- 숨은 화면(큰 눈·알림 상세)에서는 시각만 기록해 다시 시계로 돌아올 때 공백이 한 번에 반영되지 않게 했습니다.
+
+### 4. mDNS `http://gonibot.local` (`main/idf_component.yml`, `main/CMakeLists.txt`, `main/wifi_mgr.c`, `main/web/index.html`)
+
+- `espressif/mdns` 컴포넌트(`espressif/mdns: "^1.3.0"`) 추가, `main/CMakeLists.txt` REQUIRES에 `mdns`.
+- Wi-Fi 연결 직후 `mdns_start_once()`가 한 번만 `mdns_init()` → `mdns_hostname_set("gonibot")` → `mdns_instance_name_set("Gonibot")` → `mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0)`를 호출합니다. 같은 Wi-Fi의 PC·휴대폰에서 `http://gonibot.local`로 접속할 수 있습니다(IP 접속도 그대로).
+
+### 변경 파일
+`VERSION`, `main/app_config.h`, `main/power.c/.h`, `main/ui.c/.h`, `main/voice.c`, `main/deskclock.c`, `main/wifi_mgr.c`, `main/idf_component.yml`, `main/CMakeLists.txt`, `main/web/index.html`, `docs/index.html`, `README.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(20개 C 파일 + CMake 소스 목록).
+- 회로·레지스터 근거: Waveshare 스키매틱 KEYS 블록(Key1 → PWRON/RP6 510R → T1 게이트, T1 드레인 SYS_OUT → R8 10K → GPIO16), AXP2101 Datasheet V1.4 표 4-1(PWRON 내부 100k 풀업)·6.13.2.24(REG 0x27 IRQLEVEL 기본 1.5s·OFFLEVEL 기본 6s)·6.13.2.41/44(INTEN2 0x41 bit3 기본 1b, INTSTS2 0x49 bit3 RW1C), NuttX 보드 문서(PWR=GPIO16 active high).
+- **실물 확인 필요**: 큰 눈/알림 상세/마감 체크 화면에서 가운데 `PWR` 버튼을 짧게 누르면 즉시 시계로 돌아오는지, 6초 길게 누르면 예전처럼 전원이 꺼지는지, 음성 녹음·재생 중에는 시계 복귀를 건너뛰는지, “아리야” 호출 응답이 “네, 주인님! 말씀하세요.”로 새로 받아지는지, KITT 불빛이 일정 속도로 왕복하는지, `http://gonibot.local` 접속이 되는지.
+
+---
+
 ## 고니봇 v0.6.2 — 물리 버튼 볼륨 조절 · 소리 크기 바(OSD) · “네, 주인님!” 소리 상향
 
 옆면 물리 버튼(`+/KEY`·`BOOT/-`)으로 스피커 볼륨을 바꾸고 화면 가운데에 **소리 크기 바**를 띄웁니다. “네, 주인님!”, AI 답변 TTS, 음성메모 재생 소리가 작다는 피드백에 맞춰 소프트 게인을 ×2.4 → ×3.5로 올렸습니다. v0.6.1의 한글 폰트 2,350자 전체, v0.6.0의 배지 직행·시계 터치로 눈 안 넘어감·“네, 주인님!”·충전 상향·KITT 14칸·피클 ntfy 직접 명령은 그대로입니다.
