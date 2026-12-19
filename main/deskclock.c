@@ -302,9 +302,11 @@ void deskclock_init(lv_obj_t *parent)
     kitt_draw(true);
     lv_timer_create(kitt_timer_cb, KITT_TICK_MS, NULL);
 
-    /* v0.6.7: 실시간 마이크 레벨 이퀄라이저 — 시계 잉크(y 103~244)와 날짜(y 294~) 사이 빈 띠 y 250~284에
-     *  가운데 정렬(가로 82px). KITT·시계·날짜·날씨·배지·SD 표시·[녹음] 버튼·하단 줄과 겹치지 않는다. */
-    mic_gauge_create(parent, (480 - 82) / 2, 250, 82, 34);
+    /* v0.6.8: 실시간 마이크 레벨 게이지 — 날짜 아래·날씨 위 빈 띠에 큰 눈 화면과 같은 가운데 확장 수평 바.
+     *  날짜 라벨(date24, line_height 29): y 290~319 · 날씨 라벨(weather22, 27): y 361~388.
+     *  그 사이 y 335~345(높이 10)·폭 240(가운데 X=240, x 120~360) — 날짜·날씨와 각 16px 여유, 
+     *  [녹음] 버튼(x 398~462, y 348~388)·시계 숫자(y 58~279)·하단 안내 줄(y 436~456)과 겹침 0px. */
+    mic_gauge_create_center(parent, (480 - 240) / 2, 335, 240, 10);
 
     s_last_clock[0] = '\0';
     s_last_date[0] = '\0';

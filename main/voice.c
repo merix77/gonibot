@@ -212,13 +212,19 @@ static void st_set_mic(int rms, int peak, int noise, int thresh)
  *  새 마이크 스트림을 열지 않고, hotword_monitor_loop(30ms 프레임)와 capture_pcm(100ms 조각)이
  *  이미 읽은 PCM의 RMS를 그대로 받아 0~100으로 정규화한 뒤 어택/릴리즈 스무딩해서 atomic 하나에 쓴다.
  *  voice 태스크 한 곳에서만 쓰고, UI(LVGL) 타이머는 voice_get_mic_level()로 읽기만 한다. */
-#define MIC_LEVEL_FULL_RMS 2000 /* 이 RMS면 100% (집 유휴 ~17, 가게 바탕 ~200, 말소리 수백~수천) */
+/* v0.6.8: 감도 개선 — 예전 선형(FULL 2000)은 보통 말소리(RMS 250~500)가 12~25%밖에 안 돼 게이지가 거의 안 움직였다.
+ *  바닥(FLOOR)을 눌러 두고 그 위에서 빨리 오르다 큰 소리에서 부드럽게 포화되는 곡선:
+ *    t = (rms - FLOOR) * 100 / (rms - FLOOR + HALF)
+ *  집 유휴 RMS 20~60 → 0~4% · 말소리 250 → 44% · 600 → 69% · 1500 → 85% · 4000 → 94%. */
+#define MIC_LEVEL_FLOOR_RMS 50 /* 이 RMS 이하는 0% (집 유휴 ~17) */
+#define MIC_LEVEL_HALF_RMS 250 /* (rms - FLOOR)가 이 값일 때 50% */
 static atomic_int s_mic_level = 0;          /* 표시용 0~100 (스무딩된 값) */
 static atomic_llong s_mic_level_us = 0;     /* 마지막 갱신 시각 (esp_timer_get_time, µs) */
 
 static void mic_level_publish(int rms)
 {
-    int t = rms * 100 / MIC_LEVEL_FULL_RMS;
+    const int d = rms - MIC_LEVEL_FLOOR_RMS;
+    int t = (d > 0) ? (d * 100) / (d + MIC_LEVEL_HALF_RMS) : 0;
     if (t < 0) {
         t = 0;
     } else if (t > 100) {

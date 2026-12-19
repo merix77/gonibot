@@ -24,9 +24,13 @@ typedef struct {
     lv_obj_t *root;
     lv_obj_t *col[G_BARS];  /* 어두운 바탕 칸 */
     lv_obj_t *fill[G_BARS]; /* 아래에서부터 차오르는 색 칸 */
+    lv_obj_t *fill_bar;     /* v0.6.8: 가운데 확장 게이지의 채움 바 (NULL이면 5칸 세로 바) */
+    uint8_t kind;           /* 0 = 5칸 세로 이퀄라이저, 1 = 가운데에서 양쪽 확장 */
     int16_t bar_w;
+    int16_t w;
     int16_t h;
     int16_t last_h[G_BARS];
+    int16_t last_w;         /* 가운데 확장 게이지: 마지막 채움 폭(짝수) */
     uint32_t last_col;
 } mic_gauge_t;
 
@@ -104,6 +108,37 @@ static void gauge_render(mic_gauge_t *g, int lvl)
     (void)col_changed;
 }
 
+/* v0.6.8: 가운데(X = 폭/2)에서 왼쪽·오른쪽으로 같은 길이만큼 퍼지는 수평 게이지.
+ *  채움 폭을 짝수로 맞춰 좌우 확장 길이가 1px까지 똑같게 한다. */
+static void gauge_render_center(mic_gauge_t *g, int lvl)
+{
+    const uint32_t col = gauge_color(lvl);
+    int fw = (g->w * lvl) / 100;
+    if (fw > 0) {
+        fw &= ~1; /* 짝수 폭 → 좌우 대칭 */
+        if (fw < 6) {
+            fw = 6; /* 아주 작은 값도 가운데 점처럼 보이게 */
+        }
+        if (fw > g->w) {
+            fw = g->w & ~1;
+        }
+    }
+    if (fw != g->last_w) {
+        g->last_w = (int16_t)fw;
+        if (fw <= 0) {
+            lv_obj_set_hidden(g->fill_bar, true);
+        } else {
+            lv_obj_set_hidden(g->fill_bar, false);
+            lv_obj_set_width(g->fill_bar, fw);
+            lv_obj_set_pos(g->fill_bar, (g->w - fw) / 2, 0);
+        }
+    }
+    if (col != g->last_col) {
+        lv_obj_set_style_bg_color(g->fill_bar, lv_color_hex(col), 0);
+    }
+    g->last_col = col;
+}
+
 static void gauge_timer_cb(lv_timer_t *t)
 {
     (void)t;
@@ -135,7 +170,11 @@ static void gauge_timer_cb(lv_timer_t *t)
 
     for (int i = 0; i < s_n; i++) {
         if (s_g[i].root != NULL && gauge_shown(s_g[i].root)) {
-            gauge_render(&s_g[i], s_disp);
+            if (s_g[i].kind == 1) {
+                gauge_render_center(&s_g[i], s_disp);
+            } else {
+                gauge_render(&s_g[i], s_disp);
+            }
         }
     }
 }
@@ -193,6 +232,68 @@ lv_obj_t *mic_gauge_create(lv_obj_t *parent, int x, int y, int w, int h)
         g->fill[i] = fill;
         g->last_h[i] = 0;
     }
+
+    s_n++;
+    if (s_timer == NULL) {
+        s_timer = lv_timer_create(gauge_timer_cb, G_TICK_MS, NULL);
+    }
+    return g->root;
+}
+
+/* v0.6.8: 가운데에서 양쪽(좌·우)으로 대칭 확장하는 슬림 수평 게이지 (큰 눈 화면용).
+ *  parent 기준 (x, y)에 w×h 크기의 어두운 트랙(G_COL_TRACK)을 깔고,
+ *  그 위에 가운데 정렬된 채움 바가 좌우 같은 길이로 커진다. */
+lv_obj_t *mic_gauge_create_center(lv_obj_t *parent, int x, int y, int w, int h)
+{
+    if (parent == NULL || s_n >= G_MAX || w <= 0 || h <= 0) {
+        return NULL;
+    }
+    mic_gauge_t *g = &s_g[s_n];
+    memset(g, 0, sizeof(*g));
+    g->kind = 1;
+    g->w = (int16_t)w;
+    g->h = (int16_t)h;
+    g->last_col = 0xFFFFFFFFu;
+    g->last_w = -1;
+
+    g->root = lv_obj_create(parent);
+    lv_obj_set_scrollable(g->root, false);
+    lv_obj_set_clickable(g->root, false);
+    lv_obj_set_style_bg_opa(g->root, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g->root, 0, 0);
+    lv_obj_set_style_pad_all(g->root, 0, 0);
+    lv_obj_set_style_shadow_width(g->root, 0, 0);
+    lv_obj_set_size(g->root, w, h);
+    lv_obj_set_pos(g->root, x, y);
+
+    /* 어두운 트랙 — 둥근 바(반지름 = 높이/2) */
+    lv_obj_t *track = lv_obj_create(g->root);
+    lv_obj_set_scrollable(track, false);
+    lv_obj_set_clickable(track, false);
+    lv_obj_set_style_radius(track, h / 2, 0);
+    lv_obj_set_style_bg_color(track, lv_color_hex(G_COL_TRACK), 0);
+    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(track, 0, 0);
+    lv_obj_set_style_pad_all(track, 0, 0);
+    lv_obj_set_style_shadow_width(track, 0, 0);
+    lv_obj_set_size(track, w, h);
+    lv_obj_set_pos(track, 0, 0);
+    g->col[0] = track;
+
+    /* 가운데에서 좌우로 퍼지는 채움 바 (트랙 위에 그리고, 레벨 0이면 숨김) */
+    lv_obj_t *fill = lv_obj_create(g->root);
+    lv_obj_set_scrollable(fill, false);
+    lv_obj_set_clickable(fill, false);
+    lv_obj_set_style_radius(fill, h / 2, 0);
+    lv_obj_set_style_bg_color(fill, lv_color_hex(G_COL_LOW), 0);
+    lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(fill, 0, 0);
+    lv_obj_set_style_pad_all(fill, 0, 0);
+    lv_obj_set_style_shadow_width(fill, 0, 0);
+    lv_obj_set_size(fill, 1, h);
+    lv_obj_set_pos(fill, 0, 0);
+    lv_obj_set_hidden(fill, true);
+    g->fill_bar = fill;
 
     s_n++;
     if (s_timer == NULL) {

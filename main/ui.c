@@ -393,9 +393,11 @@ void ui_init(void)
     lv_obj_align(s_heard_lbl, LV_ALIGN_TOP_MID, 0, HEARD_LBL_Y);
     lv_obj_set_hidden(s_heard_lbl, true);
 
-    /* v0.6.7: 큰 눈 화면 실시간 마이크 레벨 이퀄라이저 — 들은 말(y 48~68) 아래·눈 이미지(y 142~) 위
-     *  빈 띠 y 94~128에 가운데 정렬(가로 82px). 답변 문구(하단)·눈·SD·상단 상태줄과 겹치지 않는다. */
-    mic_gauge_create(s_face, (480 - 82) / 2, 94, 82, 34);
+    /* v0.6.8: 큰 눈 화면 마이크 레벨 게이지 — 눈 이미지 아래 빈 띠에 가운데에서 양쪽으로 퍼지는 수평 바.
+     *  눈 스프라이트(G_BIG): top_y 142 + h 216 = 아래 끝 y 358, 시선 이동 ±5 → 최대 363.
+     *  답변 문구(alert22 line_height 27, 최대 3줄 = 81px, bottom -12) → 위 끝 y 387.
+     *  그 사이 y 370~380(높이 10)·폭 240(가운데 X=240, x 120~360) — 눈·문구와 겹침 0px(각 7px 여유). */
+    mic_gauge_create_center(s_face, (480 - 240) / 2, 370, 240, 10);
 
     /* 상단 왼쪽: Wi-Fi 상태 */
     s_lbl_link = lv_label_create(scr);

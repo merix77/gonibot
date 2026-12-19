@@ -13,3 +13,8 @@
 
 /* parent 기준 (x, y)에 w×h 크기의 게이지를 만든다. 만든 루트 객체를 돌려준다(실패 시 NULL). */
 lv_obj_t *mic_gauge_create(lv_obj_t *parent, int x, int y, int w, int h);
+
+/* v0.6.8: 가운데에서 양쪽(좌·우)으로 대칭으로 퍼지는 수평 게이지 (큰 눈 화면용).
+ *  같은 voice_get_mic_level() 값·같은 100ms 타이머·같은 색농도 단계를 쓴다.
+ *  어두운 트랙 위에 가운데 정렬된 채움 바가 레벨에 비례해 좌우 같은 길이로 커진다. */
+lv_obj_t *mic_gauge_create_center(lv_obj_t *parent, int x, int y, int w, int h);
