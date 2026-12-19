@@ -1,3 +1,41 @@
+## 고니봇 v0.9.9 — STT 대용량 WAV `write=-1`(16초 타임아웃) 근본 수정 · HTTPS 본문 4KB 청크 분할
+
+실물 v0.9.8 SD 로그에서 호출어 확인·명령 STT의 WAV 업로드가 OpenAI·Groq 양쪽 모두 `write=-1 (0/96044바이트)`로 실패해 "아리야" 호출이 전부 끝나지 않았습니다.
+원인은 **ESP-IDF HTTPS 클라이언트에 19,244~96,044B 본문을 한 번에 넘기던 것**이고, 공용 전송 함수 `http_write_all_ex()`가 본문을 **최대 4KB 조각으로 나눠 보내도록** 고친 핫픽스입니다.
+v0.9.8의 스피커 EQ·TTS 모델/성우·호출어 변형·Groq→OpenAI 폴백, v0.9.7의 TTS 조각 미리받기·눈 테마 3종·자동 야간모드·`sd_log`는 손대지 않았습니다.
+
+### 실기 로그 증거 (v0.9.8)
+```
+2026-12-20 07:00:26 [AI] STT FAIL groq 1398ms HTTP 429 — Rate limit reached for model `whisper-large-v3-turbo`
+2026-12-20 07:00:28 [AI] STT OK openai 2235ms HTTP 200
+2026-12-20 07:00:28 [AI] STT 폴백 OK — groq 실패(STT HTTP 429) → openai gpt-transcribe
+2026-12-20 07:00:28 [WAKE] 호출어 감지: "아리야."
+2026-12-20 07:00:52 [AI] STT FAIL openai 16495ms HTTP -1 — 음성 전송 실패 (0/96044바이트, write=-1)
+2026-12-20 07:01:09 [AI] STT FAIL groq 16352ms HTTP -1 — 음성 전송 실패 (0/19244바이트, write=-1)
+… (07:09:13까지 9회, 크기 19,244~96,044B, 16,080~16,946ms, 전부 write=-1)
+```
+
+### 1. 원인 (ESP-IDF 5.5.5 소스 확인)
+- `main/audio.c` `http_write_all_ex()`가 남은 본문 전체를 `esp_http_client_write(cli, data + sent, len - sent)` **한 번에** 넘겼습니다. STT multipart는 머리말(약 600B)은 통과하고 WAV(19,244~96,044B)에서 항상 실패했습니다.
+- ESP-IDF `esp_http_client_write()`는 `esp_transport_write()`로 넘긴 길이를 다 쓸 때까지 **안에서 루프**를 돌고, `ssl_write()` → `esp_tls_conn_write()` → `esp_mbedtls_write()`가 그 길이를 한 호출에 몰아 보냅니다. `esp_mbedtls_write()`는 `MBEDTLS_SSL_OUT_CONTENT_LEN`(ESP-IDF 기본 **4,096B**) 단위 TLS 레코드를 연달아 만들고, 한 번의 write가 lwIP 기본 `TCP_SND_BUF`(5,760B)를 훨씬 넘는 양을 밀어 넣습니다.
+- 실패 반환값 `write=-1`은 ESP-IDF에서 **소켓 전송 실패**(`poll_write` select가 연결 오류 — 예: `Connection reset by peer` — 를 본 경우)입니다. 설정한 `timeout_ms = 20000`의 순수 select 타임아웃이면 `0`을 돌려주어 `write=0`으로 찍힙니다. ESP-IDF 이슈 #17675(큰 POST에서 `poll_write select error 104, errno = Connection reset by peer`)·Arduino-ESP32 PR #11865(TLS 본문을 4KB 조각으로 나눠 보내 `MBEDTLS_ERR_NET_CONN_RESET` 감소)와 같은 증상입니다.
+- 9회 모두 **WAV 크기(19,244~96,044B)와 무관하게 16,080~16,946ms**로 일정했고 **OpenAI·Groq(서로 다른 서버) 양쪽**이 같았습니다 — 서버 응답이 아니라 클라이언트 쪽 TCP/TLS 연결이 그 사이 리셋·중단됐다는 뜻입니다(정확한 내부 타이머 상수는 실기 로그 레벨을 올려야 확정됩니다).
+- 진단 문구의 `0/N바이트`는 `esp_http_client_write()`가 첫 호출에서 실패 반환만 돌려줘 내부 진행분을 알 수 없어 0으로 찍힌 값입니다(일부 구간은 실제로 나갔을 수 있음). 이제 4KB 조각마다 성공을 세므로 `12,288/19,244바이트`처럼 진행 상황이 그대로 보입니다.
+- 덤으로 고친 것: `음성 전송 실패` 뒤 `esp_http_client_fetch_headers()`가 응답을 못 받으면 HTTP 상태가 `-1`로 남는데, v0.9.8 `stt_should_fallback()`은 `0`만 폴백 사유로 봐서 **Groq가 WAV 쓰기에서 실패하면 OpenAI로 넘어가지 않았습니다**. 이제 `status <= 0`(HTTP -1 포함)이면 폴백합니다.
+
+### 2. 수정 (`main/audio.c`만 — 최소 수정)
+- **`http_write_all_ex()` 4KB 청크**: `#define HTTP_TX_CHUNK 4096` · `const int chunk = (remain > HTTP_TX_CHUNK) ? HTTP_TX_CHUNK : remain;` · `esp_http_client_write(cli, data + sent, chunk)`. 한 번도 4,096B를 넘겨 호출하지 않습니다. 부분 쓰기(`w < chunk`)도 누적해 끝까지 보냅니다. **스택 배열 없음**(포인터 산술만 — voice 태스크 10KB 스택 무변경, 대형 지역 배열 금지).
+- **공용 함수**: TTS·채팅·ntfy·STT multipart 모든 HTTPS POST가 `http_write_all()` → `http_write_all_ex()`를 함께 쓰므로 전 경로가 같이 안정화됩니다.
+- **확인만 하고 그대로 둔 것**: `prefix`는 원래 정상이었고 실패는 항상 WAV에서만 났습니다. `Content-Length`는 `total = prefix_len + len + suffix_len`로 정확합니다. `timeout_ms = 20000`(호출어 확인·명령 공통, 정상 응답 1~3초), `buffer_size = buffer_size_tx = HTTP_BUF(4096)`로 청크 크기와 맞습니다. WAV 버퍼(`s_rec_buf`·`s_wake_buf`)는 PSRAM이지만 mbedtls가 레코드 버퍼로 `memcpy`해 읽으므로 별도 내부 RAM 복사 버퍼를 두지 않았습니다(내부 RAM 절약).
+- **재시도 없음**: 같은 엔진으로 한 번 더 시도하면 실패 시 16초를 한 번 더 버리게 되므로 넣지 않았습니다. Groq 전송 실패(`status <= 0`)면 v0.9.8의 OpenAI 1회 폴백이 이제 동작합니다.
+- **`stt_should_fallback()`**: `status <= 0 || 401 || 403 || 408 || 429 || >= 500` — 400 요청 오류는 여전히 폴백하지 않습니다.
+- **검증·진단 문구 그대로**: `음성 전송 실패 (n/N바이트, write=…)`, `요청 머리 전송 실패`, `요청 마무리 전송 실패`, SD 로그 `AI`·`WAKE` 사유 기록.
+
+### 검증
+- `scratch/gonibot-check/check.sh` 통과(CMake 소스 목록 포함).
+- 호스트 단위 시험 15종 전부 통과 — 기존 14종 + 신규 **`v099_test.py`**: `audio.c` `HTTP_WRITE_PURE` 구간(실제 `http_write_all_ex` 소스)을 호스트에서 컴파일·실행해 96,044B·38,764B·19,244B·100B·4,096B·4,097B·8,192B 입력 시 **esp_http_client_write()를 한 번도 4,096B 초과 호출하지 않음** 확인, 16,384B 초과 단일 호출에 -1을 돌려주는 가짜 write에서 **v0.9.8 패턴은 실패(write=-1, sent=0)하고 4KB 청크는 100% 성공**함을 증명, 부분 쓰기 누적·중간 실패 진단값·w=0·len=0 경계, `stt_should_fallback(-1)` 확장, 소스 계약(v0.9.8/v0.9.7 기능 보존 포함) 검사.
+- v0.9.9 실기 확인 체크리스트: ① 반복해서 "아리야" → 명령을 말했을 때 SD 로그 `[AI] STT OK`(수백 ms~2초)와 웹 `들은 말`·답변이 나오는지 ② 실패가 나면 사유가 `음성 전송 실패 (n/N바이트, write=…)`로 **어느 조각에서 멈췄는지** 남는지 ③ Groq 429 뒤 `STT 폴백 OK … openai gpt-transcribe`가 이어지는지 ④ 긴 문장 답변(TTS)·시세 질문(채팅 본문 >16KB)·브리핑이 그대로 정상인지.
+
 ## 고니봇 v0.9.8 — 스피커 음질 소프트웨어 업그레이드(250Hz 저음 컷 EQ · 소프트 리미터) · TTS 모델·성우 선택
 
 실물 v0.9.7에서 사용자가 "아리가 기본적인 스피커가 성능이 안 좋아서 그러는 건가? 소리가 별로 마음에 안 들어. 이거 소프트웨어적으로 어떻게 해결 안 돼?"라고 해서,

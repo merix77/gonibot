@@ -1546,13 +1546,26 @@ bool audio_play_wav_url(const char *url, int timeout_ms)
 
 /* ---------- HTTP 본문 쓰기 ---------- */
 
-/* v0.9.8: 배열 전체를 보내고, 실패하면 몇 바이트까지 썼는지·마지막 write 반환값을 돌려준다 (진단용) */
+/* ==== HTTP_WRITE_PURE_BEGIN ==== */
+/* v0.9.8: 배열 전체를 보내고, 실패하면 몇 바이트까지 썼는지·마지막 write 반환값을 돌려준다 (진단용)
+ * v0.9.9: 한 번에 HTTP_TX_CHUNK(4,096B)를 넘겨 보내지 않는다.
+ *  v0.9.8 실기 로그: 19,244~96,044B WAV를 esp_http_client_write() 한 번에 넘겼더니
+ *  OpenAI·Groq 양쪽 모두 ~16초 뒤 write=-1(0/N바이트)로 실패했다.
+ *  ESP-IDF의 esp_http_client_write()는 내부에서 esp_transport_write(TLS)로 넘긴 길이를
+ *  다 쓸 때까지 안에서 루프를 돌며, esp_mbedtls_write()가 TLS 레코드(MBEDTLS_SSL_OUT_CONTENT_LEN 4,096B)를
+ *  한 호출에 몰아 내보낸다. 4KB 조각으로 나눠 부르면 한 번에 TLS 레코드 하나·lwIP TCP_SND_BUF(약 5.7KB)
+ *  이내로 끝나 커넥션 리셋(ESP-IDF 이슈 #17675 / Arduino-ESP32 PR #11865와 같은 증상)을 피한다.
+ *  이 함수는 STT multipart·TTS·채팅·ntfy 등 모든 HTTPS POST가 함께 쓴다.
+ *  조각 루프는 스택 배열 없이 포인터 산술만 쓴다(voice 태스크 10KB 스택 보호). */
+#define HTTP_TX_CHUNK 4096
 static bool http_write_all_ex(esp_http_client_handle_t cli, const char *data, int len, int *sent_out, int *last_w_out)
 {
     int sent = 0;
     int last_w = 0;
     while (sent < len) {
-        const int w = esp_http_client_write(cli, data + sent, len - sent);
+        const int remain = len - sent;
+        const int chunk = (remain > HTTP_TX_CHUNK) ? HTTP_TX_CHUNK : remain;
+        const int w = esp_http_client_write(cli, data + sent, chunk);
         last_w = w;
         if (w <= 0) {
             if (sent_out != NULL) {
@@ -1573,6 +1586,7 @@ static bool http_write_all_ex(esp_http_client_handle_t cli, const char *data, in
     }
     return true;
 }
+/* ==== HTTP_WRITE_PURE_END ==== */
 
 static bool http_write_all(esp_http_client_handle_t cli, const char *data, int len)
 {
@@ -2470,7 +2484,10 @@ static bool stt_should_fallback(bool groq_failed, int status, bool oai_set)
     if (!groq_failed || !oai_set) {
         return false;
     }
-    return status == 0 || status == 401 || status == 403 || status == 408 || status == 429 || status >= 500;
+    /* v0.9.9: 음성 전송 실패 뒤 esp_http_client_fetch_headers()가 응답을 못 받으면 status가 -1이다.
+     *  v0.9.8은 0만 폴백해서 Groq가 WAV 쓰기 단계에서 실패하면(write=-1 → HTTP -1) OpenAI로 넘어가지 않았다.
+     *  HTTP 상태 코드가 없는 실패(<= 0)는 모두 폴백 사유다. */
+    return status <= 0 || status == 401 || status == 403 || status == 408 || status == 429 || status >= 500;
 }
 
 static bool stt_groq_enter_cooldown(int fail_streak)

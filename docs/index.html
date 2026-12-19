@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.9.8</div>
+    <div class="tag" id="ver">v0.9.9</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,18 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.9.9 — STT 대용량 WAV write=-1(16초 타임아웃) 근본 수정 · HTTPS 본문 4KB 청크 분할</h2>
+    <ul>
+      <li><b>증상</b>: 실기 v0.9.8 SD 로그에서 “아리야” 호출 확인·명령 STT의 WAV 업로드가 OpenAI·Groq 양쪽 모두 <code>음성 전송 실패 (0/96044바이트, write=-1)</code>로 약 16초 만에 실패했습니다(크기 19,244~96,044B, 16,080~16,946ms).</li>
+      <li><b>원인</b>: 공용 HTTPS 본문 전송 <code>http_write_all_ex()</code>가 남은 본문 전체를 <code>esp_http_client_write()</code> <b>한 번에</b> 넘겼습니다. ESP-IDF는 그 길이를 통째로 TLS로 넘겨 4KB TLS 레코드(<code>MBEDTLS_SSL_OUT_CONTENT_LEN</code>)를 연달아 내보내는데, 한 호출에 lwIP TCP 송신 버퍼(5,760B)를 크게 넘는 양이 밀려 연결이 리셋(<code>write=-1</code>, <code>poll_write select error</code>)됐습니다.</li>
+      <li><b>수정</b>: <code>HTTP_TX_CHUNK 4096</code> — <b>최대 4,096B 조각</b>으로 나눠 <code>esp_http_client_write()</code>를 호출합니다. 스택 배열 없이 포인터 산술만 써서 voice 태스크 10KB 스택은 그대로입니다. TTS·채팅·ntfy·STT가 모두 쓰는 공용 함수라 모든 HTTPS POST가 함께 안정화됩니다.</li>
+      <li><b>덤</b>: STT 실패 뒤 응답을 못 받으면 HTTP 상태가 <code>-1</code>로 남는데 v0.9.8 폴백 판정은 <code>0</code>만 봤습니다. 이제 <code>status &lt;= 0</code>(HTTP -1 포함)이면 Groq 실패 시 OpenAI <code>gpt-transcribe</code>로 1회 폴백합니다.</li>
+      <li><b>그대로인 것</b>: STT <code>Content-Length</code>(prefix+WAV+suffix)·<code>timeout_ms 20000</code>·<code>buffer_size_tx 4096</code>, v0.9.8 스피커 EQ·TTS 모델/성우·호출어 변형·Groq→OpenAI 폴백, v0.9.7 TTS 조각 미리받기·눈 테마 3종·자동 야간모드·<code>sd_log</code>.</li>
+      <li><b>실기 확인</b>: 반복 "아리야" → 명령에서 SD 로그 <code>[AI] STT OK</code>와 답변이 나오는지, 실패 시 사유가 <code>음성 전송 실패 (n/N바이트, write=…)</code>로 어느 조각에서 멈췄는지 남는지 확인하세요.</li>
     </ul>
   </div>
 
@@ -396,7 +408,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.9.8 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.9.9 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 
