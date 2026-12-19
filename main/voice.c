@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
@@ -205,6 +206,47 @@ static void st_set_mic(int rms, int peak, int noise, int thresh)
         s_status.vad_thresh = thresh;
         xSemaphoreGive(s_st_mtx);
     }
+}
+
+/* ---------- v0.6.7: 탁상시계·큰 눈 화면 실시간 마이크 레벨 게이지용 ----------
+ *  새 마이크 스트림을 열지 않고, hotword_monitor_loop(30ms 프레임)와 capture_pcm(100ms 조각)이
+ *  이미 읽은 PCM의 RMS를 그대로 받아 0~100으로 정규화한 뒤 어택/릴리즈 스무딩해서 atomic 하나에 쓴다.
+ *  voice 태스크 한 곳에서만 쓰고, UI(LVGL) 타이머는 voice_get_mic_level()로 읽기만 한다. */
+#define MIC_LEVEL_FULL_RMS 2000 /* 이 RMS면 100% (집 유휴 ~17, 가게 바탕 ~200, 말소리 수백~수천) */
+static atomic_int s_mic_level = 0;          /* 표시용 0~100 (스무딩된 값) */
+static atomic_llong s_mic_level_us = 0;     /* 마지막 갱신 시각 (esp_timer_get_time, µs) */
+
+static void mic_level_publish(int rms)
+{
+    int t = rms * 100 / MIC_LEVEL_FULL_RMS;
+    if (t < 0) {
+        t = 0;
+    } else if (t > 100) {
+        t = 100;
+    }
+    int cur = atomic_load_explicit(&s_mic_level, memory_order_relaxed);
+    if (t > cur) {
+        cur += (t - cur + 1) >> 1; /* 어택: 빠르게 (30ms 프레임 2~3개) */
+    } else if (t < cur) {
+        cur -= (cur - t + 3) >> 2; /* 릴리즈: 천천히 (약 0.4초에 걸쳐 내려간다) */
+    }
+    if (cur < 0) {
+        cur = 0;
+    } else if (cur > 100) {
+        cur = 100;
+    }
+    atomic_store_explicit(&s_mic_level, cur, memory_order_relaxed);
+    atomic_store_explicit(&s_mic_level_us, esp_timer_get_time(), memory_order_relaxed);
+}
+
+int voice_get_mic_level(void)
+{
+    const long long last = atomic_load_explicit(&s_mic_level_us, memory_order_relaxed);
+    /* 400ms 넘게 갱신이 없으면 마이크가 닫힌 것(스피커 재생·대기 등) → 0. UI가 부드럽게 내린다. */
+    if (last == 0 || (esp_timer_get_time() - last) > 400000) {
+        return 0;
+    }
+    return atomic_load_explicit(&s_mic_level, memory_order_relaxed);
 }
 
 static void st_bump_vad(void)
@@ -439,6 +481,7 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
             sum += (int64_t)v * v;
         }
         const int rms = (int)sqrtf((float)sum / (float)n);
+        mic_level_publish(rms); /* v0.6.7: 화면 게이지용 */
         if (rms > peak) {
             peak = rms;
         }
@@ -1505,6 +1548,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
             sum += (int64_t)v * v;
         }
         const int rms = (int)sqrtf((float)sum / (float)n);
+        mic_level_publish(rms); /* v0.6.7: 화면 게이지용 */
 
         for (int i = 0; i < n; i++) {
             ring[ring_pos] = frame[i];
@@ -1572,6 +1616,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
                 s2 += (int64_t)frame[i] * frame[i];
             }
             const int frms = (int)sqrtf((float)s2 / (float)r);
+            mic_level_publish(frms); /* v0.6.7: 화면 게이지용 */
             for (int i = 0; i < r && total < wake_max; i++) {
                 wake_pcm[total++] = frame[i];
             }
@@ -1690,19 +1735,15 @@ static void handle_msg(const voice_msg_t *m)
 /* ---------- 태스크 ---------- */
 
 /* v0.6.6: 부팅·재부팅 준비 직후 짧은 "삐빅" 비프음 1회.
- *  볼륨이 0%(음소거)이면 울리지 않는다 — 기존 볼륨 설정을 그대로 존중한다. */
+ *  v0.6.7: 실제 출력은 audio_play_boot_beep() 한 곳에서 한다 — 스피커를 한 번만 열고 160ms 무음
+ *  워밍업 뒤 1568Hz 160ms → 2093Hz 240ms(진폭 0.72). 볼륨 0%(음소거)면 그 함수가 스스로 건너뛴다. */
 static void boot_beep_once(void)
 {
-    if (audio_volume_get() <= 0) {
-        return;
-    }
-    vTaskDelay(pdMS_TO_TICKS(150)); /* 코드드/태스크가 자리 잡을 짧은 여유 */
-    if (audio_volume_get() <= 0) {
-        return;
-    }
-    audio_play_beep(1568, 60);
-    vTaskDelay(pdMS_TO_TICKS(50));
-    audio_play_beep(2093, 110);
+    vTaskDelay(pdMS_TO_TICKS(150)); /* 코덱/태스크가 자리 잡을 짧은 여유 */
+    const int vol = audio_volume_get();
+    const bool ok = audio_play_boot_beep();
+    sd_log("BOOT", "부팅 비프음 %s (볼륨 %d%%)",
+           vol <= 0 ? "생략 — 음소거" : (ok ? "재생" : "실패"), vol);
 }
 
 static void voice_task(void *arg)

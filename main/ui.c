@@ -30,6 +30,7 @@
 #include "eye.h"
 #include "fonts/gonibot_fonts.h"
 #include "memo_store.h"
+#include "mic_gauge.h"
 #include "sd_store.h"
 #include "voice.h"
 #include "wifi_mgr.h"
@@ -391,6 +392,10 @@ void ui_init(void)
     lv_label_set_text(s_heard_lbl, "");
     lv_obj_align(s_heard_lbl, LV_ALIGN_TOP_MID, 0, HEARD_LBL_Y);
     lv_obj_set_hidden(s_heard_lbl, true);
+
+    /* v0.6.7: 큰 눈 화면 실시간 마이크 레벨 이퀄라이저 — 들은 말(y 48~68) 아래·눈 이미지(y 142~) 위
+     *  빈 띠 y 94~128에 가운데 정렬(가로 82px). 답변 문구(하단)·눈·SD·상단 상태줄과 겹치지 않는다. */
+    mic_gauge_create(s_face, (480 - 82) / 2, 94, 82, 34);
 
     /* 상단 왼쪽: Wi-Fi 상태 */
     s_lbl_link = lv_label_create(scr);

@@ -405,6 +405,94 @@ bool audio_play_dingdong(void)
     return play_tone(1046, 260, 0.32f);
 }
 
+/* ---------- v0.6.7: 부팅 비프음 전용 ----------
+ *  v0.6.6까지는 boot_beep_once()가 audio_play_beep()을 따로 두 번 불러 매번 spk_open() → 60ms 출력 →
+ *  spk_close()를 반복했다. ES8311/PA 앰프가 깨어나는 동안 첫 소리가 잘리고 진폭(0.30)도 약했다.
+ *  이제 스피커를 한 번만 열고 160ms 무음 워밍업 뒤 두 음을 이어서 낸다(진폭 0.72, 8ms 페이드).
+ *  볼륨이 0%(음소거)면 즉시 return — 소리 없음. 1~74%면 이 비프 동안만 75%로 임시 상향하고
+ *  끝나면 원복한다(audio_volume_temp_set, NVS "vol"·audio_volume_get() 불변).
+ *  기존 play_tone()·audio_play_beep()·audio_play_dingdong()은 건드리지 않는다. */
+#define BOOT_BEEP_FREQ1     1568
+#define BOOT_BEEP_FREQ2     2093
+#define BOOT_BEEP_AMP       0.72f
+#define BOOT_BEEP_FADE_MS   8
+#define BOOT_BEEP_WARMUP_MS 160
+#define BOOT_BEEP_TONE1_MS  160
+#define BOOT_BEEP_GAP_MS    70
+#define BOOT_BEEP_TONE2_MS  240
+#define BOOT_BEEP_TAIL_MS   60
+#define BOOT_BEEP_TEMP_VOL  75 /* 이 아래(1~74%)면 비프 동안만 이 값으로 올린다 */
+
+/* 열려 있는 스피커(s_spk)로 freq_hz<=0이면 무음(0), 아니면 사인파(8ms 페이드) 조각을 쓴다. */
+static bool boot_beep_write(int freq_hz, int ms, float amp)
+{
+    const int total = AUDIO_REC_RATE * ms / 1000;
+    const int fade = AUDIO_REC_RATE * BOOT_BEEP_FADE_MS / 1000;
+    int pos = 0;
+    while (pos < total) {
+        int chunk = total - pos;
+        if (chunk > TONE_BUF_SAMPLES) {
+            chunk = TONE_BUF_SAMPLES;
+        }
+        if (freq_hz <= 0) {
+            memset(s_tone_buf, 0, (size_t)chunk * sizeof(int16_t));
+        } else {
+            for (int i = 0; i < chunk; i++) {
+                const int k = pos + i;
+                float env = 1.0f;
+                if (k < fade) {
+                    env = (float)k / (float)fade;
+                } else if (k > total - fade) {
+                    env = (float)(total - k) / (float)fade;
+                }
+                const float v =
+                    sinf(2.0f * AUDIO_PI * (float)freq_hz * (float)k / (float)AUDIO_REC_RATE) * amp * env;
+                s_tone_buf[i] = (int16_t)(v * 32767.0f);
+            }
+            /* 다른 효과음과 같은 소프트 게인 — 볼륨은 비프 동안 유효 볼륨(임시 상향 포함)을 쓴다 */
+            audio_apply_gain(s_tone_buf, chunk, audio_gain_q8());
+        }
+        if (esp_codec_dev_write(s_spk, s_tone_buf, chunk * 2) != ESP_CODEC_DEV_OK) {
+            set_err("스피커 쓰기 실패");
+            return false;
+        }
+        pos += chunk;
+    }
+    return true;
+}
+
+bool audio_play_boot_beep(void)
+{
+    if (audio_volume_get() <= 0) {
+        return false; /* 음소거(0%)는 울리지 않는다 */
+    }
+    if (!audio_bufs_ensure()) {
+        set_err("오디오 버퍼 메모리 없음");
+        return false;
+    }
+    if (get_spk() == NULL) {
+        return false;
+    }
+    const int vol0 = audio_volume_get();
+    const bool boosted = (vol0 < BOOT_BEEP_TEMP_VOL);
+    if (boosted) {
+        audio_volume_temp_set(BOOT_BEEP_TEMP_VOL); /* spk_open 전에 걸어야 코덱 볼륨·게인 모두 반영 */
+    }
+    bool ok = false;
+    if (spk_open(AUDIO_REC_RATE)) {
+        ok = boot_beep_write(0, BOOT_BEEP_WARMUP_MS, 0.0f) &&
+             boot_beep_write(BOOT_BEEP_FREQ1, BOOT_BEEP_TONE1_MS, BOOT_BEEP_AMP) &&
+             boot_beep_write(0, BOOT_BEEP_GAP_MS, 0.0f) &&
+             boot_beep_write(BOOT_BEEP_FREQ2, BOOT_BEEP_TONE2_MS, BOOT_BEEP_AMP) &&
+             boot_beep_write(0, BOOT_BEEP_TAIL_MS, 0.0f);
+        spk_close();
+    }
+    if (boosted) {
+        audio_volume_temp_set(-1); /* 원복 — NVS "vol"은 처음부터 끝까지 그대로 */
+    }
+    return ok;
+}
+
 /* ---------- WAV 스트리밍 재생 ---------- */
 
 typedef struct {

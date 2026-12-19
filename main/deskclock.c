@@ -41,6 +41,7 @@
 #include "alarm.h"
 #include "app_config.h"
 #include "fonts/gonibot_fonts.h"
+#include "mic_gauge.h"
 #include "timesync.h"
 #include "weather.h"
 
@@ -300,6 +301,10 @@ void deskclock_init(lv_obj_t *parent)
     s_kitt_lively = false;
     kitt_draw(true);
     lv_timer_create(kitt_timer_cb, KITT_TICK_MS, NULL);
+
+    /* v0.6.7: 실시간 마이크 레벨 이퀄라이저 — 시계 잉크(y 103~244)와 날짜(y 294~) 사이 빈 띠 y 250~284에
+     *  가운데 정렬(가로 82px). KITT·시계·날짜·날씨·배지·SD 표시·[녹음] 버튼·하단 줄과 겹치지 않는다. */
+    mic_gauge_create(parent, (480 - 82) / 2, 250, 82, 34);
 
     s_last_clock[0] = '\0';
     s_last_date[0] = '\0';
