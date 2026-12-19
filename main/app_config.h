@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.8.0"
+#define FW_VERSION "0.9.0"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -29,20 +29,27 @@
 #define STATUS_URL_DEFAULT \
     "https://gist.githubusercontent.com/merix77/d2eea9080c5b8b17ae58efa64f22921d/raw/gonibot-status.json"
 
-/* v0.7.0 — 비공개 Gist 시세·매출 요약 (gonibot-prices.json, 초경량 압축 스키마 약 1.5KB)
- *  ── 스키마: {"u":"12-19 10:55", "p":[[품명,원/kg,입고일]..], "d":[[거래처,품목,납품단가,원가,마진율]..],
+/* v0.7.0 — 비공개 Gist 시세·매출 요약 (gonibot-prices.json)
+ *  ── v0.7.0 구 스키마(약 1.5KB): {"u":"12-19 10:55", "p":[[품명,원/kg,입고일]..], "d":[[거래처,품목,납품단가,원가,마진율]..],
  *              "s":{"j":[제일 소매 누적,일수,일평균,목표,달성률%,{일:매출}], "g":[가맥집 누적,일수,일평균,{일:매출}], "dm":납품 별도 합계}}
+ *  ── v0.9.0 시트 4곳 전체 스키마(64KB 이내, 15~60KB): "u" 기준 시각, "p" 매입원장 품목별 요약
+ *              (n,v,o,st,lp,pp,ld,cnt,w,avg_w,box_kg), "d" 활성 거래처별 납품단가·원가·마진율·작업내용/비고,
+ *              "dl" 11~12월 납품장부 전체 [날짜,거래처,품목,kg,단가,금액,계산서상태,발행일,입금상태,비고],
+ *              "s":{"j":{tot,days,avg,goal,pct,nov,rows}, "g":{tot,days,avg,nov,rows}, "dm", "dm_nov"}
+ *              두 스키마 모두 그대로 받아 gpt-4o-mini가 직접 읽는다(하위 호환 100%).
  *  - 1차: GitHub Gist API(인증 불필요, 5분 주기 12회/시간 — 60회/시간 제한 대비 여유) 한 번으로
  *         files["gonibot-prices.json"]["content"]를 바로 꺼낸다 (raw CDN 404·캐시 지연 방지).
  *  - 2차 폴백: API가 실패하면 raw Gist URL을 직접 받는다.
- *  - 본문은 PSRAM 8KB 버퍼(현재/수신)에 두고 gpt-4o-mini 시스템 프롬프트에 원문 그대로 주입한다(audio.c).
+ *  - 본문은 PSRAM 64KB 버퍼(현재/수신)에 두고 gpt-4o-mini 시스템 프롬프트에 원문 그대로 주입한다(audio.c).
  *  - SD카드(/sdcard)가 마운트돼 있으면 gonibot_prices.json으로 백업 저장하고, 없으면 PSRAM 캐시만 유지한다. */
 #define GIST_API_URL \
     "https://api.github.com/gists/d2eea9080c5b8b17ae58efa64f22921d"
 #define PRICES_URL_DEFAULT \
     "https://gist.githubusercontent.com/merix77/d2eea9080c5b8b17ae58efa64f22921d/raw/gonibot-prices.json"
-#define PRICES_BODY_MAX     8192             /* 압축 gonibot-prices.json 본문 (현재 1,564바이트 — 4~8KB 여유) */
-#define PRICES_API_BODY_MAX (48 * 1024)      /* Gist API 응답 전체 (메타·history 포함, 현재 약 15.7KB) */
+/* v0.9.0: 시트 4곳 전체 JSON(15~60KB) 수용 — 8KB → 64KB ×2(현재/수신, 둘 다 PSRAM 8MB). */
+#define PRICES_BODY_MAX     65536            /* gonibot-prices.json 본문 상한 (64KB, 시트 4곳 전체 JSON) */
+/* v0.9.0: Gist API 응답은 본문 JSON이 문자열로 이스케이프돼 들어가고 개정 history 메타가 붙는다 — 48KB → 128KB. */
+#define PRICES_API_BODY_MAX (128 * 1024)     /* Gist API 응답 전체 (메타·history·이스케이프 본문 포함) */
 #define SD_PRICES_FILE     "/sdcard/gonibot_prices.json"
 #define SD_PRICES_TMP      "/sdcard/gonibot_prices.tmp"
 

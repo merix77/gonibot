@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.8.0</div>
+    <div class="tag" id="ver">v0.9.0</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.9.0 — 구글 시트 4곳 전체 데이터(64KB) 수신·응답 확장</h2>
+    <ul>
+      <li><b>아리가 시트 전체를 알고 답한다</b>: 비공개 Gist의 <code>gonibot-prices.json</code>을 1.5KB 요약본에서 <b>시트 4곳 전체 JSON(64KB 이내)</b>으로 넓혀 받습니다 — 매입원장 품목별 요약(원산지·보관상태·최신/직전 단가·입고 중량·평균 중량·박스당 평균 kg), 활성 거래처 납품단가·원가·마진율·비고, 11~12월 <b>납품장부 전체</b>(계산서·발행일·입금 상태), 제일축산 소매·곤이네 가맥집 11~12월 일별 매출(결제수단 전체).</li>
+      <li><b>버퍼 확장</b>: 본문 <code>PRICES_BODY_MAX</code> 8KB → <b>64KB × 2</b>(PSRAM), Gist API 응답 48KB → <b>128KB</b>, 시스템 프롬프트 <code>CHAT_SYS_MAX</code> 20KB → <b>64KB</b>, 요청 본문 <code>CHAT_BODY_MAX</code> 32KB → <b>96KB</b> (모두 PSRAM). API가 실패하면 기존처럼 raw 주소 폴백, SD 백업(<code>/sdcard/gonibot_prices.json</code>)도 64KB까지 그대로.</li>
+      <li><b>답변 규칙</b>: 매입가·이전 단가·입고 중량·박스당 평균 kg·거래처별 납품단가·원가·마진(1근=600g)·지난 납품 이력·계산서/입금 상태·일별 매출·결제수단 질문은 피클로 넘기지 않고 JSON에서 직접 계산해 2~3문장으로 답합니다. 소매와 납품 매출은 절대 섞지 않고, 정말 데이터에 없을 때만 “시트 데이터에 없어요”라고 말합니다.</li>
+      <li><b>구 1.5KB 스키마와 100% 하위 호환</b>: 새 스키마와 예전 스키마 모두 모양에 맞춰 읽습니다(<code>dl</code> 없으면 0).</li>
+      <li>수정은 <code>main/app_config.h</code>·<code>main/status_client.c/.h</code>·<code>main/audio.c</code>만입니다. v0.8.0의 대화 끊김 개선(VAD 2.8초·미완성 문장 이어 듣기·첫 문장 먼저 말하기·바지-인)과 v0.7.0의 시세 음성 응답, v0.6.9의 30ms 게이지, SD카드 4종·알람 테두리, 자체 알람·타이머, 브리핑·연속 대화, PWR 복귀·KITT·gonibot.local, 물리 버튼 볼륨, 한글 폰트 2,350자는 그대로입니다.</li>
     </ul>
   </div>
 

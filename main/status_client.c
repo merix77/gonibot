@@ -381,15 +381,18 @@ void status_client_refresh_now(void)
     status_client_request_refresh();
 }
 
-/* ---------- v0.7.0: gonibot-prices.json (매입가·납품단가·마진·매출 요약) ----------
- *  - 비공개 Gist의 gonibot-prices.json (초경량 압축 스키마 약 1.5KB)을 같은 5분 주기에 함께 받는다.
+/* ---------- v0.7.0: gonibot-prices.json (매입가·납품단가·마진·매출 데이터) ----------
+ *  - 비공개 Gist의 gonibot-prices.json을 같은 5분 주기에 함께 받는다.
+ *    v0.7.0: 초경량 압축 스키마 약 1.5KB → v0.9.0: 시트 4곳 전체 JSON(64KB 이내, 15~60KB).
+ *    v0.9.0 형식: {"u":..,"p":[..],"d":[..],"dl":[..],"s":{"j":{..},"g":{..},"dm":..,"dm_nov":..}}
+ *    구 1.5KB 스키마(p·d·s 배열/딕셔너리)도 그대로 받아 준다.
  *  - 1차: GitHub Gist API(인증 불필요) 한 번으로 files["gonibot-prices.json"]["content"]를 꺼낸다
- *         — raw CDN 404·캐시 지연을 피한다. 2차 폴백: raw Gist URL 직접 GET.
- *  - 받은 원문은 PSRAM 8KB 버퍼 2개(현재/수신)를 번갈아 쓰며, gpt-4o-mini 시스템 프롬프트에
+ *         — raw CDN 404·캐시 지연을 피한다. 2차 폴백: raw Gist URL 직접 GET (둘 다 PRICES_BODY_MAX=64KB 상한).
+ *  - 받은 원문은 PSRAM 64KB 버퍼 2개(현재/수신)를 번갈아 쓰며, gpt-4o-mini 시스템 프롬프트에
  *    원문 그대로 들어간다(audio.c). SD카드가 마운트돼 있으면 /sdcard/gonibot_prices.json에 백업한다. */
-static char *s_prices_cur = NULL; /* 최신 원문 (PSRAM 8KB) */
-static char *s_prices_new = NULL; /* 받는 중 버퍼 (PSRAM 8KB) */
-static char *s_prices_api = NULL; /* Gist API 응답 전체 (PSRAM 48KB) */
+static char *s_prices_cur = NULL; /* 최신 원문 (PSRAM 64KB) */
+static char *s_prices_new = NULL; /* 받는 중 버퍼 (PSRAM 64KB) */
+static char *s_prices_api = NULL; /* Gist API 응답 전체 (PSRAM 128KB) */
 static size_t s_prices_len = 0;
 static prices_info_t s_pinfo;
 static bool s_prices_sd_tried = false;
@@ -447,10 +450,14 @@ static bool prices_have_data(void)
     return s_pinfo.valid;
 }
 
-/* JSON에서 updated 시각 / 매입 개수 / 납품 개수만 뽑는다.
+/* JSON에서 updated 시각 / 매입 개수 / 납품 개수 / 납품장부 건수만 뽑는다.
  * v0.7.0 압축 스키마: {"u":"12-19 10:55","p":[[품명,원/kg,입고일]..],"d":[[거래처,품목,납품단가,원가,마진율]..],"s":{...}}
+ * v0.9.0 시트 4곳 전체 스키마: p는 품목별 객체 배열(n,v,o,st,lp,pp,ld,cnt,w,avg_w,box_kg), d는 6칸 배열,
+ *        dl은 11~12월 납품장부 [날짜,거래처,품목,kg,단가,금액,계산서상태,발행일,입금상태,비고] 배열, s.j·s.g는 {tot,days,avg,...,rows}.
+ * v0.9.0: dl(납품장부) 건수도 센다 — 구 1.5KB 스키마에는 dl이 없으므로 없으면 0(하위 호환 100%).
  * (예전 긴 스키마 updated/purchase/delivery도 함께 받아 준다) */
-static bool prices_parse_meta(const char *json, char *updated, size_t updated_len, int *purchase, int *delivery)
+static bool prices_parse_meta(const char *json, char *updated, size_t updated_len, int *purchase, int *delivery,
+                              int *delivery_log)
 {
     cJSON *root = cJSON_Parse(json);
     if (root == NULL) {
@@ -461,6 +468,9 @@ static bool prices_parse_meta(const char *json, char *updated, size_t updated_le
     }
     *purchase = 0;
     *delivery = 0;
+    if (delivery_log != NULL) {
+        *delivery_log = 0;
+    }
     const cJSON *ju = cJSON_GetObjectItemCaseSensitive(root, "u");
     if (!cJSON_IsString(ju)) {
         ju = cJSON_GetObjectItemCaseSensitive(root, "updated");
@@ -475,6 +485,14 @@ static bool prices_parse_meta(const char *json, char *updated, size_t updated_le
     const cJSON *jd = cJSON_GetObjectItemCaseSensitive(root, "d");
     if (!cJSON_IsArray(jd)) {
         jd = cJSON_GetObjectItemCaseSensitive(root, "delivery");
+    }
+    /* v0.9.0: 11~12월 납품장부 전체 건수 — 없으면 0 (구 스키마) */
+    const cJSON *jdl = cJSON_GetObjectItemCaseSensitive(root, "dl");
+    if (cJSON_IsArray(jdl) && delivery_log != NULL) {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, jdl) {
+            (*delivery_log)++;
+        }
     }
     bool ok = false;
     if (cJSON_IsArray(jp) && cJSON_IsArray(jd)) {
@@ -611,7 +629,8 @@ static bool prices_load_sd(void)
     char upd[24] = "";
     int pc = 0;
     int dc = 0;
-    if (!prices_parse_meta(s_prices_cur, upd, sizeof(upd), &pc, &dc)) {
+    int dlc = 0;
+    if (!prices_parse_meta(s_prices_cur, upd, sizeof(upd), &pc, &dc, &dlc)) {
         return false;
     }
     if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
@@ -622,11 +641,13 @@ static bool prices_load_sd(void)
         snprintf(s_pinfo.updated, sizeof(s_pinfo.updated), "%s", upd);
         s_pinfo.purchase_count = pc;
         s_pinfo.delivery_count = dc;
+        s_pinfo.delivery_log_count = dlc;
         snprintf(s_pinfo.error, sizeof(s_pinfo.error), "SD 백업");
         s_prices_len = n;
         xSemaphoreGive(s_mtx);
     }
-    ESP_LOGI(TAG, "시세 SD 백업 불러옴: 매입 %d개 · 납품 %d개 (%s)", pc, dc, upd);
+    ESP_LOGI(TAG, "시세 SD 백업 불러옴: 매입 %d개 · 납품 %d개 · 납품장부 %d건 (%s, %u바이트)", pc, dc, dlc, upd,
+             (unsigned)n);
     return true;
 }
 
@@ -942,7 +963,8 @@ static bool fetch_prices_once(void)
     char upd[24] = "";
     int pc = 0;
     int dc = 0;
-    if (!prices_parse_meta(s_prices_new, upd, sizeof(upd), &pc, &dc)) {
+    int dlc = 0;
+    if (!prices_parse_meta(s_prices_new, upd, sizeof(upd), &pc, &dc, &dlc)) {
         snprintf(errmsg, sizeof(errmsg), "JSON 해석 실패");
         goto done;
     }
@@ -961,6 +983,7 @@ static bool fetch_prices_once(void)
         snprintf(s_pinfo.updated, sizeof(s_pinfo.updated), "%s", upd);
         s_pinfo.purchase_count = pc;
         s_pinfo.delivery_count = dc;
+        s_pinfo.delivery_log_count = dlc;
         xSemaphoreGive(s_mtx);
     }
     sd_ok = prices_save_sd(s_prices_cur, (size_t)len);
@@ -968,7 +991,7 @@ static bool fetch_prices_once(void)
         s_pinfo.on_sd = sd_ok;
         xSemaphoreGive(s_mtx);
     }
-    ESP_LOGI(TAG, "시세 갱신: 매입 %d개 · 납품 %d개 (%s, %d바이트)%s", pc, dc, upd, len,
+    ESP_LOGI(TAG, "시세 갱신: 매입 %d개 · 납품 %d개 · 납품장부 %d건 (%s, %d바이트)%s", pc, dc, dlc, upd, len,
              sd_ok ? " · SD 백업" : "");
     return true;
 

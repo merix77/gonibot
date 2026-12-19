@@ -34,13 +34,15 @@ static const char *TAG = "audio";
 #define STT_RESP_MAX     2048
 /* v0.6.5: 즉석 음성 비서 시스템 프롬프트(현재 한국 시각 + 알람 태그 규칙 포함) 최대 바이트.
  *        PSRAM 힙(s_chat_sys)에 잡는다 — voice 태스크 스택에 두지 않는다.
- * v0.7.0: 최신 gonibot-prices.json 원문(약 7.6KB)과 마감·납품 상태 요약이 붙어 4,096 → 20,480B. */
-#define CHAT_SYS_MAX     20480
+ * v0.7.0: 최신 gonibot-prices.json 원문과 마감·납품 상태 요약이 붙어 4,096 → 20,480B.
+ * v0.9.0: 시트 4곳 전체 JSON(64KB 이내)이 통째로 들어가도록 20,480 → 65,536B (PSRAM 힙). */
+#define CHAT_SYS_MAX     65536
 /* v0.5.0: 즉석 음성 비서(chat completions) 요청/응답 버퍼 (PSRAM 힙)
  * v0.6.4: 연속 대화 히스토리를 messages에 넣으므로 요청 버퍼를 4,096 → 8,192B로 늘렸다.
  * v0.6.5: 시스템 프롬프트에 알람 규칙·현재 시각이 들어가 8,192 → 10,240B (여전히 PSRAM 힙).
- * v0.7.0: 시스템 프롬프트에 시세 JSON(이스케이프 포함 약 8.5KB)이 들어가 10,240 → 32,768B. */
-#define CHAT_BODY_MAX    32768
+ * v0.7.0: 시스템 프롬프트에 시세 JSON(이스케이프 포함 약 8.5KB)이 들어가 10,240 → 32,768B.
+ * v0.9.0: 시트 4곳 전체 JSON(60KB까지, 따옴표 이스케이프로 늘어남)이 들어가도록 32,768 → 98,304B (여전히 PSRAM 힙). */
+#define CHAT_BODY_MAX    98304
 #define CHAT_RESP_MAX    4096
 /* v0.6.4: 최근 대화 히스토리 (user/assistant 메시지 최대 6개 = 3번 주고받음, PSRAM 힙) */
 #define CHAT_HIST_MAX    6
@@ -70,9 +72,9 @@ static int16_t *s_tone_buf = NULL;  /* 효과음 PCM 버퍼 (4,096B) */
 static char *s_tts_body = NULL;     /* TTS 요청 JSON (1,800B) */
 static char *s_stt_prefix = NULL;   /* STT multipart 머리말 (384B) */
 static char *s_stt_resp = NULL;     /* STT 응답 JSON (2,048B) */
-static char *s_chat_body = NULL;    /* v0.5.0: Chat 요청 JSON (10,240B) */
+static char *s_chat_body = NULL;    /* v0.5.0: Chat 요청 JSON (v0.9.0: 98,304B, PSRAM) */
 static char *s_chat_resp = NULL;    /* v0.5.0: Chat 응답 JSON (4,096B) */
-static char *s_chat_sys = NULL;     /* v0.6.5: 시스템 프롬프트 + 현재 한국 시각 + 알람 태그 규칙 (4,096B) */
+static char *s_chat_sys = NULL;     /* v0.6.5: 시스템 프롬프트 + 현재 한국 시각 + 알람 태그 규칙 (v0.9.0: 65,536B, PSRAM) */
 static status_snapshot_t *s_chat_st = NULL; /* v0.7.0: 상태 요약용 스냅샷 버퍼 (PSRAM, 1.8KB — 스택에 두지 않는다) */
 
 /* v0.6.4: 대화 맥락 — 최근 user/assistant 메시지를 고리 모양으로 보관한다 (PSRAM 힙).
@@ -1304,7 +1306,7 @@ done:
  *  → 원가 대비 수익률, '즉, ○○ 팔면 △△원 남고, 판매가 기준 마진율은 약 □%' 요약)을
  *  시스템 프롬프트에 넣어 둔다. 스피커로 읽을 답이라 마크다운·목록·기호를 쓰지 말라고 지시한다.
  *
- *  요청·응답 버퍼(s_chat_body/s_chat_resp 각 4KB)는 PSRAM 힙에 있다 — voice 태스크(10KB) 스택을 아낀다. */
+ *  요청·응답 버퍼(s_chat_body/s_chat_resp)는 PSRAM 힙에 있다 — voice 태스크(10KB) 스택을 아낀다. */
 static const char CHAT_SYSTEM_KO[] =
     "너는 공릉동 정육점 제일축산 사장님을 돕는 한국어 음성 비서다. "
     "답은 스피커로 읽어 주니 항상 2~3문장 이내로 짧고 또박또박 말하듯 답한다. "
@@ -1386,13 +1388,25 @@ static void chat_sys_append_data(char *buf, int cap, int *len)
     const char *pj = status_client_prices_json(&pj_len);
     if (pj != NULL && pj_len > 0) {
         chat_sys_append(buf, cap, len,
-                        "최신 매입·납품·매출 데이터(JSON, 기준 시각 u). 스키마: u=업데이트 시각. "
-                        "p=최신 매입단가 배열 [품명, 원/kg, 최근입고일]. "
-                        "d=활성 거래처 납품단가 배열 [거래처, 품목, 납품단가(원/kg), 대외비 원가(원/kg), 판매가 기준 마진율] — 원가·마진율이 null이면 대외비에 없음, 사골 15000은 건당 가격. "
-                        "s=매출 요약: s.j=제일축산 소매 [12월 누적 원, 입력일수, 일평균 원, 월목표 원, 목표달성률 퍼센트, {일:매출 원}], "
-                        "s.g=곤이네 가맥집 [12월 누적 원, 입력일수, 일평균 원, {일:매출 원}], s.dm=12월 납품 별도 매출 합계(원). "
-                        "s.dm은 납품 매출이고 s.j·s.g 소매 매출과 절대 섞지 않는다. 아래 JSON 원문: ");
+                        "v0.9.0: 최신 데이터는 구글 시트 4곳(매입원장·통합 납품/계산서·제일축산 일일매출·곤이네 가맥집 일일매출)의 전체 JSON이다. 스키마: u=기준 시각. "
+                        "p=매입원장 품목별 요약 배열 — 각 항목 {n 품명, v 거래처, o 원산지, st 보관상태(null일 수 있음), lp 최신단가(원/kg), pp 직전단가, ld 최근입고일, cnt 입고건수, w 최근 입고중량 kg 배열, avg_w 평균중량 kg, box_kg 추정 1박스 평균 kg(null이면 추정 불가)}. "
+                        "d=활성 거래처별 납품단가 배열 [거래처, 품목, 납품단가(원/kg), 대외비 원가(원/kg), 판매가 기준 마진율(퍼센트 숫자), 작업내용/비고] — 원가·마진율이 null이면 대외비에 없음, 사골 15000은 건당 가격. "
+                        "dl=11~12월 납품장부 전체 배열 [날짜, 거래처, 품목, kg, 단가, 금액, 계산서상태, 발행일, 입금상태, 비고] — 상태 칸은 null일 수 있음. "
+                        "s.j=제일축산 소매 매출 {tot 12월 누적 원, days 입력일수, avg 일평균 원, goal 월목표 원, pct 목표달성률 퍼센트, nov 11월 합계 원, rows 11~12월 일별 [날짜, 카드, 현금, 온누리, 상품권, 서울페이, 제로페이, 계좌입금, 합계]}. "
+                        "s.g=곤이네 가맥집 매출 {tot 12월 누적 원, days 입력일수, avg 일평균 원, nov 11월 합계 원, rows 11~12월 일별 [날짜, 카드, 현금, 합계]}. "
+                        "s.j·s.g의 rows에서 합계 칸에는 드물게 '기타'(카드·QR) 금액이 합계에만 포함될 수 있으니 결제수단을 합칠 때는 합계 숫자를 우선 신뢰한다. "
+                        "s.dm=12월 납품 별도 매출 합계(원), s.dm_nov=11월 납품 별도 매출 합계(원). "
+                        "s.dm·s.dm_nov는 납품 매출이고 s.j·s.g 소매 매출과 절대 섞지 않는다. "
+                        "예전 1.5KB 형식(p=[품명, 원/kg, 입고일], d 5칸, s.j·s.g 배열, s.dm만 있음)일 수도 있으니 모양에 맞춰 읽는다. "
+                        "v0.9.0 규칙: 매입가·이전 단가·입고 중량·박스당 평균 kg·거래처별 납품단가·원가·마진(1근=600g)·지난 납품 이력·계산서/입금 상태·일별 매출·결제수단 질문은 [PICKLE]로 넘기지 말고 이 JSON에서 직접 계산해 답한다. "
+                        "합계·평균·마진율은 JSON 값을 직접 더하고 나눠 계산한다. "
+                        "정말 JSON 안에 그 품목이나 날짜가 없을 때만 '시트 데이터에 없어요'라고 말한다. "
+                        "짧고 또박또박 2~3문장 구어체로 답한다. 아래 JSON 원문: ");
         chat_sys_append(buf, cap, len, "%s", pj);
+        if (*len >= cap - 1) {
+            ESP_LOGW(TAG, "시스템 프롬프트 잘림: 시세 JSON %u바이트가 %d바이트 프롬프트에 다 들어가지 않음",
+                     (unsigned)pj_len, cap - 1);
+        }
     } else {
         chat_sys_append(buf, cap, len,
                         "최신 매입·납품·매출 데이터는 아직 받지 못했다. 매입가·마진·매출 질문에는 데이터가 아직 안 들어왔다고 사실대로 답한다.");

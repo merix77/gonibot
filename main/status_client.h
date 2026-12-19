@@ -88,10 +88,11 @@ void status_client_get_ntfy_topic_info(char *effective, size_t eff_len, char *so
 /* NVS 오버라이드 저장. "" 또는 NULL이면 오버라이드 삭제(Gist 값 사용). 형식이 틀리면 false */
 bool status_client_set_ntfy_topic(const char *topic);
 
-/* v0.7.0 — 비공개 Gist gonibot-prices.json (초경량 압축 스키마 약 1.5KB: 매입가·납품단가·마진·매출 요약)
+/* v0.7.0 — 비공개 Gist gonibot-prices.json (매입가·납품단가·마진·매출 데이터)
+ *  v0.9.0: 시트 4곳 전체 JSON(64KB 이내) — 구 1.5KB 압축 스키마와 함께 받는다(하위 호환).
  *  같은 폴링 태스크가 5분마다(부팅 직후·[지금 새로고침] 시) 함께 받는다.
  *  1차 GitHub Gist API(files["gonibot-prices.json"]["content"]) → 실패 시 raw Gist URL 폴백.
- *  받은 원문은 PSRAM 8KB 버퍼에 두고 SD카드(/sdcard)가 마운트돼 있으면 /sdcard/gonibot_prices.json에 백업한다. */
+ *  받은 원문은 PSRAM 64KB 버퍼에 두고 SD카드(/sdcard)가 마운트돼 있으면 /sdcard/gonibot_prices.json에 백업한다. */
 typedef struct {
     bool valid;          /* 한 번이라도 정상 JSON을 받았는지 (SD 백업 포함) */
     bool last_ok;        /* 마지막 Gist 요청 성공 여부 */
@@ -101,6 +102,7 @@ typedef struct {
     char updated[24];    /* JSON의 기준 시각 u (예: "12-19 10:55") */
     int purchase_count;  /* p(매입) 배열 개수 */
     int delivery_count;  /* d(납품) 배열 개수 */
+    int delivery_log_count; /* v0.9.0: dl(11~12월 납품장부) 배열 개수 — 구 스키마에는 없어 0 */
     char error[64];      /* 마지막 실패 사유 (성공하면 "") */
 } prices_info_t;
 
