@@ -117,6 +117,12 @@ static volatile bool s_conv_cancel = false;
 static int64_t s_conv_last_us = 0;
 static bool s_conv_hist_clear = true;
 
+/* v0.8.0: 답변 TTS 바지-인(말하는 중 즉시 끊기) 상태
+ *  s_tts_playing — 답변 TTS 재생 중(큰 눈 터치·PWR·녹음 버튼으로 끊을 수 있다)
+ *  s_tts_abort   — 끊기 요청 플래그(audio_play_abort_set으로 audio.c 재생 루프에도 넘긴다) */
+static volatile bool s_tts_playing = false;
+static volatile bool s_tts_abort = false;
+
 static bool do_briefing(void);                  /* v0.6.4: 성공 여부를 돌려준다 */
 static void conversation_followup_loop(int turn); /* v0.6.4: TTS 뒤 자동 후속 청취 */
 static void do_alarm_ring(int slot);              /* v0.6.5: 보드 자체 알람 울림 */
@@ -1062,6 +1068,249 @@ static bool is_end_intent(const char *text)
     return false;
 }
 
+/* v0.8.0: Whisper 결과가 말이 끝나지 않은 미완성 문장인지.
+ *  - 말끝이 "..." / "…" / "," / "—" 로 끝나면 미완성
+ *  - 마지막 낱말(문장부호·공백을 뗀 뒤)이 "음", "어", "그", "저기", "잠깐", "잠깐만", "그러니까", "그니까",
+ *    "근데", "그런데", "그리고", "있잖아", "아니", "말이야" 이면 미완성 (앞이 공백·문장 시작일 때만) */
+static bool is_incomplete_utterance(const char *text)
+{
+    if (text == NULL) {
+        return false;
+    }
+    const char *s = text;
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') {
+        s++;
+    }
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\n' || s[len - 1] == '\r')) {
+        len--;
+    }
+    if (len == 0) {
+        return false;
+    }
+    /* 말끝이 말줄임표·쉼표·줄표면 아직 문장이 안 끝난 것이다 (UTF-8 "…" E2 80 A6, "—" E2 80 94) */
+    if (len >= 3 && (memcmp(s + len - 3, "...", 3) == 0 ||
+                     memcmp(s + len - 3, "\xE2\x80\xA6", 3) == 0 ||
+                     memcmp(s + len - 3, "\xE2\x80\x94", 3) == 0)) {
+        return true;
+    }
+    if (s[len - 1] == ',') {
+        return true;
+    }
+    /* 끝 문장부호를 떼고 마지막 낱말을 본다 */
+    while (len > 0) {
+        const char c = s[len - 1];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '.' || c == ',' || c == '!' ||
+            c == '?' || c == '~') {
+            len--;
+        } else if (len >= 3 && (memcmp(s + len - 3, "\xE2\x80\xA6", 3) == 0 ||
+                                memcmp(s + len - 3, "\xE2\x80\x94", 3) == 0)) {
+            len -= 3;
+        } else {
+            break;
+        }
+    }
+    if (len == 0) {
+        return false;
+    }
+    static const char *const fillers[] = {"잠깐만", "그러니까", "있잖아", "그런데", "그니까", "말이야",
+                                          "잠깐", "저기", "근데", "그리고", "음", "어", "그", "아니"};
+    for (size_t i = 0; i < sizeof(fillers) / sizeof(fillers[0]); i++) {
+        const size_t fl = strlen(fillers[i]);
+        if (len >= fl && memcmp(s + len - fl, fillers[i], fl) == 0) {
+            if (len == fl) {
+                return true;
+            }
+            /* 낱말 경계: 앞이 문자열 시작이거나 공백/문장부호여야 한다 ("먹었어"의 "어"는 제외) */
+            const char prev = s[len - fl - 1];
+            if (prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' || prev == ',' || prev == '.' ||
+                prev == '!' || prev == '?' || prev == '~') {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* v0.8.0: 미완성 문장이면 "계속 말씀하세요"로 짧게 이어 들어 앞 텍스트 뒤에 공백으로 붙인다.
+ *  성공(이어 들음)이면 true, PWR 등으로 취소되면 *cancelled=true. */
+static bool relisten_append(char *text, size_t cap, bool *cancelled)
+{
+    if (s_rec_buf == NULL || !oai_key_is_set()) {
+        return false;
+    }
+    ui_voice_listen(true, "계속 말씀하세요");
+    ui_post_note("계속 말씀하세요");
+    st_set_state("recording", true);
+    s_recording = true;
+    s_conv_listening = true;
+    s_conv_cancel = false;
+    st_set_record_sec(0);
+
+    bool cancel = false;
+    bool speech = false;
+    int peak = 0;
+    const int samples = capture_pcm(VOICE_WAKE_REC_SEC, true, CONV_LISTEN_WAIT_MS, &cancel, &speech, &peak);
+    s_recording = false;
+    s_conv_listening = false;
+    st_set_record_sec(0);
+    st_set_state("idle", false);
+    if (s_conv_cancel) {
+        s_conv_cancel = false;
+        cancel = true;
+    }
+    if (cancel) {
+        if (cancelled != NULL) {
+            *cancelled = true;
+        }
+        return false;
+    }
+    if (samples <= 0 || peak < VOICE_STT_MIN_PEAK) {
+        return false;
+    }
+
+    wav_write_header(s_rec_buf, (uint32_t)samples * 2);
+    const size_t wav_len = 44 + (size_t)samples * 2;
+    char more[MEMO_TEXT_MAX] = "";
+    char err[128] = "";
+    st_set_state("transcribing", false);
+    ui_voice_listen(true, "생각 중");
+    ui_post_note("음성 변환 중");
+    if (!audio_stt_wav(s_rec_buf, wav_len, more, sizeof(more), err, sizeof(err), STT_PROMPT_KO)) {
+        st_set_error(err[0] != '\0' ? err : "음성 변환 실패");
+        return false;
+    }
+    if (more[0] == '\0' || stt_is_hallucination(more) || stt_is_prompt_echo(more)) {
+        return false;
+    }
+    size_t cur = strlen(text);
+    const size_t add = strlen(more);
+    if (cur + 1 + add < cap) {
+        if (cur > 0) {
+            text[cur++] = ' ';
+        }
+        memcpy(text + cur, more, add + 1);
+    }
+    ESP_LOGI(TAG, "미완성 문장 이어 받음: \"%.160s\"", text);
+    return true;
+}
+
+/* v0.8.0: 미완성 문장이면 최대 2회까지만 이어 듣는다. */
+static void relisten_if_incomplete(char *text, size_t cap, bool *cancelled)
+{
+    if (cancelled != NULL) {
+        *cancelled = false;
+    }
+    for (int tries = 0; tries < 2; tries++) {
+        if (!is_incomplete_utterance(text)) {
+            break;
+        }
+        bool cancel = false;
+        if (!relisten_append(text, cap, &cancel)) {
+            if (cancel && cancelled != NULL) {
+                *cancelled = true;
+            }
+            break;
+        }
+        st_set_text(text);
+        st_set_heard(text, false);
+    }
+}
+
+/* v0.8.0: 말하는 중 즉시 끊기(바지-인) — 큰 눈 화면 터치(ui.c)·PWR·녹음 버튼이 부른다.
+ *  답변 TTS 재생 중이면 중단 플래그를 세우고 true. 재생 중이 아니면 아무 일도 안 한다(false). */
+bool voice_tts_abort(void)
+{
+    if (!s_tts_playing) {
+        return false;
+    }
+    s_tts_abort = true;
+    return true;
+}
+
+/* v0.8.0: 답변 첫 문장 끝(. ! ? 또는 줄바꿈) 위치 — 나머지 시작 인덱스. 0이면 분할 안 함. */
+static size_t sentence_split_pos(const char *text)
+{
+    if (text == NULL) {
+        return 0;
+    }
+    const size_t n = strlen(text);
+    if (n < 16) {
+        return 0; /* 아주 짧은 답변은 기존처럼 한 번에 재생 */
+    }
+    for (size_t i = 0; i < n; i++) {
+        const char c = text[i];
+        if (c == '.' || c == '!' || c == '?') {
+            size_t j = i + 1;
+            while (j < n && (text[j] == '.' || text[j] == '!' || text[j] == '?')) {
+                j++;
+            }
+            if (j < n && (text[j] == ' ' || text[j] == '\n' || text[j] == '\t')) {
+                size_t k = j;
+                while (k < n && (text[k] == ' ' || text[k] == '\n' || text[k] == '\t')) {
+                    k++;
+                }
+                if (k >= n) {
+                    return 0; /* 끝 문장부호 뒤가 공백뿐이면 나눌 나머지가 없다 */
+                }
+                /* 첫 문장이 너무 짧으면(예: "네. ") 다음 문장 끝까지 합쳐서 첫 재생 */
+                if (i >= 8 && (n - k) >= 6) {
+                    return k;
+                }
+                i = j - 1; /* 다음 문장 끝을 계속 찾는다 */
+                continue;
+            }
+        } else if (c == '\n') {
+            size_t k = i + 1;
+            while (k < n && (text[k] == ' ' || text[k] == '\n' || text[k] == '\t')) {
+                k++;
+            }
+            if (k < n && i >= 8 && (n - k) >= 6) {
+                return k;
+            }
+        }
+    }
+    return 0;
+}
+
+/* v0.8.0: 답변 TTS를 첫 문장 → 나머지로 나눠 첫 문장을 먼저 들려준다.
+ *  재생 중 바지-인(터치·PWR·녹음 버튼)이 오면 현재/남은 문장을 바로 멈춘다.
+ *  반환 true = 정상 재생(또는 사용자가 끊음), false = 재생 실패. *aborted_out = 사용자가 끊음. */
+static bool speak_answer(char *text, bool *aborted_out)
+{
+    if (aborted_out != NULL) {
+        *aborted_out = false;
+    }
+    s_tts_abort = false;
+    s_tts_playing = true;
+    audio_play_abort_set(&s_tts_abort);
+
+    bool ok;
+    const size_t split = sentence_split_pos(text);
+    if (split == 0) {
+        ok = audio_tts_speak(text);
+    } else {
+        const char saved = text[split];
+        text[split] = '\0';
+        ok = audio_tts_speak(text);
+        text[split] = saved;
+        if (ok && !s_tts_abort) {
+            ok = audio_tts_speak(text + split);
+        }
+    }
+    const bool aborted = s_tts_abort;
+    s_tts_playing = false;
+    audio_play_abort_set(NULL);
+    if (aborted_out != NULL) {
+        *aborted_out = aborted;
+    }
+    if (aborted) {
+        ESP_LOGI(TAG, "답변 재생 바지-인 — 말하는 중 즉시 끊김");
+        return true;
+    }
+    return ok;
+}
+
 /* 새 "아리야" 대화 시작 때 — 지난 대화에서 3분 이상 지났거나 명시적으로 끝났으면 히스토리를 비운다. */
 static void conv_history_prepare(void)
 {
@@ -1154,6 +1403,15 @@ static void conversation_followup_loop(int turn)
         st_set_text(text);
         st_set_heard(text, false);
 
+        /* v0.8.0: 미완성 문장(연결어·추임새로 끝남)이면 "계속 말씀하세요"로 최대 2번 이어 들어 붙인다 */
+        bool relisten_cancelled = false;
+        relisten_if_incomplete(text, sizeof(text), &relisten_cancelled);
+        if (relisten_cancelled) {
+            s_conv_cancel = false;
+            ESP_LOGI(TAG, "후속 청취 이어 듣기 취소(PWR 등) → 대화 종료");
+            return; /* 시계 복귀는 PWR 쪽이 이미 처리했다 */
+        }
+
         if (is_end_intent(text)) {
             ESP_LOGI(TAG, "대화 종료 의사: \"%s\"", text);
             conv_history_reset();
@@ -1197,13 +1455,22 @@ static void conversation_followup_loop(int turn)
         st_set_error("");
         st_set_state("playing", false);
         ui_voice_qa(text, answer, 120000);
-        const bool spoke = audio_tts_speak(answer);
+        bool aborted = false;
+        const bool spoke = speak_answer(answer, &aborted);
         st_set_state("idle", false);
         if (!spoke) {
             st_set_error(audio_last_error());
             ui_post_note("답변 소리 재생 실패");
             ui_voice_qa(text, answer, 4000);
             return;
+        }
+        if (aborted) {
+            /* v0.8.0: 말하는 중 터치·PWR로 끊음 — 남은 문장을 버리고 바로 다음 질문을 듣는다 */
+            ui_post_note("말하는 중 끊음");
+            ESP_LOGI(TAG, "연속 답변 %d턴 바지-인 — 다음 질문 청취", turn);
+            sd_log("CHAT", "후속%d Q \"%.50s\" → 말하는 중 끊음", turn, text);
+            turn++;
+            continue;
         }
         ui_post_note("답변 완료");
         ESP_LOGI(TAG, "연속 답변 %d턴: \"%.120s\"", turn, answer);
@@ -1332,6 +1599,17 @@ static void do_record_cmd(int max_sec, bool from_wake)
     st_set_record_sec(0);
     st_set_state("idle", false);
 
+    /* v0.8.0: 말끝이 추임새·연결어로 끝난 미완성 문장이면 "계속 말씀하세요"로 최대 2번 이어 들어
+     * 앞 텍스트에 이어 붙인다. 이어 들은 결과는 한 문장처럼 gpt-4o-mini로 보낸다. */
+    bool relisten_cancelled = false;
+    if (from_wake && text[0] != '\0' && oai_key_is_set()) {
+        relisten_if_incomplete(text, sizeof(text), &relisten_cancelled);
+        if (relisten_cancelled) {
+            ESP_LOGI(TAG, "이어 듣기 취소(PWR 등) → 대화 종료");
+            return; /* 시계 복귀는 PWR 쪽이 이미 처리했다 */
+        }
+    }
+
     /* v0.6.4: "아리야" 뒤 "브리핑"을 말하면(설정·변경 같은 다른 작업이 아니면) gpt-4o-mini나
      * 피클로 보내지 않고 바로 보드 안의 오늘 브리핑(briefing_text / briefing_audio_url)을 재생한다.
      * BRIEF_AUTOPLAY는 0 그대로다 — 새 브리핑이 와도 혼자 낭독하지 않고 이 음성 명령·웹 버튼으로만 듣는다. */
@@ -1373,18 +1651,26 @@ static void do_record_cmd(int max_sec, bool from_wake)
             st_set_answer(answer);
             st_set_error("");
             st_set_state("playing", false);
-            /* 답을 화면에 띄운 채 TTS로 읽어 준다. 말하는 동안 화면 유지를 위해 긴 hold. */
+            /* 답을 화면에 띄운 채 TTS로 읽어 준다. 말하는 동안 화면 유지를 위해 긴 hold.
+             * v0.8.0: 첫 문장을 먼저 들려주고 남은 문장을 이어 재생. 재생 중 터치·PWR로 끊으면 바로 다음 질문 청취. */
             ui_voice_qa(text, answer, 120000);
-            const bool spoke = audio_tts_speak(answer);
+            bool aborted = false;
+            const bool spoke = speak_answer(answer, &aborted);
             st_set_state("idle", false);
             if (!spoke) {
                 st_set_error(audio_last_error());
                 ui_post_note("답변 소리 재생 실패");
                 ui_voice_qa(text, answer, 4000);
             } else {
-                ui_post_note("답변 완료");
-                ESP_LOGI(TAG, "즉석 답변: \"%.120s\" (TTS ok)", answer);
-                sd_log("CHAT", "Q \"%.50s\" → A \"%.70s\"", text, answer);
+                if (aborted) {
+                    ui_post_note("말하는 중 끊음");
+                    ESP_LOGI(TAG, "즉석 답변 바지-인: \"%.80s\" — 다음 질문 청취", text);
+                    sd_log("CHAT", "Q \"%.50s\" → 말하는 중 끊음", text);
+                } else {
+                    ui_post_note("답변 완료");
+                    ESP_LOGI(TAG, "즉석 답변: \"%.120s\" (TTS ok)", answer);
+                    sd_log("CHAT", "Q \"%.50s\" → A \"%.70s\"", text, answer);
+                }
                 /* v0.6.4: 바로 시계로 돌아가지 않고 후속 말을 짧게 기다리며 직접 들어 준다 */
                 conversation_followup_loop(2);
             }
@@ -1838,6 +2124,11 @@ static void pwr_back_to_clock(const char *source)
         ESP_LOGI(TAG, "PWR 짧게 누름(%s) → 알람 끄기", source);
         return;
     }
+    /* v0.8.0: 답변을 말하는 중이면 PWR 짧은 누름은 즉시 끊기(바지-인) — 시계로 돌아가지 않고 다음 질문 청취 */
+    if (voice_tts_abort()) {
+        ESP_LOGI(TAG, "PWR 짧게 누름(%s) → 말하는 중 재생 중단", source);
+        return;
+    }
     if (s_conv_listening) {
         s_conv_cancel = true;
         if (ui_return_to_clock()) {
@@ -1972,6 +2263,9 @@ static void key_task(void *arg)
                     alarm_ring_stop();
                     ui_return_to_clock();
                     ESP_LOGI(TAG, "%s 길게 누름 → 알람 끄기", b->name);
+                } else if (voice_tts_abort()) {
+                    /* v0.8.0: 답변을 말하는 중이면 녹음 버튼(+/KEY 길게)은 즉시 끊기(바지-인) */
+                    ESP_LOGI(TAG, "%s 길게 누름 → 말하는 중 재생 중단", b->name);
                 } else {
                     ESP_LOGI(TAG, "%s 길게 누름 → 녹음 시작/중지", b->name);
                     send_cmd(CMD_KEY_PRESS, 0);

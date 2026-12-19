@@ -50,6 +50,9 @@ void voice_init(void);
 void voice_get_status(voice_status_t *out);
 /* v0.4.14: 녹음·변환·재생(브리핑 포함) 중인지 가벼운 상태 읽기 — KITT 스캐너 활성 판정용 */
 bool voice_is_active(void);
+/* v0.8.0: 답변을 말하는 중 즉시 끊기(바지-인) — 큰 눈 화면 터치(ui.c)·PWR·녹음 버튼이 부른다.
+ *  재생 중이면 중단 플래그를 세우고 true, 재생 중이 아니면 false. */
+bool voice_tts_abort(void);
 /* v0.6.7: 실시간 마이크 레벨 0~100 (호출어 감시·녹음 루프가 이미 읽은 PCM의 RMS를 어택/릴리즈 스무딩해
  *  atomic으로 노출). 새 마이크 스트림을 열지 않는다. 400ms 넘게 갱신이 없으면(마이크 닫힘·재생 중) 0. */
 int voice_get_mic_level(void);

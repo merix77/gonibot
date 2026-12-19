@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.7.1</div>
+    <div class="tag" id="ver">v0.8.0</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.8.0 — 대화 끊김 개선 통합 (VAD 2.8초·30ms 피크 · 미완성 문장 이어 듣기 · 첫 문장 먼저 말하기 · 말하는 중 끊기)</h2>
+    <ul>
+      <li><b>말 끊김 개선 (VAD)</b>: 발화 뒤 침묵 종료를 <b>1.5초 → 2.8초</b>(<code>VOICE_END_SILENCE_MS</code>)로 늘리고, 30ms 서브프레임 피크(<code>max_sub_rms</code>)가 살아 있으면 침묵으로 세지 않습니다.</li>
+      <li><b>미완성 문장 이어 듣기</b>: Whisper 결과가 “음”, “어”, “그러니까”, “잠깐”, “근데”, “말이야” 같은 추임새·연결어나 <code>...</code>·<code>,</code>·<code>—</code>로 끝나면 “생각 중” 대신 <b>“계속 말씀하세요”</b>로 최대 2번 이어 들어 한 문장으로 합쳐 보냅니다.</li>
+      <li><b>첫 문장 먼저 말하기</b>: 답변 2~3문장을 통째로 기다리지 않고 첫 문장 끝에서 나눠 <b>첫 문장을 먼저 재생</b>한 뒤 남은 문장을 이어 재생합니다.</li>
+      <li><b>말하는 중 즉시 끊기(바지-인)</b>: 답변을 말하는 중 <b>큰 눈 화면 터치 · PWR 버튼 · 녹음 버튼(+/KEY 길게)</b>으로 현재/남은 문장을 바로 멈추고 다음 질문 청취로 돌아갑니다.</li>
+      <li>수정은 <code>main/voice.c</code> 중심 + <code>main/ui.c</code> 터치 한 줄·<code>main/voice.h</code>입니다. v0.7.0의 매입가·납품단가·마진·매출 음성 응답, v0.6.9의 30ms 게이지, v0.6.6 SD카드 4종·알람 테두리, v0.6.5 자체 알람·타이머, v0.6.4 브리핑·연속 대화, v0.6.3 PWR 복귀·KITT·gonibot.local, v0.6.2 물리 버튼 볼륨, v0.6.1 한글 폰트는 그대로입니다.</li>
     </ul>
   </div>
 
@@ -276,7 +287,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.7.1 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.8.0 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

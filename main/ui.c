@@ -205,6 +205,8 @@ static void screen_pressed_cb(lv_event_t *e)
     }
     s_last_touch = lv_tick_get();
     if (s_listening) {
+        /* v0.8.0: 말하는 중 큰 눈 화면 터치 → 답변 재생 즉시 끊기(바지-인) */
+        voice_tts_abort();
         return; /* 음성 듣기 중에는 표정/모드를 바꾸지 않는다 */
     }
     if (s_mode == UI_MODE_FACE) {
