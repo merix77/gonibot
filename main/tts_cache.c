@@ -110,9 +110,8 @@ size_t tts_cache_normalize(const char *in, size_t len, char *out, size_t cap)
     return o;
 }
 
-static uint64_t tts_hash64(const char *s, size_t n)
+static uint64_t tts_hash64_update(uint64_t h, const char *s, size_t n)
 {
-    uint64_t h = 1469598103934665603ull; /* FNV-1a 64bit */
     for (size_t i = 0; i < n; i++) {
         h ^= (uint64_t)(unsigned char)s[i];
         h *= 1099511628211ull;
@@ -120,7 +119,12 @@ static uint64_t tts_hash64(const char *s, size_t n)
     return h;
 }
 
-bool tts_cache_name_for(const char *norm, size_t len, char *out, size_t cap)
+static uint64_t tts_hash64(const char *s, size_t n)
+{
+    return tts_hash64_update(1469598103934665603ull, s, n); /* FNV-1a 64bit */
+}
+
+bool tts_cache_name_for_variant(const char *norm, size_t len, const char *variant, char *out, size_t cap)
 {
     if (out == NULL || cap == 0) {
         return false;
@@ -129,9 +133,21 @@ bool tts_cache_name_for(const char *norm, size_t len, char *out, size_t cap)
     if (norm == NULL || len == 0 || len > TTS_CACHE_TEXT_MAX) {
         return false;
     }
-    const int n = snprintf(out, cap, "tts_%016llx_%u.wav", (unsigned long long)tts_hash64(norm, len),
-                           (unsigned)len);
+    uint64_t h = tts_hash64(norm, len);
+    if (variant != NULL && variant[0] != '\0') {
+        /* v0.9.8: 문구 해시 뒤에 0x1F 구분자 + "모델/성우"를 이어 해시한다.
+         *  성우·모델이 바뀌면 같은 문구라도 다른 파일 이름이 되어 예전 성우 캐시가 나오지 않는다. */
+        h ^= 0x1Full;
+        h *= 1099511628211ull;
+        h = tts_hash64_update(h, variant, strlen(variant));
+    }
+    const int n = snprintf(out, cap, "tts_%016llx_%u.wav", (unsigned long long)h, (unsigned)len);
     return n > 0 && (size_t)n < cap;
+}
+
+bool tts_cache_name_for(const char *norm, size_t len, char *out, size_t cap)
+{
+    return tts_cache_name_for_variant(norm, len, NULL, out, cap);
 }
 
 bool tts_cache_safe_name(const char *name)
@@ -160,6 +176,23 @@ static bool s_inited = false;
 static bool s_ready = false;
 static volatile uint32_t s_hits = 0;
 static volatile uint32_t s_misses = 0;
+/* v0.9.8: 지금 TTS 모델·성우 변이("tts-1/alloy" 등). 비어 있으면 예전(v0.9.7) 캐시 이름 그대로. */
+static char s_variant[48] = "";
+
+void tts_cache_set_variant(const char *model, const char *voice)
+{
+    if (model == NULL || model[0] == '\0') {
+        model = "";
+    }
+    if (voice == NULL || voice[0] == '\0') {
+        voice = "";
+    }
+    if (model[0] == '\0' && voice[0] == '\0') {
+        s_variant[0] = '\0';
+        return;
+    }
+    snprintf(s_variant, sizeof(s_variant), "%s/%s", model, voice);
+}
 static int64_t s_scan_ms = 0;
 static int s_scan_files = 0;
 static uint64_t s_scan_bytes = 0;
@@ -212,7 +245,7 @@ bool tts_cache_key(const char *text, size_t len, char *out, size_t cap)
     if (n == 0 || n > TTS_CACHE_TEXT_MAX) {
         return false;
     }
-    return tts_cache_name_for(norm, n, out, cap);
+    return tts_cache_name_for_variant(norm, n, s_variant, out, cap);
 }
 
 static void cache_path(const char *key, char *out, size_t cap)

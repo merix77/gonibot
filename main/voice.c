@@ -99,6 +99,7 @@ typedef enum {
     CMD_ALARM_SOUND_TEST, /* v0.6.6: 커스텀 알람음 테스트 재생 */
     CMD_KEY_PRESS,
     CMD_VOICE_MEMO, /* v0.9.3: 웹에서 긴 음성 메모 녹음 시작 */
+    CMD_TTS_TEST,   /* v0.9.8: 웹 [테스트 멘트 재생] — 스피커 EQ·성우·모델 비교용 */
 } voice_cmd_t;
 
 typedef struct {
@@ -390,6 +391,12 @@ bool voice_play_briefing(void)
 bool voice_play_alarm_sound_test(void)
 {
     return send_cmd(CMD_ALARM_SOUND_TEST, 0);
+}
+
+/* v0.9.8: 웹 [테스트 멘트 재생] — phrase 0/1 두 문구 중 하나를 TTS로 재생 */
+bool voice_play_tts_test(int phrase)
+{
+    return send_cmd(CMD_TTS_TEST, phrase == 1 ? 1 : 0);
 }
 
 bool voice_hotword_get(void)
@@ -2182,7 +2189,11 @@ static bool do_briefing(void)
  *    - 영어: ariya / aria / arya — 한국어 설정이어도 Whisper가 가끔 로마자로 적는다.
  *    - **두 음절("아리"·"리야")과 일상어 혼동은 넣지 않는다**: "아리 3천원", "아니야"(부정),
  *      "아이야"·"아기야"·"아가야"(아이 호칭)는 보통 말과 겹쳐 오탐이 잦다.
- *    - 세 음절 이상 조각만 두어 "마리아"·"서비스" 같은 일반 단어는 걸리지 않게 한다. */
+ *    - 세 음절 이상 조각만 두어 "마리아"·"서비스" 같은 일반 단어는 걸리지 않게 한다.
+ *  v0.9.8: 실기 캡처 — 마이크 RMS 정상(최근 최대 5994)인데 Whisper가 " 아래야."로 적어 호출어 인정 0회.
+ *    아래야·아래아·아레야·아레아·아려야·아리여·아라야·알레야·알래야·하래야·하레야·아디야·야리야·아리애·아리에·area 등
+ *    한국어 STT가 자주 바꿔 적는 3음절 변형을 추가했다. 앞뒤 공백·마침표·쉼표 등은 지우고 비교하므로 " 아래야."도 잡힌다.
+ *    두 음절("아리"·"리야")은 일상어와 겹쳐 여전히 넣지 않는다. */
 static bool contains_wake_word(const char *text)
 {
     if (text == NULL) {
@@ -2190,7 +2201,11 @@ static bool contains_wake_word(const char *text)
     }
     static const char *const pats[] = {"아리야", "아리아", "알이야", "알리아", "알리야",
                                        "하리야", "하리아",
-                                       "ariya", "aria", "arya"};
+                                       /* v0.9.8: 한국어 STT 오인식 변형 (아래/아레/아려/아라 + 야/아/여 끝) */
+                                       "아래야", "아래아", "아래여", "아레야", "아레아", "아레여",
+                                       "아려야", "아려아", "아리여", "아라야", "알레야", "알래야",
+                                       "하래야", "하레야", "아디야", "야리야", "아리애", "아리에",
+                                       "ariya", "aria", "arya", "area"};
     char norm[256];
     size_t o = 0;
     for (const unsigned char *p = (const unsigned char *)text; *p != '\0' && o < sizeof(norm) - 1; p++) {
@@ -2391,7 +2406,10 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         const bool ok = audio_stt_wav(s_wake_buf, 44 + (size_t)total * 2, text, sizeof(text), err,
                                       sizeof(err), NULL);
         if (!ok) {
-            st_set_error(err[0] != '\0' ? err : "호출어 확인 실패");
+            const char *why = err[0] != '\0' ? err : "호출어 확인 실패";
+            st_set_error(why);
+            /* v0.9.8: "음성 전송 실패" 같은 호출어 확인 STT 실패 사유를 SD 로그에 남긴다 */
+            sd_log("WAKE", "호출어 확인 STT 실패 (%.1fs): %.100s", (double)total / AUDIO_REC_RATE, why);
         } else if (contains_wake_word(text) && !stt_is_hallucination(text)) {
             ESP_LOGI(TAG, "호출어 감지: \"%s\" (%dms 녹음)", text, total * 1000 / AUDIO_REC_RATE);
             st_set_heard(text, true);
@@ -2453,6 +2471,13 @@ static void handle_msg(const voice_msg_t *m)
     case CMD_ALARM_SOUND_TEST:
         st_set_state("playing", false);
         if (!alarm_sound_play()) {
+            st_set_error(audio_last_error());
+        }
+        st_set_state("idle", false);
+        break;
+    case CMD_TTS_TEST:
+        st_set_state("playing", false);
+        if (!audio_tts_speak(m->arg == 1 ? AUDIO_TEST_PHRASE_2 : AUDIO_TEST_PHRASE_1)) {
             st_set_error(audio_last_error());
         }
         st_set_state("idle", false);

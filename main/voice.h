@@ -71,6 +71,8 @@ bool voice_play_dingdong(void);
 bool voice_play_briefing(void);
 /* v0.6.6: 커스텀 알람음(/sdcard/sounds/alarm.wav) 테스트 재생 — 없으면 기본 딩동 */
 bool voice_play_alarm_sound_test(void);
+/* v0.9.8: 웹 [테스트 멘트 재생] — 스피커 EQ·TTS 모델·성우 비교 청취용(phrase 0/1) */
+bool voice_play_tts_test(int phrase);
 
 /* v0.9.3: SD 음성 녹음 메모 — 웹 [녹음] 버튼에서 시작/저장/취소 (음성 태스크 큐로 넘긴다) */
 bool voice_voice_memo_start(void);

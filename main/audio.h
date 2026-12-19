@@ -21,6 +21,20 @@ bool audio_volume_set(int vol);
 /* v0.6.5: 알람이 울리는 동안만 쓰는 임시 볼륨(0~100, -1이면 해제). NVS "vol"과 화면 표시 값은 그대로 둔다. */
 void audio_volume_temp_set(int vol);
 
+/* v0.9.8: 스피커 저음 컷 EQ (NVS "spk_eq", 기본 ON)
+ *  ON이면 WAV 음성 재생 경로에서 250Hz 2차 버터워스 하이패스 + 3kHz +2dB 프레즌스 + 소프트 리미터를 적용한다.
+ *  짧은 차임·알람·부팅 비프(play_tone)는 그대로다. */
+bool audio_spk_eq_get(void);
+bool audio_spk_eq_set(bool on);
+
+/* v0.9.8: TTS 모델·성우 설정 (NVS "tts_model" · "tts_voice")
+ *  모델: "tts-1"(기본) | "tts-1-hd" · 성우: alloy(기본) ash coral echo fable onyx nova sage shimmer (공식 9종)
+ *  바꾸면 TTS SD 캐시 키에 모델·성우가 들어가 예전 성우 캐시가 나오지 않는다. */
+const char *audio_tts_model_get(void);
+const char *audio_tts_voice_get(void);
+bool audio_tts_model_set(const char *model);
+bool audio_tts_voice_set(const char *voice);
+
 /* v0.6.5: 재생 도중 즉시 멈춰야 할 때 쓰는 중단 플래그(기본 NULL = 기존 그대로).
  *  play_tone()·wav_stream_play()가 조각(64~128ms)마다 확인한다. 알람 울림(voice.c)만 켜고 끈다. */
 void audio_play_abort_set(volatile bool *flag);

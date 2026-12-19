@@ -44,6 +44,11 @@ size_t tts_cache_normalize(const char *in, size_t len, char *out, size_t cap);
 /* 정규화된 문구 → 캐시 파일 이름 "tts_<16진수 16자리>_<바이트>.wav". 빈 문구·상한 초과면 false */
 bool tts_cache_name_for(const char *norm, size_t len, char *out, size_t cap);
 
+/* v0.9.8: 모델·성우 변이(variant, 예: "tts-1-hd/shimmer")까지 해시에 넣은 캐시 이름.
+ *  variant가 NULL/빈 문자열이면 tts_cache_name_for와 완전히 같은 이름(예전 캐시 하위 호환).
+ *  성우나 모델을 바꾸면 변이가 달라져 예전 성우 캐시를 잘못 재생하지 않는다. */
+bool tts_cache_name_for_variant(const char *norm, size_t len, const char *variant, char *out, size_t cap);
+
 /* 캐시 파일 이름이 안전한가 (경로 구분자·.. 차단, tts_…_…​.wav 형식) */
 bool tts_cache_safe_name(const char *name);
 
@@ -51,6 +56,9 @@ bool tts_cache_safe_name(const char *name);
 
 bool tts_cache_ready(void); /* SD카드 준비 + /sdcard/tts 폴더 */
 bool tts_cache_init(void);
+
+/* v0.9.8: 지금 쓰는 TTS 모델·성우 변이를 등록한다 — 이후 tts_cache_key()가 이름 해시에 포함한다. */
+void tts_cache_set_variant(const char *model, const char *voice);
 
 /* 문구 → 캐시 키(이름). 캐시 대상이 아니면 false */
 bool tts_cache_key(const char *text, size_t len, char *out, size_t cap);

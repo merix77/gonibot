@@ -362,6 +362,43 @@
   </div>
 
   <div class="card">
+    <h2>🔊 스피커 음질 · 성우</h2>
+    <div class="row"><span>지금 설정</span><b id="audioCfgNow" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
+    <div class="btns" style="margin-top:10px">
+      <button class="mini" id="btnSpkEq">저음 컷 EQ (250Hz HPF + 리미터): -</button>
+      <button class="mini" id="btnAudioTest1">테스트 멘트 재생</button>
+      <button class="mini" id="btnAudioTest2">다른 멘트</button>
+    </div>
+    <div class="muted" style="margin-top:8px">
+      ON이면 내장 스피커가 제대로 재생 못 하는 250Hz 이하 저음을 2차 버터워스 하이패스로 깎아 웅웅거림·콘 떨림·찌그러짐을 줄이고,
+      3kHz +2dB 프레즌스와 소프트 리미터로 목소리를 또렷하고 부드럽게 만듭니다. 짧은 차임·알람·부팅 비프는 그대로 둡니다. 기본 ON이고,
+      <b>ON/OFF로 바꿔 [테스트 멘트 재생]을 들어 비교</b>해 보세요. 같은 문구는 SD 캐시에서 재생해 API 호출이 없습니다.
+    </div>
+
+    <div class="muted" style="margin:14px 0 6px">TTS 모델 — tts-1은 기본(빠르고 저렴), tts-1-hd는 고음질(약간 더 부드럽고 생성이 조금 느림).</div>
+    <select id="ttsModel">
+      <option value="tts-1">tts-1 (기본 · 빠름 · 저렴)</option>
+      <option value="tts-1-hd">tts-1-hd (고음질 · 약간 더 부드러움)</option>
+    </select>
+    <div class="muted" style="margin:12px 0 6px">TTS 성우 — tts-1·tts-1-hd가 공식 지원하는 9종만 넣었습니다. 바꾸면 예전 성우 SD 캐시는 쓰지 않고 새로 받습니다.</div>
+    <select id="ttsVoice">
+      <option value="alloy">alloy (기본 · 균형)</option>
+      <option value="nova">nova (밝고 또렷)</option>
+      <option value="shimmer">shimmer (부드럽고 맑음)</option>
+      <option value="sage">sage (차분)</option>
+      <option value="coral">coral (따뜻하고 친근함)</option>
+      <option value="ash">ash (단단)</option>
+      <option value="echo">echo (안정적)</option>
+      <option value="onyx">onyx (깊고 묵직함)</option>
+      <option value="fable">fable (이야기하듯)</option>
+    </select>
+    <div class="btns" style="margin-top:8px">
+      <button class="mini primary" id="btnAudioCfgSave">저장</button>
+    </div>
+    <div class="muted" id="audioCfgMsg" style="margin-top:6px">-</div>
+  </div>
+
+  <div class="card">
     <h2>음성메모 · "아리야" 호출어</h2>
     <div class="row"><span>상태</span><b id="voiceState">-</b></div>
     <div class="row"><span>최근 변환 글</span><b id="voiceText" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
@@ -726,7 +763,7 @@ function renderVoice(i){
     const a = i.ai;
     const brain = (a.prov === 'gemini' ? 'Gemini 무료 (' : 'OpenAI (') + a.model + ')';
     const ear = a.stt_prov === 'groq' ? 'Groq 무료 (' + a.stt_model + ')' : 'OpenAI (' + a.stt_model + ')';
-    const mouth = a.tts_ready ? 'OpenAI TTS (' + a.tts_model + ')' : '없음 (OpenAI 키 필요)';
+    const mouth = a.tts_ready ? 'OpenAI TTS (' + a.tts_model + (a.tts_voice ? ' · ' + a.tts_voice : '') + ')' : '없음 (OpenAI 키 필요)';
     setText($('#aiNow'), '두뇌: ' + brain + ' · 듣기: ' + ear + ' · 말하기: ' + mouth);
     setText($('#aiStats'), '성공 ' + (a.chat_ok || 0) + ' · 실패 ' + (a.chat_fail || 0) + ' · 폴백 성공 ' + (a.fallback_ok || 0)
       + (a.last_stt_prov ? ' · STT ' + a.last_stt_prov + ' ' + (a.last_stt_ms || 0) + 'ms' : '')
@@ -746,10 +783,29 @@ function renderVoice(i){
       aiModelSeen = a.model_override || '';
       if (document.activeElement !== $('#aiModel')) $('#aiModel').value = aiModelSeen;
     }
+    /* v0.9.8: TTS 모델·성우 선택 값 동기화 (사용자가 고르는 중에는 덮어쓰지 않는다) */
+    if (ttsModelSeen !== (a.tts_model || 'tts-1')) {
+      ttsModelSeen = a.tts_model || 'tts-1';
+      if (document.activeElement !== $('#ttsModel')) $('#ttsModel').value = ttsModelSeen;
+    }
+    if (ttsVoiceSeen !== (a.tts_voice || 'alloy')) {
+      ttsVoiceSeen = a.tts_voice || 'alloy';
+      if (document.activeElement !== $('#ttsVoice')) $('#ttsVoice').value = ttsVoiceSeen;
+    }
   }
 
   if (document.activeElement !== $('#volRange')) $('#volRange').value = i.vol || 0;
   setText($('#volVal'), (i.vol != null ? i.vol : '-') + '%');
+  /* v0.9.8: 스피커 저음 컷 EQ 상태 표시 */
+  const eqb = $('#btnSpkEq');
+  if (eqb) {
+    eqb.textContent = '저음 컷 EQ (250Hz HPF + 리미터): ' + (i.spk_eq ? 'ON' : 'OFF');
+    eqb.classList.toggle('primary', !!i.spk_eq);
+  }
+  if ($('#audioCfgNow')) {
+    setText($('#audioCfgNow'), (i.spk_eq ? 'EQ ON' : 'EQ OFF') +
+      (i.ai ? ' · ' + (i.ai.tts_model || '-') + ' / ' + (i.ai.tts_voice || '-') : ''));
+  }
 
   const btxt = (i.status && i.status.briefing_text) || '';
   setText($('#briefText'), btxt || '-');
@@ -1494,6 +1550,37 @@ $('#btnKeyClear').onclick = async () => {
   }catch(e){ setText($('#keyMsg'), '요청 실패'); }
 };
 $('#btnMemoRefresh').onclick = () => { memosSig = ''; loadMemos(); };
+
+/* ================= v0.9.8 스피커 음질 · TTS 모델/성우 ================= */
+let ttsModelSeen = null, ttsVoiceSeen = null;
+async function postAudioCfg(payload, msgEl, okText){
+  try{
+    const r = await fetch('/api/audio_cfg', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+    const j = await r.json().catch(()=>({}));
+    if (r.ok && j.ok){ setText(msgEl, okText); refresh(); return true; }
+    setText(msgEl, '실패: ' + (j.error || ('HTTP ' + r.status)));
+    return false;
+  }catch(e){ setText(msgEl, '요청 실패'); return false; }
+}
+$('#btnSpkEq').onclick = async () => {
+  const want = (info && info.spk_eq) ? false : true;
+  if (await postAudioCfg({spk_eq: want}, $('#audioCfgMsg'),
+    '저음 컷 EQ를 ' + (want ? '켰습니다(ON).' : '껐습니다(OFF).') + ' [테스트 멘트 재생]으로 들어 비교해 보세요.')) refresh();
+};
+$('#btnAudioTest1').onclick = async () => {
+  await postJson('/api/audio/test?phrase=0', $('#audioCfgMsg'), '테스트 멘트를 재생합니다. 기기 스피커를 들어 보세요.');
+  setTimeout(refresh, 400);
+};
+$('#btnAudioTest2').onclick = async () => {
+  await postJson('/api/audio/test?phrase=1', $('#audioCfgMsg'), '다른 테스트 멘트를 재생합니다. 기기 스피커를 들어 보세요.');
+  setTimeout(refresh, 400);
+};
+$('#btnAudioCfgSave').onclick = async () => {
+  const tts_model = $('#ttsModel').value;
+  const tts_voice = $('#ttsVoice').value;
+  if (await postAudioCfg({tts_model, tts_voice}, $('#audioCfgMsg'),
+    '저장했습니다 — ' + tts_model + ' / ' + tts_voice + '. 다음 재생부터 새 목소리로 읽고, 캐시도 새로 받습니다.')) refresh();
+};
 
 /* ================= v0.9.4 AI 엔진 ================= */
 let aiProvSeen = null, aiModelSeen = null; /* renderInfo가 마지막으로 채운 서버 값 */

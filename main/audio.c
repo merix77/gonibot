@@ -16,6 +16,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_err.h"
 #include "esp_timer.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
@@ -25,6 +26,7 @@
 #include "app_config.h"
 #include "ai_engine.h"
 #include "memory_store.h"
+#include "memo_store.h" /* v0.9.8: 성우/모델 변경 시 호출 응답 캐시 파일 무효화 */
 #include "oai_key.h"
 #include "sd_store.h"
 #include "tts_cache.h"
@@ -224,6 +226,174 @@ bool audio_volume_set(int vol)
     return e == ESP_OK;
 }
 
+/* ---------- v0.9.8: 스피커 저음 컷 EQ · TTS 모델/성우 설정 (NVS) ----------
+ *  - "spk_eq"   u8 1=ON(기본) 0=OFF — 250Hz HPF + +2dB 프레즌스 + 소프트 리미터(WAV 음성 재생 경로)
+ *  - "tts_model" tts-1(기본) | tts-1-hd
+ *  - "tts_voice" alloy(기본) ash coral echo fable onyx nova sage shimmer — tts-1/tts-1-hd 공식 9종만
+ *  화면에는 다시 보여 주지 않는 비밀값은 아니다(PIN 백업은 기존 포맷 그대로 두고 넣지 않는다 — NVS 기본값 유지). */
+static int s_spk_eq = -1; /* -1 = 아직 NVS에서 읽지 않음 */
+
+bool audio_spk_eq_get(void)
+{
+    if (s_spk_eq < 0) {
+        uint8_t v = 1;
+        nvs_handle_t h;
+        if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, NVS_KEY_SPK_EQ, &v) != ESP_OK) {
+                v = 1;
+            }
+            nvs_close(h);
+        }
+        s_spk_eq = (v != 0) ? 1 : 0;
+    }
+    return s_spk_eq != 0;
+}
+
+bool audio_spk_eq_set(bool on)
+{
+    s_spk_eq = on ? 1 : 0;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t e = nvs_set_u8(h, NVS_KEY_SPK_EQ, (uint8_t)(on ? 1 : 0));
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+static const char *const s_tts_models[] = {"tts-1", "tts-1-hd"};
+static const char *const s_tts_voices[] = {"alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer"};
+#define TTS_MODEL_N ((int)(sizeof(s_tts_models) / sizeof(s_tts_models[0])))
+#define TTS_VOICE_N ((int)(sizeof(s_tts_voices) / sizeof(s_tts_voices[0])))
+
+static bool tts_in_list(const char *const *list, int n, const char *s)
+{
+    if (s == NULL) {
+        return false;
+    }
+    for (int i = 0; i < n; i++) {
+        if (strcmp(list[i], s) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static char s_tts_model[TTS_MODEL_MAX] = "";
+static char s_tts_voice[TTS_VOICE_MAX] = "";
+
+static void tts_cfg_apply_variant(void)
+{
+    /* tts_cache 키에 모델·성우 변이를 넣는다 — 성우/모델을 바꾸면 예전 성우 캐시가 나오지 않는다 */
+    tts_cache_set_variant(s_tts_model[0] != '\0' ? s_tts_model : TTS_MODEL_DEF,
+                          s_tts_voice[0] != '\0' ? s_tts_voice : TTS_VOICE_DEF);
+}
+
+static void tts_cfg_load(void)
+{
+    if (s_tts_model[0] != '\0' && s_tts_voice[0] != '\0') {
+        return;
+    }
+    char mb[TTS_MODEL_MAX] = "";
+    char vb[TTS_VOICE_MAX] = "";
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof(mb);
+        if (nvs_get_str(h, NVS_KEY_TTS_MODEL, mb, &len) != ESP_OK) {
+            mb[0] = '\0';
+        }
+        len = sizeof(vb);
+        if (nvs_get_str(h, NVS_KEY_TTS_VOICE, vb, &len) != ESP_OK) {
+            vb[0] = '\0';
+        }
+        nvs_close(h);
+    }
+    if (!tts_in_list(s_tts_models, TTS_MODEL_N, mb)) {
+        snprintf(mb, sizeof(mb), "%s", TTS_MODEL_DEF);
+    }
+    if (!tts_in_list(s_tts_voices, TTS_VOICE_N, vb)) {
+        snprintf(vb, sizeof(vb), "%s", TTS_VOICE_DEF);
+    }
+    if (s_tts_model[0] == '\0') {
+        snprintf(s_tts_model, sizeof(s_tts_model), "%s", mb);
+    }
+    if (s_tts_voice[0] == '\0') {
+        snprintf(s_tts_voice, sizeof(s_tts_voice), "%s", vb);
+    }
+    tts_cfg_apply_variant();
+}
+
+const char *audio_tts_model_get(void)
+{
+    tts_cfg_load();
+    return s_tts_model[0] != '\0' ? s_tts_model : TTS_MODEL_DEF;
+}
+
+const char *audio_tts_voice_get(void)
+{
+    tts_cfg_load();
+    return s_tts_voice[0] != '\0' ? s_tts_voice : TTS_VOICE_DEF;
+}
+
+static bool nvs_save_str(const char *key, const char *val)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t e = nvs_set_str(h, key, val);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+/* v0.9.8: "네, 주인님!" 호출 응답 캐시(WAV 파일 하나)도 성우/모델이 바뀌면 지운다.
+ *  지금 메모리에 있는 캐시는 재부팅 전까지 그대로이고, 다음 부팅 때 새 성우로 다시 받는다. */
+static void audio_wake_cache_invalidate(void)
+{
+    char path[96];
+    if (memo_store_cache_path(WAKE_REPLY_NAME, path, sizeof(path))) {
+        remove(path);
+    }
+}
+
+bool audio_tts_model_set(const char *model)
+{
+    if (!tts_in_list(s_tts_models, TTS_MODEL_N, model)) {
+        return false;
+    }
+    tts_cfg_load();
+    const bool changed = strcmp(s_tts_model, model) != 0;
+    snprintf(s_tts_model, sizeof(s_tts_model), "%s", model);
+    tts_cfg_apply_variant();
+    const bool saved = nvs_save_str(NVS_KEY_TTS_MODEL, s_tts_model);
+    if (changed) {
+        audio_wake_cache_invalidate();
+    }
+    return saved;
+}
+
+bool audio_tts_voice_set(const char *voice)
+{
+    if (!tts_in_list(s_tts_voices, TTS_VOICE_N, voice)) {
+        return false;
+    }
+    tts_cfg_load();
+    const bool changed = strcmp(s_tts_voice, voice) != 0;
+    snprintf(s_tts_voice, sizeof(s_tts_voice), "%s", voice);
+    tts_cfg_apply_variant();
+    const bool saved = nvs_save_str(NVS_KEY_TTS_VOICE, s_tts_voice);
+    if (changed) {
+        audio_wake_cache_invalidate();
+    }
+    return saved;
+}
+
 /* ---------- 코덱 핸들 (BSP API, 처음 필요할 때 한 번) ---------- */
 
 static esp_codec_dev_handle_t s_mic = NULL;
@@ -322,14 +492,112 @@ static int32_t audio_gain_q8(void)
     return 256 + ((AUDIO_SOFT_GAIN_MAX_Q8 - 256) * vol) / 100;
 }
 
+/* ==== SPKDSP_PURE_BEGIN ==== */
+/* v0.9.8 — 스피커 음질 소프트웨어 업그레이드 (호스트 단위 시험용 순수 구간, ESP 헤더 없음)
+ *
+ *  초소형 1W 내장 스피커는 250Hz 이하 저음을 제대로 재생하지 못한다. 그 성분이 콘을 필요 이상
+ *  떨리게 해 웅웅거림·탁함·거친 찌그러짐으로 들리고, 뒤이은 ×3.5 소프트 게인이 그것까지 키웠다.
+ *  그래서 WAV 음성 재생 경로는 EQ ON일 때 이 순서로 처리한다:
+ *    ① 2차 버터워스 하이패스(컷오프 250Hz, Q=0.7071) — 재생 샘플레이트(24k/16k 등)에 맞춰 계수 계산
+ *    ② 가벼운 프레즌스 피킹(3kHz, Q=0.9, +2dB) — 목소리 또렷함만 아주 살짝(치찰음 방지)
+ *    ③ 기존 볼륨 비례 소프트 게인(Q8) → 부드러운 소프트 니 리미터(32767에 점근, 하드 클리핑 없음)
+ *  필터 상태(z1,z2)는 재생을 시작할 때마다 초기화해 팝·클릭이 생기지 않게 한다.
+ *  짧은 차임·알람·부팅 비프(play_tone 등)는 이 경로를 타지 않으므로 낮은 비프음이 그대로 남는다. */
+
+typedef struct {
+    float b0, b1, b2, a1, a2; /* 정규화 계수(a0=1) */
+    float z1, z2;             /* Direct Form II transposed 상태 */
+} spk_biquad_t;
+
+static void spk_biquad_reset(spk_biquad_t *f)
+{
+    if (f == NULL) {
+        return;
+    }
+    f->z1 = 0.0f;
+    f->z2 = 0.0f;
+}
+
+static inline float spk_biquad_step(spk_biquad_t *f, float x)
+{
+    const float y = f->b0 * x + f->z1;
+    f->z1 = f->b1 * x - f->a1 * y + f->z2;
+    f->z2 = f->b2 * x - f->a2 * y;
+    return y;
+}
+
+/* 2차 버터워스 하이패스 (RBJ cookbook biquad, Direct Form II transposed) */
+static void spk_biquad_hpf_init(spk_biquad_t *f, uint32_t rate, float cutoff_hz, float q)
+{
+    if (f == NULL) {
+        return;
+    }
+    if (rate < 8000u) {
+        rate = 8000u;
+    }
+    if (cutoff_hz < 20.0f) {
+        cutoff_hz = 20.0f;
+    }
+    if (cutoff_hz > (float)rate * 0.45f) {
+        cutoff_hz = (float)rate * 0.45f;
+    }
+    if (q <= 0.0f) {
+        q = 0.7071f;
+    }
+    const float w0 = 6.28318530718f * cutoff_hz / (float)rate;
+    const float cw = cosf(w0);
+    const float sw = sinf(w0);
+    const float alpha = sw / (2.0f * q);
+    const float a0 = 1.0f + alpha;
+    f->b0 = ((1.0f + cw) * 0.5f) / a0;
+    f->b1 = -(1.0f + cw) / a0;
+    f->b2 = ((1.0f + cw) * 0.5f) / a0;
+    f->a1 = (-2.0f * cw) / a0;
+    f->a2 = (1.0f - alpha) / a0;
+    spk_biquad_reset(f);
+}
+
+/* 가벼운 프레즌스 피킹 (RBJ cookbook peaking EQ) — gain_db=0이면 통과 */
+static void spk_biquad_peak_init(spk_biquad_t *f, uint32_t rate, float center_hz, float q, float gain_db)
+{
+    if (f == NULL) {
+        return;
+    }
+    if (rate < 8000u) {
+        rate = 8000u;
+    }
+    if (center_hz < 20.0f) {
+        center_hz = 20.0f;
+    }
+    if (center_hz > (float)rate * 0.45f) {
+        center_hz = (float)rate * 0.45f;
+    }
+    if (q <= 0.0f) {
+        q = 0.9f;
+    }
+    const float amp = powf(10.0f, gain_db / 40.0f);
+    const float w0 = 6.28318530718f * center_hz / (float)rate;
+    const float cw = cosf(w0);
+    const float sw = sinf(w0);
+    const float alpha = sw / (2.0f * q);
+    const float a0 = 1.0f + alpha / amp;
+    f->b0 = (1.0f + alpha * amp) / a0;
+    f->b1 = (-2.0f * cw) / a0;
+    f->b2 = (1.0f - alpha * amp) / a0;
+    f->a1 = (-2.0f * cw) / a0;
+    f->a2 = (1.0f - alpha / amp) / a0;
+    spk_biquad_reset(f);
+}
+
+/* v0.9.8: 소프트 니 리미터 — 문턱 26624(약 81.25%)부터 32767에 부드럽게 점근.
+ *  문턱에서 기울기가 1로 연속(C1)이고, 그 위로는 기울기가 점점 줄어 포화한다.
+ *   out = knee + head*d/(d+head),  d=|v|-knee,  head=32767-knee(6143).
+ *  v0.9.7 문턱 28672(87.5%)보다 조금 일찍 눌러, 고게인(×3.5)에서도 파형 꼭대기가 날카롭지
+ *  않다. d <= 약 130,000이라 head*d ≈ 8억 < INT32_MAX — int32 오버플로 없음. */
 static inline int16_t audio_soft_limit(int32_t v)
 {
-    /* v0.6.2: 문턱(87.5%, 28672)까지는 그대로, 그 위는 32767에 부드럽게 점근하는 소프트 새터레이터:
-     *   out = knee + head * d / (d + head),  d = |v| - knee,  head = 32767 - knee (4095)
-     *  문턱에서 기울기가 1로 연속이라 딱딱하게 잘리는 구간이 없고, v가 커져도 32767을 넘지 않는다.
-     *  d <= 약 86,000(×3.5 × 풀스케일)이라 head*d ≈ 3.5억 < INT32_MAX — int32 오버플로 없음. */
-    const int32_t knee = 28672;        /* 32767의 약 87.5% (v0.4.13~0.6.1은 75% = 24576) */
-    const int32_t head = 32767 - knee; /* 4095 */
+    const int32_t knee = 26624;        /* 32767의 약 81.25% */
+    const int32_t head = 32767 - knee; /* 6143 */
     if (v > knee) {
         const int32_t d = v - knee;
         v = knee + (head * d) / (d + head);
@@ -356,6 +624,28 @@ static void audio_apply_gain(int16_t *buf, int samples, int32_t gain_q8)
         buf[i] = audio_soft_limit(v);
     }
 }
+
+/* EQ ON 경로: HPF → (선택) 프레즌스 → 볼륨 비례 소프트 게인 → 소프트 리미터를 한 프레임씩.
+ *  중간 단계를 int16으로 자르지 않고 float/int32에서 이어 계산해 필터 오버슛이 잘리지 않게 한다. */
+static void spk_eq_voice_apply(int16_t *buf, int samples, spk_biquad_t *hp, spk_biquad_t *pk, int32_t gain_q8)
+{
+    if (buf == NULL || samples <= 0 || hp == NULL) {
+        return;
+    }
+    if (gain_q8 < 256) {
+        gain_q8 = 256;
+    }
+    for (int i = 0; i < samples; i++) {
+        float y = spk_biquad_step(hp, (float)buf[i]);
+        if (pk != NULL) {
+            y = spk_biquad_step(pk, y);
+        }
+        int32_t v = (int32_t)(y >= 0.0f ? (y + 0.5f) : (y - 0.5f));
+        v = (v * gain_q8 + 128) >> 8;
+        buf[i] = audio_soft_limit(v);
+    }
+}
+/* ==== SPKDSP_PURE_END ==== */
 
 /* ---------- 효과음 (16kHz 16bit mono PCM 직접 생성) ---------- */
 
@@ -1040,6 +1330,16 @@ static bool wav_stream_play(wav_src_t *src)
         return false;
     }
 
+    /* v0.9.8: EQ ON이면 재생을 시작할 때마다 필터 계수(샘플레이트 맞춤)와 상태를 새로 초기화한다.
+     *  재생이 끝나고 다음 재생으로 상태가 넘어가 팝·클릭이 생기지 않게 한다. */
+    const bool eq_on = audio_spk_eq_get();
+    spk_biquad_t eq_hp;
+    spk_biquad_t eq_pk;
+    if (eq_on) {
+        spk_biquad_hpf_init(&eq_hp, w.rate, SPK_HPF_CUTOFF_HZ, SPK_HPF_Q);
+        spk_biquad_peak_init(&eq_pk, w.rate, SPK_PRESENCE_HZ, SPK_PRESENCE_Q, SPK_PRESENCE_DB);
+    }
+
     const int bytes_per_sample = w.bits / 8;
     const int frame = (int)w.channels * bytes_per_sample;
     const int want_max = (HTTP_BUF / frame) * frame;
@@ -1095,8 +1395,14 @@ static bool wav_stream_play(wav_src_t *src)
         }
 
         /* v0.6.2: "네, 주인님!"·AI 답변·음성메모·브리핑 WAV 모두 이 경로다. 조각(약 85ms~0.25s)마다
-         *  audio_gain_q8()를 다시 읽어, 재생 도중 물리 버튼으로 볼륨을 바꿔도 바로 커지고 작아진다. */
-        audio_apply_gain(out16, frames, audio_gain_q8());
+         *  audio_gain_q8()를 다시 읽어, 재생 도중 물리 버튼으로 볼륨을 바꿔도 바로 커지고 작아진다.
+         * v0.9.8: EQ ON이면 250Hz HPF → +2dB 프레즌스 → 게인 → 소프트 리미터를 한 번에 적용한다. */
+        const int32_t gain_q8 = audio_gain_q8();
+        if (eq_on) {
+            spk_eq_voice_apply(out16, frames, &eq_hp, &eq_pk, gain_q8);
+        } else {
+            audio_apply_gain(out16, frames, gain_q8);
+        }
 
         if (esp_codec_dev_write(spk, (void *)out16, out_bytes) != ESP_CODEC_DEV_OK) {
             set_err("스피커 쓰기 실패");
@@ -1240,17 +1546,37 @@ bool audio_play_wav_url(const char *url, int timeout_ms)
 
 /* ---------- HTTP 본문 쓰기 ---------- */
 
-static bool http_write_all(esp_http_client_handle_t cli, const char *data, int len)
+/* v0.9.8: 배열 전체를 보내고, 실패하면 몇 바이트까지 썼는지·마지막 write 반환값을 돌려준다 (진단용) */
+static bool http_write_all_ex(esp_http_client_handle_t cli, const char *data, int len, int *sent_out, int *last_w_out)
 {
     int sent = 0;
+    int last_w = 0;
     while (sent < len) {
         const int w = esp_http_client_write(cli, data + sent, len - sent);
+        last_w = w;
         if (w <= 0) {
+            if (sent_out != NULL) {
+                *sent_out = sent;
+            }
+            if (last_w_out != NULL) {
+                *last_w_out = last_w;
+            }
             return false;
         }
         sent += w;
     }
+    if (sent_out != NULL) {
+        *sent_out = sent;
+    }
+    if (last_w_out != NULL) {
+        *last_w_out = last_w;
+    }
     return true;
+}
+
+static bool http_write_all(esp_http_client_handle_t cli, const char *data, int len)
+{
+    return http_write_all_ex(cli, data, len, NULL, NULL);
 }
 
 /* UTF-8 문자열을 cap 바이트 안에 안전하게 복사 */
@@ -1328,7 +1654,7 @@ static esp_http_client_handle_t tts_http_open_buf(const char *text, char *body, 
 
     int n = snprintf(body, body_cap,
                      "{\"model\":\"%s\",\"voice\":\"%s\",\"response_format\":\"wav\",\"input\":\"",
-                     OAI_TTS_MODEL, OAI_TTS_VOICE);
+                     audio_tts_model_get(), audio_tts_voice_get());
     if (n <= 0 || (size_t)n >= body_cap) {
         memset(key, 0, sizeof(key));
         set_err("TTS 요청이 너무 깁니다");
@@ -2129,34 +2455,57 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
 
 /* ---------- OpenAI gpt-transcribe / Groq whisper-large-v3-turbo STT (WAV → 텍스트) ---------- */
 
-/* v0.9.4: 듣기 엔진은 ai_engine.c가 고른다 — groq_key가 있으면 Groq(무료·초고속), 없으면 OpenAI gpt-transcribe.
- *  응답은 둘 다 {"text":"..."}라 아래 파서는 그대로 쓴다. */
-bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_len, char *err_out,
-                   size_t err_len, const char *prompt)
+/* ==== STT_RETRY_PURE_BEGIN ==== */
+/* v0.9.8 — Groq STT 실패 → OpenAI gpt-transcribe 자동 폴백 판단 (호스트 단위 시험용 순수 구간)
+ *  실기: 일부 네트워크에서 Groq STT가 1.1초 만에 HTTP 0(연결/전송/TLS 실패)으로 7연속 실패했는데
+ *  OpenAI로 넘어가지 않아 "아리야" 호출이 전부 음성 전송 실패로 끝났다.
+ *  - HTTP 0·타임아웃(408)·한도(429)·서버 오류(5xx)·인증 오류(401/403)면 OpenAI 키가 있을 때 즉시 폴백.
+ *  - Groq가 3회 연속 실패하면 5분 동안 Groq를 건너뛰고 곧바로 OpenAI로 간다(매 호출 1.1초씩 버리지 않게).
+ *  - OpenAI 키가 없으면 쿨다운하지 않고 Groq를 계속 시도한다(유일한 듣기 엔진이므로). */
+#define STT_GROQ_FAIL_COOLDOWN_N 3
+#define STT_GROQ_COOLDOWN_MS     (5 * 60 * 1000)
+
+static bool stt_should_fallback(bool groq_failed, int status, bool oai_set)
+{
+    if (!groq_failed || !oai_set) {
+        return false;
+    }
+    return status == 0 || status == 401 || status == 403 || status == 408 || status == 429 || status >= 500;
+}
+
+static bool stt_groq_enter_cooldown(int fail_streak)
+{
+    return fail_streak >= STT_GROQ_FAIL_COOLDOWN_N;
+}
+
+/* 지금 Groq를 건너뛰고 OpenAI를 써야 하는가 (쿨다운 중 + OpenAI 키 있음) */
+static bool stt_groq_skip_now(int64_t cool_until_us, int64_t now_us, bool oai_set)
+{
+    return oai_set && cool_until_us > now_us;
+}
+/* ==== STT_RETRY_PURE_END ==== */
+
+/* Groq 연속 실패 상태 (voice 태스크 한 곳에서만 접근) */
+static int s_stt_groq_fail_streak = 0;
+static int64_t s_stt_groq_cool_until_us = 0;
+
+/* 한 엔진(groq 또는 openai)으로 STT 요청을 한 번 보낸다.
+ *  v0.9.8: 실패 지점을 세분화해 남긴다 — 연결 실패는 esp_err_to_name(), 음성 전송 실패는 보낸 바이트·write 반환값·서버 HTTP. */
+static bool stt_http_once(bool groq, const uint8_t *wav, size_t len, char *text_out, size_t text_len,
+                          char *err_out, size_t err_len, const char *prompt, int *status_out)
 {
     const int64_t t_start = esp_timer_get_time();
-    if (text_out != NULL && text_len > 0) {
-        text_out[0] = '\0';
+    int status = 0;
+    if (status_out != NULL) {
+        *status_out = 0;
     }
     if (err_out != NULL && err_len > 0) {
         err_out[0] = '\0';
     }
-    if (wav == NULL || len < 44) {
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "녹음 데이터 없음");
-        }
-        return false;
-    }
-    if (!audio_bufs_ensure()) {
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "오디오 버퍼 메모리 없음");
-        }
-        return false;
-    }
     ai_stt_conf_t sc;
     char key[AI_KEY_MAX + 1];
     key[0] = '\0';
-    ai_stt_conf_fill(&sc, ai_engine_groq_set());
+    ai_stt_conf_fill(&sc, groq);
     if (sc.groq) {
         if (!ai_engine_get_groq_key(key, sizeof(key))) {
             if (err_out != NULL) {
@@ -2174,7 +2523,8 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
     char *prefix = s_stt_prefix;
     /* v0.4.9: 호출어 감시는 prompt 없이(NULL), 본 명령 녹음만 힌트를 넣는다.
      *  v0.4.8은 무조건 STT_PROMPT_KO를 넣었는데, 가게 소음·작은 잡음에서
-     *  Whisper가 힌트 첫 단어를 그대로 메아리로 반환해 저절로 녹음이 시작되는 오탐이 있었다. */
+     *  Whisper가 힌트 첫 단어를 그대로 메아리로 반환해 저절로 녹음이 시작되는 오탐이 있었다.
+     * v0.4.16: 힌트(STT_PROMPT_KO)에는 "아리야"만 덧붙이고, 호출어 감시는 계속 NULL이다. */
     const char *prompt_part = (prompt != NULL && prompt[0] != '\0') ? prompt : NULL;
     const size_t prefix_sz = ai_stt_prefix_build(prefix, STT_PREFIX_MAX, &sc, prompt_part);
     if (prefix_sz == 0) {
@@ -2216,34 +2566,53 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
     esp_http_client_set_header(cli, "Content-Type", "multipart/form-data; boundary=" AI_STT_BOUNDARY);
 
     bool ok = false;
-    int status = 0;
+    int wav_sent = 0;
+    int wav_w = 0;
     char *resp = s_stt_resp;
     int got = 0;
     resp[0] = '\0';
 
-    if (esp_http_client_open(cli, (int)total) != ESP_OK) {
+    const esp_err_t open_err = esp_http_client_open(cli, (int)total);
+    if (open_err != ESP_OK) {
         if (err_out != NULL) {
-            snprintf(err_out, err_len, "음성인식 연결 실패");
+            /* v0.9.8: ESP-IDF 오류 이름(ESP_ERR_HTTP_CONNECT·ESP_ERR_TIMEOUT·TLS 오류 등)을 그대로 남긴다 */
+            snprintf(err_out, err_len, "음성인식 연결 실패 (%s)", esp_err_to_name(open_err));
         }
         goto done;
     }
-    if (!http_write_all(cli, prefix, prefix_len)) {
+    {
+        int prefix_sent = 0, prefix_w = 0;
+        if (!http_write_all_ex(cli, prefix, prefix_len, &prefix_sent, &prefix_w)) {
+            if (err_out != NULL) {
+                snprintf(err_out, err_len, "요청 머리 전송 실패 (%d/%d바이트, write=%d)", prefix_sent, prefix_len,
+                         prefix_w);
+            }
+            goto done;
+        }
+    }
+    if (!http_write_all_ex(cli, (const char *)wav, (int)len, &wav_sent, &wav_w)) {
+        /* v0.9.8: 서버가 먼저 응답(예: 401 키 오류·413 크기 초과)하고 연결을 닫았을 수 있으니 상태 코드를 한 번 읽어 본다 */
+        esp_http_client_fetch_headers(cli);
+        status = esp_http_client_get_status_code(cli);
         if (err_out != NULL) {
-            snprintf(err_out, err_len, "요청 전송 실패");
+            if (status > 0) {
+                snprintf(err_out, err_len, "음성 전송 실패 (%d/%d바이트, write=%d, 서버 HTTP %d)", wav_sent, (int)len,
+                         wav_w, status);
+            } else {
+                snprintf(err_out, err_len, "음성 전송 실패 (%d/%d바이트, write=%d)", wav_sent, (int)len, wav_w);
+            }
         }
         goto done;
     }
-    if (!http_write_all(cli, (const char *)wav, (int)len)) {
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "음성 전송 실패");
+    {
+        int suffix_sent = 0, suffix_w = 0;
+        if (!http_write_all_ex(cli, suffix, suffix_len, &suffix_sent, &suffix_w)) {
+            if (err_out != NULL) {
+                snprintf(err_out, err_len, "요청 마무리 전송 실패 (%d/%d바이트, write=%d)", suffix_sent, suffix_len,
+                         suffix_w);
+            }
+            goto done;
         }
-        goto done;
-    }
-    if (!http_write_all(cli, suffix, suffix_len)) {
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "요청 마무리 실패");
-        }
-        goto done;
     }
 
     esp_http_client_fetch_headers(cli);
@@ -2296,16 +2665,100 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
 done:
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
-    /* v0.9.5: 마지막 STT 엔진·소요시간·HTTP 상태를 기록·로그한다 (호출어 감시/질문 공통) */
+    /* v0.9.5: 마지막 STT 엔진·소요시간·HTTP 상태를 기록·로그한다 (호출어 감시/질문 공통)
+     * v0.9.8: 실패 사유(esp_err_to_name·바이트 수·write 반환값·서버 HTTP)도 SD 로그에 함께 남긴다. */
     {
         const uint32_t ms = (uint32_t)((esp_timer_get_time() - t_start) / 1000);
         ai_engine_note_stt(ok, sc.groq, sc.model, status, ms);
-        ESP_LOGI(TAG, "STT %s %s(%s) %ums HTTP %d", ok ? "성공" : "실패", sc.groq ? "groq" : "openai", sc.model,
-                 (unsigned)ms, status);
-        sd_log("AI", "STT %s %s %ums HTTP %d", ok ? "OK" : "FAIL", sc.groq ? "groq" : "openai", (unsigned)ms,
-               status);
+        const char *why = (err_out != NULL && err_out[0] != '\0') ? err_out : "알 수 없음";
+        ESP_LOGI(TAG, "STT %s %s(%s) %ums HTTP %d%s%s", ok ? "성공" : "실패", sc.groq ? "groq" : "openai", sc.model,
+                 (unsigned)ms, status, ok ? "" : " — ", ok ? "" : why);
+        sd_log("AI", "STT %s %s %ums HTTP %d%s%.100s", ok ? "OK" : "FAIL", sc.groq ? "groq" : "openai",
+               (unsigned)ms, status, ok ? "" : " — ", ok ? "" : why);
+    }
+    if (status_out != NULL) {
+        *status_out = status;
     }
     return ok;
+}
+
+/* v0.9.4: 듣기 엔진은 ai_engine.c가 고른다 — groq_key가 있으면 Groq(무료·초고속), 없으면 OpenAI gpt-transcribe.
+ *  응답은 둘 다 {"text":"..."}라 아래 파서는 그대로 쓴다.
+ * v0.9.8: Groq 실패(HTTP 0·전송 실패·타임아웃·429·5xx·401/403)면 OpenAI gpt-transcribe 키가 있을 때 즉시 1회 폴백.
+ *  Groq가 3회 연속 실패하면 5분 동안 Groq를 건너뛰고 OpenAI로 바로 간다. */
+bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_len, char *err_out,
+                   size_t err_len, const char *prompt)
+{
+    if (text_out != NULL && text_len > 0) {
+        text_out[0] = '\0';
+    }
+    if (err_out != NULL && err_len > 0) {
+        err_out[0] = '\0';
+    }
+    if (wav == NULL || len < 44) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "녹음 데이터 없음");
+        }
+        return false;
+    }
+    if (!audio_bufs_ensure()) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "오디오 버퍼 메모리 없음");
+        }
+        return false;
+    }
+
+    const int64_t now_us = esp_timer_get_time();
+    const bool oai_set = oai_key_is_set();
+    const bool groq_set = ai_engine_groq_set();
+    const bool groq_skip = stt_groq_skip_now(s_stt_groq_cool_until_us, now_us, oai_set);
+
+    if (groq_set && !groq_skip) {
+        char gerr[160] = "";
+        int gstatus = 0;
+        if (stt_http_once(true, wav, len, text_out, text_len, gerr, sizeof(gerr), prompt, &gstatus)) {
+            s_stt_groq_fail_streak = 0;
+            if (err_out != NULL && err_len > 0) {
+                err_out[0] = '\0';
+            }
+            return true;
+        }
+        s_stt_groq_fail_streak++;
+        if (stt_groq_enter_cooldown(s_stt_groq_fail_streak) && oai_set) {
+            s_stt_groq_cool_until_us = esp_timer_get_time() + (int64_t)STT_GROQ_COOLDOWN_MS * 1000;
+            sd_log("AI", "Groq STT %d회 연속 실패(HTTP %d) — %u분 동안 건너뛰고 OpenAI로 직행", s_stt_groq_fail_streak,
+                   gstatus, (unsigned)(STT_GROQ_COOLDOWN_MS / 60000));
+            s_stt_groq_fail_streak = 0;
+        }
+        if (stt_should_fallback(true, gstatus, oai_set)) {
+            char oerr[160] = "";
+            int ostatus = 0;
+            if (stt_http_once(false, wav, len, text_out, text_len, oerr, sizeof(oerr), prompt, &ostatus)) {
+                sd_log("AI", "STT 폴백 OK — groq 실패(%.70s) → openai gpt-transcribe", gerr);
+                if (err_out != NULL && err_len > 0) {
+                    err_out[0] = '\0';
+                }
+                return true;
+            }
+            if (err_out != NULL && err_len > 0) {
+                snprintf(err_out, err_len, "Groq %.60s / OpenAI %.60s", gerr, oerr);
+            }
+            return false;
+        }
+        if (err_out != NULL && err_len > 0) {
+            snprintf(err_out, err_len, "%s", gerr);
+        }
+        return false;
+    }
+
+    if (oai_set) {
+        /* Groq 키 없음 또는 Groq 쿨다운 중 → OpenAI gpt-transcribe */
+        return stt_http_once(false, wav, len, text_out, text_len, err_out, err_len, prompt, NULL);
+    }
+    if (err_out != NULL && err_len > 0) {
+        snprintf(err_out, err_len, "음성인식 키 없음 (OpenAI 또는 Groq)");
+    }
+    return false;
 }
 
 /* ---------- v0.5.0: 보드 내 즉석 음성 비서 (두뇌: OpenAI gpt-5.4-mini / Gemini gemini-helium) ----------

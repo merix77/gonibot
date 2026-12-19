@@ -477,7 +477,8 @@ static void ai_status_json(cJSON *o)
     cJSON_AddStringToObject(a, "tavily_tail", tail);
     cJSON_AddStringToObject(a, "stt_prov", sc.groq ? "groq" : "openai");
     cJSON_AddStringToObject(a, "stt_model", sc.model);
-    cJSON_AddStringToObject(a, "tts_model", OAI_TTS_MODEL);
+    cJSON_AddStringToObject(a, "tts_model", audio_tts_model_get()); /* v0.9.8: 실제 사용 중인 TTS 모델 */
+    cJSON_AddStringToObject(a, "tts_voice", audio_tts_voice_get()); /* v0.9.8: 실제 사용 중인 TTS 성우 */
     cJSON_AddBoolToObject(a, "chat_ready", ai_engine_chat_ready());
     cJSON_AddBoolToObject(a, "stt_ready", ai_engine_stt_ready());
     cJSON_AddBoolToObject(a, "tts_ready", ai_engine_tts_ready());
@@ -676,6 +677,7 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "time_src", timesync_source());       /* v0.4.5: none|nvs|sntp|http */
     cJSON_AddBoolToObject(o, "time_valid", timesync_valid());
     cJSON_AddNumberToObject(o, "vol", audio_volume_get());
+    cJSON_AddBoolToObject(o, "spk_eq", audio_spk_eq_get()); /* v0.9.8: 스피커 저음 컷 EQ ON/OFF */
     cJSON_AddBoolToObject(o, "oai_key_set", oai_key_is_set());
     cJSON_AddBoolToObject(o, "hotword", voice_hotword_get());
     ai_status_json(o); /* v0.9.4: 두뇌·듣기·말하기 조합과 키 설정 여부 */
@@ -1280,6 +1282,95 @@ static esp_err_t api_voice_briefing_post(httpd_req_t *req)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", ok);
     cJSON_AddStringToObject(o, "note", "브리핑 재생을 요청했습니다");
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "audio queue full");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/audio_cfg  {"spk_eq": true|false|0|1, "tts_model": "tts-1"|"tts-1-hd", "tts_voice": "alloy"...}
+ *  v0.9.8 — 스피커 음질 EQ · TTS 모델 · 성우 설정. 없는 필드는 그대로 둔다. */
+static esp_err_t api_audio_cfg_post(httpd_req_t *req)
+{
+    char body[512];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    bool ok = true;
+    char msg[160] = "";
+
+    const cJSON *jeq = cJSON_GetObjectItemCaseSensitive(root, "spk_eq");
+    if (jeq != NULL) {
+        int want = -1;
+        if (cJSON_IsNumber(jeq)) {
+            want = (jeq->valueint != 0) ? 1 : 0;
+        } else if (cJSON_IsTrue(jeq)) {
+            want = 1;
+        } else if (cJSON_IsString(jeq) && jeq->valuestring != NULL) {
+            const char *s = jeq->valuestring;
+            if (strcmp(s, "1") == 0 || strcmp(s, "on") == 0 || strcmp(s, "true") == 0) {
+                want = 1;
+            } else if (strcmp(s, "0") == 0 || strcmp(s, "off") == 0 || strcmp(s, "false") == 0) {
+                want = 0;
+            }
+        } else if (!cJSON_IsString(jeq) && !cJSON_IsNumber(jeq) && !cJSON_IsTrue(jeq)) {
+            want = 0; /* JSON 불리언 false (cJSON_False) */
+        }
+        if (want < 0) {
+            ok = false;
+            snprintf(msg, sizeof(msg), "spk_eq는 0/1(true/false) 중 하나여야 합니다");
+        } else if (!audio_spk_eq_set(want != 0)) {
+            ok = false;
+            snprintf(msg, sizeof(msg), "spk_eq 저장 실패 (NVS)");
+        }
+    }
+    const cJSON *jm = cJSON_GetObjectItemCaseSensitive(root, "tts_model");
+    if (cJSON_IsString(jm) && jm->valuestring != NULL && jm->valuestring[0] != '\0') {
+        if (!audio_tts_model_set(jm->valuestring)) {
+            ok = false;
+            snprintf(msg, sizeof(msg), "tts_model은 tts-1 · tts-1-hd 중 하나여야 합니다");
+        }
+    }
+    const cJSON *jv = cJSON_GetObjectItemCaseSensitive(root, "tts_voice");
+    if (cJSON_IsString(jv) && jv->valuestring != NULL && jv->valuestring[0] != '\0') {
+        if (!audio_tts_voice_set(jv->valuestring)) {
+            ok = false;
+            snprintf(msg, sizeof(msg), "tts_voice는 alloy·ash·coral·echo·fable·onyx·nova·sage·shimmer 중 하나여야 합니다");
+        }
+    }
+    cJSON_Delete(root);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", msg);
+    }
+    cJSON_AddBoolToObject(o, "spk_eq", audio_spk_eq_get());
+    cJSON_AddStringToObject(o, "tts_model", audio_tts_model_get());
+    cJSON_AddStringToObject(o, "tts_voice", audio_tts_voice_get());
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    ESP_LOGI(TAG, "스피커 설정 → EQ %s · TTS %s/%s", audio_spk_eq_get() ? "ON" : "OFF", audio_tts_model_get(),
+             audio_tts_voice_get());
+    return send;
+}
+
+/* POST /api/audio/test?phrase=0|1 — 스피커 EQ·성우·모델 비교 청취용 테스트 멘트 재생 */
+static esp_err_t api_audio_test_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"phrase"};
+    const int phrase = query_int(req, keys, 1, 0);
+    const bool ok = voice_play_tts_test(phrase == 1 ? 1 : 0);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddNumberToObject(o, "phrase", phrase == 1 ? 1 : 0);
+    cJSON_AddStringToObject(o, "note", "테스트 멘트를 재생합니다");
     if (!ok) {
         cJSON_AddStringToObject(o, "error", "audio queue full");
     }
@@ -2502,7 +2593,7 @@ void web_server_start(void)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 82; /* v0.9.4: AI 엔진 설정(/api/ai) 1개 추가 (80 → 82) */
+    cfg.max_uri_handlers = 86; /* v0.9.8: 스피커/TTS 설정(/api/audio_cfg)·테스트 멘트(/api/audio/test) 2개 추가 (82 → 86) */
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 15;
@@ -2538,6 +2629,8 @@ void web_server_start(void)
         {.uri = "/api/volume", .method = HTTP_POST, .handler = api_volume_post},
         {.uri = "/api/oai_key", .method = HTTP_POST, .handler = api_oai_key_post},
         {.uri = "/api/ai", .method = HTTP_POST, .handler = api_ai_post},
+        {.uri = "/api/audio_cfg", .method = HTTP_POST, .handler = api_audio_cfg_post},
+        {.uri = "/api/audio/test", .method = HTTP_POST, .handler = api_audio_test_post},
         {.uri = "/api/voice/status", .method = HTTP_GET, .handler = api_voice_status_get},
         {.uri = "/api/voice/record", .method = HTTP_POST, .handler = api_voice_record_post},
         {.uri = "/api/voice/stop", .method = HTTP_POST, .handler = api_voice_stop_post},

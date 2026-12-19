@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.9.7</div>
+    <div class="tag" id="ver">v0.9.8</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,19 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.9.8 — 스피커 음질 소프트웨어 업그레이드(250Hz 저음 컷 EQ · 소프트 리미터) · TTS 모델·성우 선택 · 호출어 오인식 변형 · Groq→OpenAI STT 폴백</h2>
+    <ul>
+      <li><b>스피커 저음 컷 EQ (기본 ON · NVS <code>spk_eq</code>)</b>: 내장 스피커가 제대로 재생 못 하는 <b>250Hz 이하 저음을 2차 버터워스 하이패스</b>(2차 biquad, Q 0.7071, 재생 샘플레이트에 맞춰 계수 계산)로 깎아 웅웅거림·콘 떨림·찌그러짐을 줄입니다(80Hz 약 -20dB, 1kHz 목소리 대역은 그대로). 3kHz <b>+2dB 프레즌스</b>로 목소리를 살짝 또렷하게, 문턱 26624의 <b>소프트 니 리미터</b>로 고게인에서도 하드 클리핑 없이 부드럽게 누릅니다. 재생 시작마다 필터 상태를 초기화하고, 짧은 차임·알람·부팅 비프는 그대로 둡니다.</li>
+      <li><b>TTS 모델·성우 선택</b> (NVS <code>tts_model</code>·<code>tts_voice</code>): 모델 <code>tts-1</code>(기본·빠름·저렴) / <code>tts-1-hd</code>(고음질) · 성우는 tts-1/tts-1-hd 공식 9종 <code>alloy</code>(기본) <code>ash</code> <code>coral</code> <code>echo</code> <code>fable</code> <code>onyx</code> <code>nova</code> <code>sage</code> <code>shimmer</code>.</li>
+      <li><b>캐시 안 섞임</b>: TTS SD 캐시 키에 <b>모델·성우 변이</b>를 넣어, 성우나 모델을 바꾸면 같은 문구라도 새로 받습니다. 호출 응답("네, 주인님!") 캐시 파일도 성우·모델을 바꾸면 지워 다음 부팅 때 새 성우로 다시 받습니다.</li>
+      <li><b>웹</b> <code>gonibot.local</code> <b>「🔊 스피커 음질 · 성우」 카드</b>: 저음 컷 EQ ON/OFF 스위치 · <b>테스트 멘트 재생</b>(두 문구) · TTS 모델·성우 드롭다운 · 저장. <code>POST /api/audio_cfg</code> · <code>POST /api/audio/test</code> · <code>/api/info</code>의 <code>spk_eq</code>·<code>ai.tts_model</code>·<code>ai.tts_voice</code>.</li>
+      <li><b>호출어 오인식 변형 보완</b>: "아리야"를 Whisper가 " 아래야."로 적어 호출어 인정 0회였던 실기 캐처를 반영해 <b>아래야·아래아·아레야·아레아·아려야·아리여·아라야·알레야·알래야·하래야·하레야·아디야·야리야·아리애·아리에·area</b>를 호출어로 인정합니다(앞뒤 공백·마침표는 지우고 비교, 2음절 아리·리야는 오탐 방지로 제외).</li>
+      <li><b>Groq STT HTTP 0 → OpenAI 자동 폴백</b>: 실기 SD 로그의 <code>STT FAIL groq 1101ms HTTP 0</code> 7연속이 OpenAI로 넘어가지 않아 호출어가 전부 실패하던 문제를 고쳤습니다. 원인은 <code>audio_stt_wav()</code>에서 multipart 본문(WAV)을 HTTPS로 보내는 중(<code>esp_http_client_write</code>) 0 이하를 돌려받으면 HTTP 0으로 기록하고 바로 빠져나와 OpenAI로 폴백하지 않던 것입니다. 이제 Groq가 <b>HTTP 0(연결/전송/TLS)·408·429·5xx·401/403</b>로 실패하면 OpenAI 키가 있을 때 <b>gpt-transcribe로 즉시 1회 폴백</b>하고, <b>3회 연속 실패하면 5분 동안 Groq를 건너뛰고 OpenAI로 직행</b>합니다(OpenAI 키가 없으면 Groq 계속). SD 로그에 <code>STT FAIL … — 음성인식 연결 실패 (ESP_ERR_…)</code>·<code>음성 전송 실패 (n/m바이트, write=0, 서버 HTTP …)</code>·<code>STT 폴백 OK — groq 실패(…) → openai gpt-transcribe</code>처럼 원인을 남깁니다.</li>
+      <li>v0.9.7(뒷문장 누락 근본 수정·눈 테마 3종·자동 야간모드·금액/날짜 말하기), v0.9.6 이하 기능과 PIN 백업 포맷(GBSEC1 ver 1)은 <b>그대로</b>입니다.</li>
     </ul>
   </div>
 
@@ -383,7 +396,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.9.7 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.9.8 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

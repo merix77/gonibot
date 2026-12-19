@@ -71,6 +71,9 @@
 #define NVS_KEY_BG_ON     "bg_on"  /* v0.6.6: 탁상시계 배경 이미지(/sdcard/bg/wallpaper.bin) 적용 ON/OFF */
 #define NVS_KEY_EYE_THEME "eye_theme" /* v0.9.7: 눈 테마 0=EMO(기본) 1=미니 2=오렌지(클래식) — 없으면 EMO */
 #define NVS_KEY_NIGHT_MODE "night_mode" /* v0.9.7: 자동 야간 밝기 낮춤 23:00~07:00 ON/OFF (없으면 ON) */
+#define NVS_KEY_SPK_EQ    "spk_eq"   /* v0.9.8: 스피커 저음 컷 EQ(250Hz HPF + 프레즌스 + 소프트 리미터) u8 1=ON(기본) 0=OFF */
+#define NVS_KEY_TTS_MODEL "tts_model" /* v0.9.8: OpenAI TTS 모델 "tts-1"(기본) | "tts-1-hd" */
+#define NVS_KEY_TTS_VOICE "tts_voice" /* v0.9.8: OpenAI TTS 성우 (기본 alloy, tts-1/tts-1-hd 공식 9종만) */
 
 /* v0.4.0 — 자동 회전 (QMI8658 6축 IMU, 주소 0x6B, 공유 I2C GPIO14/15)
  * v0.4.7: 기본값 ON. 화면 방향을 직접 고르면(auto off) NVS "auto_rot2"=0 으로 저장된다. */
@@ -125,6 +128,27 @@
 #define OAI_TTS_MODEL "tts-1"
 #define OAI_TTS_VOICE "alloy"
 #define OAI_KEY_MAX   200
+
+/* v0.9.8 — 스피커 음질 소프트웨어 업그레이드 + TTS 모델·성우 선택 (NVS "spk_eq" · "tts_model" · "tts_voice")
+ *  - 초소형 1W 내장 스피커가 재생 못 하는 250Hz 이하 저음을 2차 버터워스 하이패스(미분음)로 깎아
+ *    콘 떨림·웅웅거림·찌그러짐을 줄이고, 약 3kHz +2dB 프레즌스로 목소리를 또렷하게, 소프트 리미터로 부드럽게 잡는다.
+ *  - 짧은 차임·알람·부팅 비프(play_tone 등)는 저음 비프가 사라지지 않도록 EQ 대상에서 뺀다(WAV 음성·재생 경로만).
+ *  - TTS 모델은 tts-1(기본·빠름·저렴) / tts-1-hd(고음질·약간 더 부드러움).
+ *  - 성우는 tts-1·tts-1-hd가 공식 지원하는 9종만: alloy(기본) ash coral echo fable onyx nova sage shimmer
+ *    (ballad·verse·marin·cedar는 tts-1/tts-1-hd에서 지원하지 않아 넣지 않는다 — OpenAI 공식 문서 2026-12 기준). */
+#define TTS_MODEL_DEF      OAI_TTS_MODEL
+#define TTS_VOICE_DEF      OAI_TTS_VOICE
+#define TTS_MODEL_MAX      16
+#define TTS_VOICE_MAX      16
+#define TTS_VARIANT_MAX    40  /* "tts-1-hd/shimmer" — tts_cache 키 변이(model+voice) 문자열 */
+#define SPK_HPF_CUTOFF_HZ  250.0f  /* 초소형 스피커 저음 컷 (2차 버터워스, Q=0.7071) */
+#define SPK_HPF_Q          0.7071f
+#define SPK_PRESENCE_HZ    3000.0f /* 또렷함 미세 보정 (신중하게 +2dB만) */
+#define SPK_PRESENCE_Q     0.9f
+#define SPK_PRESENCE_DB    2.0f
+/* 웹 [테스트 멘트 재생] — 두 문구 모두 240B 이하라 TTS SD 캐시 대상이 된다(같은 문구 재생은 API 호출 0) */
+#define AUDIO_TEST_PHRASE_1 "안녕하세요, 주인님. 스피커 소리 테스트입니다. 오늘도 좋은 하루 보내세요."
+#define AUDIO_TEST_PHRASE_2 "지금은 스피커 음질 비교입니다. 낮은 웅웅거림은 줄이고, 목소리는 또렷하고 부드럽게 들려드립니다."
 
 /* v0.5.0 — 보드 내 즉석 음성 비서: "아리야" 호출 뒤 말한 내용을 두뇌(LLM)로 답하고 TTS로 읽어 준다.
  *  (정육 원가·마진 계산은 1근=600g, 판매가 기준 마진율 포함 — 시스템 프롬프트는 audio.c)
