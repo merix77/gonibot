@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.6.3"
+#define FW_VERSION "0.6.4"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -141,6 +141,16 @@
 #define PICKLE_REPLY_OK     "피클에 전달했어요!"
 #define PICKLE_REPLY_NO_TOPIC "피클 연결이 아직 설정되지 않았어요"
 #define PICKLE_REPLY_FAILED "피클 전달에 실패했어요"
+
+/* v0.6.4 — "아리야" 뒤 말한 내용이 오늘 브리핑 요청이면 gpt-4o-mini·피클로 보내지 않고
+ *  바로 보드 안의 오늘 브리핑(briefing_text / briefing_audio_url)을 재생한다.
+ *  BRIEF_AUTOPLAY는 0 그대로다 — 새 브리핑이 와도 혼자 낭독하지 않는다.
+ *  최근 대화 맥락(최대 6개 user/assistant 메시지)은 audio.c의 PSRAM 히스토리에 쌓고,
+ *  마지막 대화에서 3분이 지났거나 명시적으로 끝냈으면 비운다. */
+#define CONV_HIST_TIMEOUT_MS (3 * 60 * 1000) /* 마지막 대화 뒤 이 시간이 지나면 새 대화로 히스토리 초기화 */
+#define CONV_MAX_TURNS       8               /* 한 호출에 주고받는 최대 턴(첫 질문 포함, 안전 상한) */
+#define CONV_LISTEN_WAIT_MS  5000            /* 후속 말을 기다리는 시간(말 없으면 대화 종료) */
+#define CONV_FOLLOWUP_GAP_MS 250             /* 답변 재생 뒤 후속 청취로 넘어가기 전 여유 */
 
 /* v0.5.0 — 퇴근 전 마감 체크 화면: 오늘 체크 상태를 NVS에 날짜와 함께 저장한다 */
 #define NVS_KEY_CHK_DATE "chk_date" /* u32 YYYYMMDD */

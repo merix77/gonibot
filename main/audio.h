@@ -47,6 +47,11 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
 bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len, char *err_out,
                        size_t err_len);
 
+/* v0.6.4: 연속 대화 맥락(최근 user/assistant 메시지 최대 6개)을 비운다.
+ *  audio_chat_answer()가 성공한 일반 답변을 맥락에 쌓고, 다음 질문의 messages에 이어 넣는다.
+ *  새 "아리야" 대화가 3분 이상 지났거나 이전 대화가 명시적으로 끝났을 때 voice.c가 부른다. */
+void audio_chat_history_clear(void);
+
 /* v0.6.0: Chat 답이 피클 실행 명령 표시([PICKLE])로 시작하는지 */
 bool audio_chat_is_pickle(const char *answer);
 

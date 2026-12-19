@@ -29,9 +29,13 @@ static const char *TAG = "audio";
 #define TTS_BODY_MAX     2200 /* v0.4.13: 1800 → 2200 (briefing_text 1024바이트 + JSON 머리말) */
 #define STT_PREFIX_MAX   640   /* v0.4.8: prompt(한국어 힌트) 필드 추가로 384 → 640 */
 #define STT_RESP_MAX     2048
-/* v0.5.0: 즉석 음성 비서(chat completions) 요청/응답 버퍼 (PSRAM 힙) */
-#define CHAT_BODY_MAX    4096
+/* v0.5.0: 즉석 음성 비서(chat completions) 요청/응답 버퍼 (PSRAM 힙)
+ * v0.6.4: 연속 대화 히스토리를 messages에 넣으므로 요청 버퍼를 4,096 → 8,192B로 늘렸다. */
+#define CHAT_BODY_MAX    8192
 #define CHAT_RESP_MAX    4096
+/* v0.6.4: 최근 대화 히스토리 (user/assistant 메시지 최대 6개 = 3번 주고받음, PSRAM 힙) */
+#define CHAT_HIST_MAX    6
+#define CHAT_HIST_TEXT   320
 
 static char s_err[128];
 
@@ -57,8 +61,17 @@ static int16_t *s_tone_buf = NULL;  /* 효과음 PCM 버퍼 (4,096B) */
 static char *s_tts_body = NULL;     /* TTS 요청 JSON (1,800B) */
 static char *s_stt_prefix = NULL;   /* STT multipart 머리말 (384B) */
 static char *s_stt_resp = NULL;     /* STT 응답 JSON (2,048B) */
-static char *s_chat_body = NULL;    /* v0.5.0: Chat 요청 JSON (4,096B) */
+static char *s_chat_body = NULL;    /* v0.5.0: Chat 요청 JSON (8,192B) */
 static char *s_chat_resp = NULL;    /* v0.5.0: Chat 응답 JSON (4,096B) */
+
+/* v0.6.4: 대화 맥락 — 최근 user/assistant 메시지를 고리 모양으로 보관한다 (PSRAM 힙).
+ *  voice 태스크 한 곳에서만 쓰고, 큰 버퍼는 내부 SRAM을 아끼려고 오디오 버퍼처럼 PSRAM에 잡는다. */
+typedef struct {
+    char role[10];
+    char text[CHAT_HIST_TEXT];
+} chat_hist_item_t;
+static chat_hist_item_t *s_chat_hist = NULL;
+static int s_chat_hist_n = 0;
 
 static void *audio_big_alloc(size_t n)
 {
@@ -95,8 +108,12 @@ static bool audio_bufs_ensure(void)
     if (s_chat_resp == NULL) {
         s_chat_resp = (char *)audio_big_alloc(CHAT_RESP_MAX);
     }
+    if (s_chat_hist == NULL) {
+        s_chat_hist = (chat_hist_item_t *)audio_big_alloc(sizeof(chat_hist_item_t) * CHAT_HIST_MAX);
+    }
     return s_in != NULL && s_mono != NULL && s_tone_buf != NULL && s_tts_body != NULL &&
-           s_stt_prefix != NULL && s_stt_resp != NULL && s_chat_body != NULL && s_chat_resp != NULL;
+           s_stt_prefix != NULL && s_stt_resp != NULL && s_chat_body != NULL && s_chat_resp != NULL &&
+           s_chat_hist != NULL;
 }
 
 /* ---------- 볼륨 (NVS "vol", 기본 70) ---------- */
@@ -1134,6 +1151,27 @@ static void chat_clean_text(char *s)
     s[o] = '\0';
 }
 
+/* v0.6.4: 대화 히스토리 비우기 — 새 대화 시작(3분 경과·명시적 종료) 때 voice.c가 부른다. */
+void audio_chat_history_clear(void)
+{
+    s_chat_hist_n = 0;
+}
+
+/* 최근 대화 한 줄을 뒤에 붙이고, CHAT_HIST_MAX를 넘으면 가장 오래된 것부터 버린다. */
+static void chat_hist_push(const char *role, const char *text)
+{
+    if (s_chat_hist == NULL || role == NULL || text == NULL) {
+        return;
+    }
+    if (s_chat_hist_n >= CHAT_HIST_MAX) {
+        memmove(&s_chat_hist[0], &s_chat_hist[1], sizeof(chat_hist_item_t) * (CHAT_HIST_MAX - 1));
+        s_chat_hist_n = CHAT_HIST_MAX - 1;
+    }
+    snprintf(s_chat_hist[s_chat_hist_n].role, sizeof(s_chat_hist[s_chat_hist_n].role), "%s", role);
+    copy_utf8(s_chat_hist[s_chat_hist_n].text, CHAT_HIST_TEXT, text);
+    s_chat_hist_n++;
+}
+
 bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len, char *err_out,
                        size_t err_len)
 {
@@ -1179,7 +1217,31 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
         return false;
     }
     n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 64, CHAT_SYSTEM_KO);
-    int m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"},{\"role\":\"user\",\"content\":\"");
+    int m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"}");
+    if (m <= 0 || n + m >= CHAT_BODY_MAX - 16) {
+        memset(key, 0, sizeof(key));
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "요청 준비 실패");
+        }
+        return false;
+    }
+    n += m;
+    /* v0.6.4: 최근 대화(최대 6개 user/assistant 메시지)를 이어 붙인다. 남는 공간이 없으면 거기서 끊는다. */
+    for (int i = 0; i < s_chat_hist_n; i++) {
+        const size_t rem = CHAT_BODY_MAX - (size_t)n;
+        m = snprintf(body + n, rem, ",{\"role\":\"%s\",\"content\":\"", s_chat_hist[i].role);
+        if (rem < 64 || m <= 0 || (size_t)m >= rem - 32) {
+            break;
+        }
+        n += m;
+        n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 16, s_chat_hist[i].text);
+        m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"}");
+        if (m <= 0) {
+            break;
+        }
+        n += m;
+    }
+    m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, ",{\"role\":\"user\",\"content\":\"");
     if (m <= 0 || n + m >= CHAT_BODY_MAX - 16) {
         memset(key, 0, sizeof(key));
         if (err_out != NULL) {
@@ -1297,7 +1359,12 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
     }
 
     if (ok) {
-        ESP_LOGI(TAG, "Chat 답변 %u바이트", (unsigned)strlen(answer_out));
+        /* v0.6.4: 성공한 일반 답변만 대화 맥락에 남긴다([PICKLE] 표시답은 맥락에 넣지 않는다) */
+        if (!audio_chat_is_pickle(answer_out)) {
+            chat_hist_push("user", question);
+            chat_hist_push("assistant", answer_out);
+        }
+        ESP_LOGI(TAG, "Chat 답변 %u바이트 (히스토리 %d개)", (unsigned)strlen(answer_out), s_chat_hist_n);
     }
 
 done:

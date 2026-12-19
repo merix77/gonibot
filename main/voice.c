@@ -16,6 +16,7 @@
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -68,6 +69,12 @@ static const char *TAG = "voice";
 #define WAKE_CMD_WAIT_MS      4000  /* "네, 말씀하세요" 뒤 명령을 기다리는 시간 (2초 → 4초) */
 #define WAKE_ACK_GAP_MS       120   /* 응답 재생이 끝난 뒤 마이크를 열기 전 여유 (자기 목소리 재녹음 방지) */
 
+/* v0.6.4 — 아리와 연속 대화 (맥락 유지 + 후속 청취)
+ *  - audio_chat_answer()가 최근 4~6개(user/assistant) 메시지를 Chat messages에 이어 넣는다.
+ *  - 답변 TTS를 마치면 바로 idle로 끝내지 않고 짧은 여유 뒤 다시 마이크를 열어 후속 말을 듣는다.
+ *  - 마지막 대화에서 CONV_HIST_TIMEOUT_MS(3분)가 지났거나 명시적으로 끝냈으면 히스토리를 비운다.
+ *  (상수 CONV_HIST_TIMEOUT_MS·CONV_MAX_TURNS·CONV_LISTEN_WAIT_MS·CONV_FOLLOWUP_GAP_MS는 app_config.h) */
+
 typedef enum {
     CMD_NONE = 0,
     CMD_RECORD_START,
@@ -93,6 +100,19 @@ static TaskHandle_t s_key_task = NULL;
 static voice_status_t s_status;
 static volatile bool s_recording = false;
 static volatile bool s_hotword = false;
+
+/* v0.6.4: 연속 대화 상태
+ *  s_conv_listening — 후속 청취 중(녹음 캡처 중). key_task의 PWR 짧은 누름이 이때는 취소로 동작한다.
+ *  s_conv_cancel    — 후속 청취를 취소하라는 표시(PWR 등). capture_pcm 루프가 보고 즉시 빠져나간다.
+ *  s_conv_last_us   — 마지막으로 답을 마친 시각(esp_timer_get_time, µs). 3분 판정과 히스토리 초기화에 쓴다.
+ *  s_conv_hist_clear— 이전 대화가 명시적으로 끝나 다음 대화는 새로 시작해야 함. */
+static volatile bool s_conv_listening = false;
+static volatile bool s_conv_cancel = false;
+static int64_t s_conv_last_us = 0;
+static bool s_conv_hist_clear = true;
+
+static bool do_briefing(void);                  /* v0.6.4: 성공 여부를 돌려준다 */
+static void conversation_followup_loop(int turn); /* v0.6.4: TTS 뒤 자동 후속 청취 */
 
 /* PSRAM 버퍼 (부팅 때 한 번 할당) */
 static uint8_t *s_rec_buf = NULL; /* 44 + 16k*2*10 = 320,044 bytes */
@@ -382,6 +402,11 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
             /* 그 밖의 명령은 녹음 중에는 버린다 */
         }
         if (stop || cancel) {
+            break;
+        }
+        /* v0.6.4: 후속 청취 중 PWR 등으로 취소되면 캡처를 바로 빠져나간다 */
+        if (s_conv_cancel) {
+            cancel = true;
             break;
         }
 
@@ -712,6 +737,224 @@ static void do_pickle_dispatch(const char *heard)
     }
 }
 
+/* ---------- v0.6.4: 음성 브리핑 명령 · 연속 대화 ---------- */
+
+/* 공백·문장부호를 지우고 영문 소문자/숫자/한글(UTF-8)만 남긴다 (브리핑·종료 의사 판정용) */
+static void norm_ko(const char *text, char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    size_t o = 0;
+    if (text != NULL) {
+        for (const unsigned char *p = (const unsigned char *)text; *p != '\0' && o + 4 < cap; p++) {
+            const unsigned char c = *p;
+            if (c < 0x80) {
+                if (isalnum(c)) {
+                    out[o++] = (char)tolower(c);
+                }
+            } else {
+                out[o++] = (char)c; /* 한글 UTF-8 바이트 그대로 */
+            }
+        }
+    }
+    out[o] = '\0';
+}
+
+/* v0.6.4: "아리야" 뒤 말한 내용이 오늘 브리핑을 바로 들으라는 요청인지.
+ *  "브리핑"이 들어가고, 설정·변경·알람 같은 다른 작업(예: "브리핑 알림 설정", "브리핑 문구 변경")이
+ *  아니면 브리핑 재생(do_briefing)으로 보낸다. */
+static bool is_briefing_request(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return false;
+    }
+    char norm[256];
+    norm_ko(text, norm, sizeof(norm));
+    if (strstr(norm, "브리핑") == NULL && strstr(norm, "briefing") == NULL) {
+        return false;
+    }
+    static const char *const other[] = {"설정", "변경", "바꿔", "바꾸", "수정", "등록", "예약",
+                                        "알람", "알림", "리마인더", "타이머", "스케줄", "취소", "삭제",
+                                        "보내", "전달", "만들", "작성", "꺼", "켜"};
+    for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); i++) {
+        if (strstr(norm, other[i]) != NULL) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* v0.6.4: 후속 대화에서 사용자가 끝내려는 말인지("그만", "됐어", "고마워", "수고했어", "종료" 등).
+ *  짧은 문장(한글 8자 정도, 정규화 24바이트 이하)에서만 종료 의사로 본다. */
+static bool is_end_intent(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return false;
+    }
+    char norm[96];
+    norm_ko(text, norm, sizeof(norm));
+    const size_t len = strlen(norm);
+    if (len == 0 || len > 24) {
+        return false;
+    }
+    static const char *const stems[] = {"그만", "됐", "고마", "고맙", "감사", "수고",
+                                       "종료", "끝", "잘가", "잘있어", "빠이"};
+    for (size_t i = 0; i < sizeof(stems) / sizeof(stems[0]); i++) {
+        if (strstr(norm, stems[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 새 "아리야" 대화 시작 때 — 지난 대화에서 3분 이상 지났거나 명시적으로 끝났으면 히스토리를 비운다. */
+static void conv_history_prepare(void)
+{
+    const int64_t now = esp_timer_get_time();
+    if (s_conv_hist_clear || s_conv_last_us == 0 ||
+        (now - s_conv_last_us) > (int64_t)CONV_HIST_TIMEOUT_MS * 1000) {
+        audio_chat_history_clear();
+        ESP_LOGI(TAG, "대화 히스토리 초기화 (새 대화 시작)");
+    }
+    s_conv_hist_clear = false;
+}
+
+static void conv_history_reset(void)
+{
+    audio_chat_history_clear();
+    s_conv_last_us = 0;
+    s_conv_hist_clear = true;
+}
+
+/* v0.6.4: 답변 TTS를 마친 뒤 후속 말을 자동으로 듣는 연속 대화 루프.
+ *  turn은 지금까지 마친 턴 수(첫 질문을 마쳤으면 2턴째부터 듣는다). CONV_MAX_TURNS(8)턴에서 멈춘다.
+ *  - 사용자가 이어서 말하면 맥락(audio.c 히스토리)을 그대로 이어 gpt-4o-mini 답변 + TTS.
+ *  - 후속 대답이 [PICKLE]이면 ntfy로 전달하고 대화를 마친다.
+ *  - 말이 없거나(무음·너무 작음·무음 환각) 종료 의사를 보이면 루프를 끝내고 탁상시계로 돌아간다.
+ *  - 후속 청취 중 PWR 버튼이 눌리면 key_task가 s_conv_cancel을 세우고 ui_return_to_clock()을 부른다.
+ *    여기서는 그 표시를 보고 바로 빠져나와 시계 화면을 건드리지 않는다. */
+static void conversation_followup_loop(int turn)
+{
+    while (turn < CONV_MAX_TURNS) {
+        /* 답변 재생이 끝난 뒤 짧은 여유 뒤 후속 청취로 넘어간다. 이 틈에도 PWR 취소를 받는다. */
+        s_conv_cancel = false;
+        s_conv_listening = true;
+        vTaskDelay(pdMS_TO_TICKS(CONV_FOLLOWUP_GAP_MS));
+        if (s_conv_cancel) {
+            s_conv_listening = false;
+            s_conv_cancel = false;
+            ESP_LOGI(TAG, "후속 청취 취소 → 대화 종료");
+            return;
+        }
+
+        ui_voice_listen(true, "더 말씀하세요");
+        ui_post_note("후속 질문 듣는 중");
+        st_set_state("recording", true);
+        s_recording = true;
+        st_set_record_sec(0);
+
+        bool cancelled = false;
+        bool speech = false;
+        int peak = 0;
+        const int samples = capture_pcm(VOICE_WAKE_REC_SEC, true, CONV_LISTEN_WAIT_MS, &cancelled, &speech, &peak);
+        s_recording = false;
+        s_conv_listening = false;
+        st_set_record_sec(0);
+        st_set_state("idle", false);
+
+        if (s_conv_cancel) {
+            s_conv_cancel = false;
+            ESP_LOGI(TAG, "후속 청취 취소(PWR 등) → 대화 종료");
+            return; /* 시계 복귀는 PWR 쪽(ui_return_to_clock)이 이미 처리했다 */
+        }
+        if (samples <= 0 || peak < VOICE_STT_MIN_PEAK) {
+            ESP_LOGI(TAG, "후속 말 없음(samples=%d, peak=%d, cancelled=%d) → 대화 종료", samples, peak,
+                     cancelled ? 1 : 0);
+            ui_voice_listen_done(NULL, 800);
+            return;
+        }
+
+        wav_write_header(s_rec_buf, (uint32_t)samples * 2);
+        const size_t wav_len = 44 + (size_t)samples * 2;
+        char text[MEMO_TEXT_MAX] = "";
+        char err[128] = "";
+        if (!oai_key_is_set()) {
+            ui_voice_listen_done(NULL, 800);
+            return;
+        }
+        st_set_state("transcribing", false);
+        ui_voice_listen(true, "생각 중");
+        ui_post_note("음성 변환 중");
+        if (!audio_stt_wav(s_rec_buf, wav_len, text, sizeof(text), err, sizeof(err), STT_PROMPT_KO)) {
+            st_set_error(err[0] != '\0' ? err : "음성 변환 실패");
+            ui_voice_listen_done("못 들었어요", 1600);
+            return;
+        }
+        if (text[0] == '\0' || stt_is_hallucination(text) || stt_is_prompt_echo(text)) {
+            ESP_LOGI(TAG, "후속 무음/환각 무시 → 대화 종료: \"%s\"", text);
+            st_set_text("");
+            ui_voice_listen_done(NULL, 800);
+            return;
+        }
+        st_set_text(text);
+        st_set_heard(text, false);
+
+        if (is_end_intent(text)) {
+            ESP_LOGI(TAG, "대화 종료 의사: \"%s\"", text);
+            conv_history_reset();
+            ui_voice_listen_done("네, 또 불러주세요", 1500);
+            return;
+        }
+        if (is_briefing_request(text)) {
+            /* 연속 대화 중 "브리핑 들려줘"도 같은 브리핑 재생으로 보낸다 */
+            st_set_answer("브리핑 재생");
+            ui_voice_listen(true, "브리핑 들려드릴게요");
+            const bool ok = do_briefing();
+            st_set_state("idle", false);
+            ui_voice_listen_done(ok ? "브리핑 끝났어요" : "브리핑이 없어요", ok ? 2000 : 2500);
+            return;
+        }
+
+        char answer[320] = "";
+        char aerr[128] = "";
+        st_set_answer("");
+        st_set_state("transcribing", false);
+        ui_voice_listen(true, "생각 중");
+        ui_post_note("답변 생각 중");
+        if (!audio_chat_answer(text, answer, sizeof(answer), aerr, sizeof(aerr))) {
+            st_set_error(aerr[0] != '\0' ? aerr : "답변 실패");
+            ui_post_note("답변 실패");
+            st_set_state("idle", false);
+            ui_voice_listen_done("답변 실패", 2500);
+            ESP_LOGW(TAG, "연속 답변 실패: %s", aerr[0] != '\0' ? aerr : "(사유 없음)");
+            return;
+        }
+        if (audio_chat_is_pickle(answer)) {
+            do_pickle_dispatch(text); /* 피클 명령이면 ntfy로 전달하고 대화를 마친다 */
+            return;
+        }
+        s_conv_last_us = esp_timer_get_time();
+        st_set_answer(answer);
+        st_set_error("");
+        st_set_state("playing", false);
+        ui_voice_qa(text, answer, 120000);
+        const bool spoke = audio_tts_speak(answer);
+        st_set_state("idle", false);
+        if (!spoke) {
+            st_set_error(audio_last_error());
+            ui_post_note("답변 소리 재생 실패");
+            ui_voice_qa(text, answer, 4000);
+            return;
+        }
+        ui_post_note("답변 완료");
+        ESP_LOGI(TAG, "연속 답변 %d턴: \"%.120s\"", turn, answer);
+        turn++;
+    }
+    /* 안전 상한(CONV_MAX_TURNS)에 닿았다 */
+    ui_voice_listen_done("네, 또 불러주세요", 1500);
+}
+
 static void do_record_cmd(int max_sec, bool from_wake)
 {
     if (max_sec <= 0 || max_sec > AUDIO_REC_MAX_SEC) {
@@ -828,10 +1071,26 @@ static void do_record_cmd(int max_sec, bool from_wake)
     st_set_record_sec(0);
     st_set_state("idle", false);
 
+    /* v0.6.4: "아리야" 뒤 "브리핑"을 말하면(설정·변경 같은 다른 작업이 아니면) gpt-4o-mini나
+     * 피클로 보내지 않고 바로 보드 안의 오늘 브리핑(briefing_text / briefing_audio_url)을 재생한다.
+     * BRIEF_AUTOPLAY는 0 그대로다 — 새 브리핑이 와도 혼자 낭독하지 않고 이 음성 명령·웹 버튼으로만 듣는다. */
+    if (from_wake && text[0] != '\0' && is_briefing_request(text)) {
+        st_set_answer("브리핑 재생");
+        st_set_error("");
+        ui_voice_listen(true, "브리핑 들려드릴게요");
+        const bool ok = do_briefing();
+        st_set_state("idle", false);
+        ui_voice_listen_done(ok ? "브리핑 끝났어요" : "브리핑이 없어요", ok ? 2000 : 2500);
+        ESP_LOGI(TAG, "음성 브리핑 명령: \"%.120s\" (%s)", text, ok ? "ok" : "실패");
+        return;
+    }
+
     /* v0.5.0: "아리야"로 깨어나 말한 질문은 즉석 음성 비서로 답한다.
      *  STT 글 → OpenAI Chat(gpt-4o-mini, 정육 원가·마진 규칙) → 답을 화면에 띄우고 TTS로 스피커에 읽어 준다.
-     *  (녹음은 지금처럼 메모로도 저장해 둔다) */
+     *  (녹음은 지금처럼 메모로도 저장해 둔다)
+     * v0.6.4: 최근 대화 맥락을 이어 답하고, 답변 뒤에는 후속 말을 자동으로 듣는 연속 대화 루프로 넘어간다. */
     if (from_wake && text[0] != '\0' && oai_key_is_set()) {
+        conv_history_prepare(); /* 3분 경과·명시적 종료면 히스토리 초기화 */
         char answer[320] = "";
         char aerr[128] = "";
         st_set_answer("");
@@ -844,11 +1103,11 @@ static void do_record_cmd(int max_sec, bool from_wake)
                 do_pickle_dispatch(text);
                 return;
             }
+            s_conv_last_us = esp_timer_get_time();
             st_set_answer(answer);
             st_set_error("");
             st_set_state("playing", false);
-            /* 답을 화면에 띄운 채 TTS로 읽어 준다. 말하는 동안 화면 유지를 위해 긴 hold,
-             * 재생이 끝나면 다시 짧은 hold로 불러 복귀를 예약한다. */
+            /* 답을 화면에 띄운 채 TTS로 읽어 준다. 말하는 동안 화면 유지를 위해 긴 hold. */
             ui_voice_qa(text, answer, 120000);
             const bool spoke = audio_tts_speak(answer);
             st_set_state("idle", false);
@@ -858,9 +1117,10 @@ static void do_record_cmd(int max_sec, bool from_wake)
                 ui_voice_qa(text, answer, 4000);
             } else {
                 ui_post_note("답변 완료");
-                ui_voice_qa(text, answer, 6000);
+                ESP_LOGI(TAG, "즉석 답변: \"%.120s\" (TTS ok)", answer);
+                /* v0.6.4: 바로 시계로 돌아가지 않고 후속 말을 짧게 기다리며 직접 들어 준다 */
+                conversation_followup_loop(2);
             }
-            ESP_LOGI(TAG, "즉석 답변: \"%.120s\" (TTS %s)", answer, spoke ? "ok" : "실패");
             return;
         }
         st_set_error(aerr[0] != '\0' ? aerr : "답변 실패");
@@ -905,7 +1165,7 @@ static void do_play_memo_index(int index)
     st_set_state("idle", false);
 }
 
-static void do_briefing(void)
+static bool do_briefing(void)
 {
     /* v0.4.13: 스냅샷이 2KB를 넘으므로 voice 태스크 스택(10KB)을 아끼려고 static으로 둔다.
      *  do_briefing은 voice 태스크 한 곳에서만 호출된다. */
@@ -913,10 +1173,11 @@ static void do_briefing(void)
     status_client_get(&st);
     st_set_error("");
     st_set_state("playing", false);
+    bool ok = false;
 
     if (st.briefing_audio_url[0] != '\0') {
         ui_post_note("브리핑 재생 중");
-        bool ok = audio_play_wav_url(st.briefing_audio_url, 20000);
+        ok = audio_play_wav_url(st.briefing_audio_url, 20000);
         if (!ok && st.briefing_text[0] != '\0' && oai_key_is_set()) {
             ok = audio_tts_speak(st.briefing_text);
         }
@@ -928,7 +1189,8 @@ static void do_briefing(void)
             st_set_error("OpenAI 키가 없어 브리핑 글을 읽지 못합니다");
         } else {
             ui_post_note("브리핑 재생 중");
-            if (!audio_tts_speak(st.briefing_text)) {
+            ok = audio_tts_speak(st.briefing_text);
+            if (!ok) {
                 st_set_error(audio_last_error());
             }
         }
@@ -936,6 +1198,7 @@ static void do_briefing(void)
         st_set_error("브리핑이 없습니다");
     }
     st_set_state("idle", false);
+    return ok;
 }
 
 /* ---------- "아리야/아리아" 호출어 (v0.4.16, 이전 v0.4.10~v0.4.15 "자비스") ---------- */
@@ -1255,9 +1518,18 @@ static void button_volume_step(int delta)
 }
 
 /* v0.6.3: PWR 버튼 짧은 누름 → 시계가 아닌 화면(큰 눈·알림 상세·마감 체크)이면 탁상시계로 즉시 복귀.
- *  음성 녹음·변환·재생 중에는 방해하지 않는다(그대로 진행). */
+ *  음성 녹음·변환·재생 중에는 방해하지 않는다(그대로 진행).
+ * v0.6.4: 연속 대화의 후속 청취 중에는 취소로 동작한다 — s_conv_cancel을 세우고 시계로 돌아간다.
+ *  후속 청취 중에는 녹음 캡처로 s_recording=true라 voice_is_active()가 참이므로 이 검사를 먼저 한다. */
 static void pwr_back_to_clock(const char *source)
 {
+    if (s_conv_listening) {
+        s_conv_cancel = true;
+        if (ui_return_to_clock()) {
+            ESP_LOGI(TAG, "PWR 짧게 누름(%s) → 후속 청취 취소, 탁상시계 복귀", source);
+        }
+        return;
+    }
     if (voice_is_active()) {
         ESP_LOGI(TAG, "PWR 짧게 누름(%s) — 음성 처리 중이라 시계 복귀를 건너뜀", source);
         return;
