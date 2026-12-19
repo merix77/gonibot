@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.9.5"
+#define FW_VERSION "0.9.7"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -69,6 +69,8 @@
 #define NVS_KEY_BRIEF_HASH "brief_hash" /* v0.4.0: 마지막으로 읽어 준 브리핑 해시 */
 #define NVS_KEY_ALARMS    "alarms" /* v0.6.5: 보드 자체 알람·타이머 슬롯 blob (최대 8개, 재부팅 후 유지) */
 #define NVS_KEY_BG_ON     "bg_on"  /* v0.6.6: 탁상시계 배경 이미지(/sdcard/bg/wallpaper.bin) 적용 ON/OFF */
+#define NVS_KEY_EYE_THEME "eye_theme" /* v0.9.7: 눈 테마 0=EMO(기본) 1=미니 2=오렌지(클래식) — 없으면 EMO */
+#define NVS_KEY_NIGHT_MODE "night_mode" /* v0.9.7: 자동 야간 밝기 낮춤 23:00~07:00 ON/OFF (없으면 ON) */
 
 /* v0.4.0 — 자동 회전 (QMI8658 6축 IMU, 주소 0x6B, 공유 I2C GPIO14/15)
  * v0.4.7: 기본값 ON. 화면 방향을 직접 고르면(auto off) NVS "auto_rot2"=0 으로 저장된다. */

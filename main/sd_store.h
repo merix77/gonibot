@@ -35,8 +35,10 @@ void sd_store_init(void);
 bool sd_store_ready(void);
 
 /* ---------- 4. 오프라인 자동 로그 (/sdcard/logs/gonibot.log) ---------- */
-/* 타임스탬프와 함께 한 줄을 이어 쓴다. 뮤텍스로 보호. SD 준비 전이면 아무것도 하지 않는다. */
-void sd_log(const char *fmt, ...);
+/* 타임스탬프와 함께 한 줄을 이어 쓴다. 뮤텍스로 보호. SD 준비 전이면 아무것도 하지 않는다.
+ * v0.9.7: 인자 순서는 sd_log("AI", "형식", ...) — 첫 인자 cat(분류)을 [AI] 처럼 붙인다.
+ *  (v0.6.6~v0.9.6 구현은 cat을 형식 문자열로 먹어 분류만 찍고 내용을 잃었다) */
+void sd_log(const char *cat, const char *fmt, ...);
 size_t sd_log_size(void);
 /* 파일 뒷부분 max_bytes만 PSRAM 버퍼로 읽어 돌려준다. 없으면 NULL. *out_len에 길이.
  * 반환 포인터는 heap_caps_free()로 해제한다. */

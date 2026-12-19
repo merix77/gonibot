@@ -2067,7 +2067,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
                 ui_voice_qa(text, answer, 6000);
                 st_set_state("idle", false);
                 archive_chat_append(text, answer);
-                sd_log("답변 화면 표시(TTS 키 없음): \"%.70s\"", answer);
+                sd_log("AI", "답변 화면 표시(TTS 키 없음): \"%.70s\"", answer);
             } else if (!spoke) {
                 st_set_error(audio_last_error());
                 ui_post_note("답변 소리 재생 실패");

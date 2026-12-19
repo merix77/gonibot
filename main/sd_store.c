@@ -82,9 +82,9 @@ static void log_unlock(void)
     }
 }
 
-void sd_log(const char *fmt, ...)
+void sd_log(const char *cat, const char *fmt, ...)
 {
-    if (!sd_store_ready()) {
+    if (!sd_store_ready() || fmt == NULL) {
         return;
     }
     char msg[200];
@@ -108,8 +108,9 @@ void sd_log(const char *fmt, ...)
     } else {
         snprintf(ts, sizeof(ts), "[+%lus]", (unsigned long)(esp_timer_get_time() / 1000000));
     }
-    char line[256];
-    const int n = snprintf(line, sizeof(line), "%s %s\n", ts, msg);
+    /* v0.9.7: 분류([AI]·[BOOT] 등)를 붙여 쓴다 — 호출 규약 sd_log(cat, fmt, ...)이 실제로 동작하게 수정 */
+    char line[288];
+    const int n = snprintf(line, sizeof(line), "%s [%s] %s\n", ts, (cat != NULL && cat[0] != '\0') ? cat : "LOG", msg);
     if (n <= 0) {
         return;
     }

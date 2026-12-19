@@ -82,3 +82,16 @@ bool ui_show_alarm(const char *hhmm, const char *desc);
 /* v0.6.6: SD카드 배경 이미지(/sdcard/bg/wallpaper.bin)를 탁상시계 뒤에 적용하거나
  *  꺼서 기존 검은 시계 화면으로 되돌린다. 다른 태스크(웹·부팅)에서 불러도 안전하다. */
 bool ui_wallpaper_refresh(void);
+
+/* v0.9.7: 눈 테마 3종(EMO 기본 · 미니 · 오렌지) — LVGL 락/비동기로 즉시 반영(NVS 저장 포함).
+ *  큰 눈 모드가 아니면 큰 눈 화면으로 전환해 바로 보여 준다. */
+bool ui_apply_eye_theme(int theme);
+
+/* v0.9.7: 자동 야간 밝기 낮춤 — 밤 23:00~07:00에는 백라이트를 18%(눈부시지 않게, 0% 금지)로,
+ *  아침 7시가 되면 100%로 되돌린다. 설정은 NVS "night_mode"(없으면 ON).
+ *  시각 동기화(timesync_synced)가 안 됐으면 낮 밝기(100%)를 그대로 유지한다. */
+bool ui_night_mode_get(void);
+bool ui_night_mode_set(bool on);  /* NVS 저장 + 즉시 반영 */
+void ui_night_mode_tick(void);    /* main.c 1초 타이머가 호출 */
+bool ui_night_active(void);       /* 지금 야간 밝기로 낮춰져 있는지 */
+int ui_night_brightness(void);    /* 현재 적용된 백라이트 % (진단·웹 표시용) */

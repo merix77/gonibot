@@ -1472,24 +1472,30 @@ bool audio_tts_speak(const char *text)
     return tts_speak_impl(text, false);
 }
 
-bool audio_tts_speak_answer(const char *text)
-{
-    return tts_speak_impl(text, true);
-}
-
-/* ================= v0.9.6: 문장 사이 텀 최소화 (첫 문장 재생 중 다음 문장 미리 받기) =================
- *  speak_answer()는 답을 첫 문장과 나머지로 나눠 첫 문장을 먼저 들려준다(v0.8.0).
- *  그런데 두 번째 문장은 첫 문장 재생이 끝난 뒤에야 OpenAI TTS 요청(TLS 핸드셰이크 포함)을 시작해서
- *  "지금 공릉동 날씨는 …(1~2초 침묵)… 합니다"처럼 문장 사이 텀이 생겼다.
- *  v0.9.6은 첫 문장 WAV를 받은 직후 별도 태스크(ttspair, 내부 RAM 6KB 스택)로 두 번째 문장 TTS WAV를
- *  PSRAM 전용 버퍼(1.5MB)에 미리 받아 두고, 첫 문장 재생이 끝나면 바로 이어 재생한다.
- *  - 첫 문장 재생(voice 태스크)과 다운로드(ttspair)만 겹치고 스피커/마이크는 voice 태스크 한 곳만 만진다.
- *  - 큰 버퍼는 전부 PSRAM 힙(audio_big_alloc) — voice 태스크 스택에는 포인터·작은 상태만 둔다.
- *  - 메모리 부족·태스크 생성 실패·다운로드 실패·타임아웃이면 예전처럼 두 번째 문장을 순차 재생한다.
- *  - 사용자가 말하는 중에 끊으면(play_abort) 미리받기를 취소하고 버퍼를 정리한 뒤 바로 돌아간다. */
-#define TTS_PAIR_BUF_MAX        (1536 * 1024) /* 한 문장 상한 (~31초 @24kHz 16bit) — PSRAM */
+/* ==== TTS_PAIR_BEGIN ==== */
+/* ================= v0.9.7: 답변 조각 읽기 — 끊김 없는 미리받기 + 반드시 이어 읽는 순차 폴백 =================
+ *  v0.9.6 실기 버그: "검색된 뉴스 헤드라인을 전해드릴게요." 첫 문장만 말하고 뒷문장(135자)을 통째로 잃었다.
+ *  원인 — ① 두 번째 문장을 1.5MB 버퍼 하나에 통째로 받으려다 2초 타임아웃에 걸리면 이미 받고 있던 요청을 버리고
+ *  (s_pair_cancel) 새 요청을 처음부터 또 보냈다. ② 그 순간 취소된 태스크가 1.5MB 버퍼와 TLS 연결을 아직 쥐고
+ *  있어서 새 2.5MB 버퍼 요청이 메모리에서 실패하면 speak_answer()가 재시도 없이 그대로 false로 끝났다.
+ *  ③ 1.5MB 버퍼가 가득 차도 read 루프가 ok=true로 끝나 잘린 WAV를 정상으로 재생했다.
+ *  v0.9.7:
+ *   ① 답 전체를 UTF-8 210바이트(한글 ~70자) 이하 조각으로 나눈다(문장 끝 → 단어 경계 → 쉼표 순).
+ *      조각 하나 WAV ≈ 1MB 이하 → 1.5MB 미리받기 버퍼에 넉넉히 들어가고, 240B 이하라 TTS SD 캐시 대상도 된다.
+ *   ② 조각 i를 재생하는 동안 별도 태스크(ttspair, 내부 RAM 8KB)가 조각 i+1을 미리 받는다.
+ *   ③ 미리받기는 중간에 취소하지 않고 최대 TTS_PAIR_WAIT_MAX_MS(30초)까지 기다린다.
+ *   ④ 미리받기 실패·시간 초과·버퍼 초과면 그 조각을 voice 태스크가 2.5MB 버퍼로 순차 재생하고, 실패하면 한 번 더
+ *      시도한다(TTS_SEQ_ATTEMPTS) → 어떤 길이·네트워크 상황에서도 뒷조각이 누락되지 않는다.
+ *   ⑤ 결과·실패 사유(HTTP/버퍼/타임아웃/취소/바지인)를 SD 로그 AI에 남긴다.
+ *  - 큰 버퍼는 전부 PSRAM 힙. voice 태스크 스택·스피커/마이크 규칙은 그대로다. */
+#define TTS_PAIR_BUF_MAX        (1536 * 1024) /* 미리받기 버퍼 상한 (~32초 @24kHz 16bit) — PSRAM */
 #define TTS_PAIR_TEXT_MAX       1024
-#define TTS_PAIR_STACK          6144 /* TLS·HTTP를 쓰므로 내부 RAM (wakecache 태스크와 같은 크기) */
+#define TTS_PAIR_STACK          8192 /* TLS·HTTP 핸드셰이크 여유 — 내부 RAM */
+#define TTS_CHUNK_TEXT_MAX      210  /* 조각 글 상한(UTF-8 바이트, 한글 ~70자) → WAV ~1.1MB + SD 캐시(240B) 대상 */
+#define TTS_PAIR_QMAX           8    /* 조각 최대 개수 (답변 512B ÷ 210B ≈ 3~4조각) */
+#define TTS_PAIR_WAIT_SLICE_MS  100
+#define TTS_PAIR_WAIT_MAX_MS    30000 /* 미리받기 최대 대기 — 끊지 않고 끝까지 기다린다 */
+#define TTS_SEQ_ATTEMPTS        2     /* 순차 폴백 시도 횟수 (첫 시도 + 1회 재시도) */
 #define TTS_PAIR_STATE_IDLE     0
 #define TTS_PAIR_STATE_FETCHING 1
 #define TTS_PAIR_STATE_OK       2
@@ -1502,10 +1508,104 @@ static volatile bool s_pair_cancel = false;
 static bool s_pair_from_cache = false;
 static char s_pair_ckey[TTS_CACHE_NAME_MAX];
 static char s_pair_text[TTS_PAIR_TEXT_MAX];
+static char s_pair_reason[64];
 static char *s_pair_body = NULL; /* ttspair 전용 TTS 요청 JSON (TTS_BODY_MAX, PSRAM) */
 static int64_t s_pair_start_us = 0;
 static SemaphoreHandle_t s_pair_mtx = NULL;
 static SemaphoreHandle_t s_pair_sem = NULL;
+
+/* ---------- 조각 나누기 (순수 함수) ---------- */
+
+static bool tts_utf8_cont(unsigned char c)
+{
+    return (c & 0xC0) == 0x80;
+}
+
+/* UTF-8 글자 중간을 자르지 않으면서 max_bytes를 넘지 않는 최대 길이 */
+static size_t tts_utf8_fit(const char *s, size_t n, size_t max_bytes)
+{
+    if (n <= max_bytes) {
+        return n;
+    }
+    size_t k = max_bytes;
+    while (k > 0 && tts_utf8_cont((unsigned char)s[k])) {
+        k--;
+    }
+    return k;
+}
+
+/* src+*pos에서 다음 TTS 조각 하나를 out에 복사하고 조각의 바이트 수를 돌려준다(0 = 끝).
+ *  - 선행 공백·줄바꿈은 건너뛴다.
+ *  - max_bytes 안에서 자를 곳: ① 문장 끝(. ! ? 뒤 공백·닫는 기호, 12바이트 이상)
+ *    ② 단어 경계(공백, 창의 절반 이상) ③ 쉼표·세미콜론·콜론 뒤 ④ UTF-8 글자 경계(강제 컷). */
+static size_t tts_chunk_next(const char *src, size_t *pos, char *out, size_t out_cap, size_t max_bytes)
+{
+    if (src == NULL || pos == NULL || out == NULL || out_cap == 0 || max_bytes == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    size_t p = *pos;
+    while (src[p] == ' ' || src[p] == '\t' || src[p] == '\r' || src[p] == '\n') {
+        p++;
+    }
+    if (src[p] == '\0') {
+        *pos = p;
+        return 0;
+    }
+    const char *s = src + p;
+    const size_t n = strlen(s);
+    const size_t window = tts_utf8_fit(s, n, max_bytes);
+    size_t cut = window;
+    if (window < n) {
+        size_t sent = 0, word = 0, comma = 0;
+        for (size_t i = 0; i < window; i++) {
+            const char c = s[i];
+            if (c == '.' || c == '!' || c == '?') {
+                size_t j = i + 1;
+                while (j < window && (s[j] == '.' || s[j] == '!' || s[j] == '?')) {
+                    j++;
+                }
+                while (j < window && (s[j] == '"' || s[j] == '\'' || s[j] == ')' || s[j] == ']')) {
+                    j++;
+                }
+                const bool brk = (j >= window) || (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n');
+                if (brk && j >= 12) {
+                    sent = j;
+                }
+            } else if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                if (i >= window / 2) {
+                    word = i; /* 공백 앞까지 = 단어 경계 */
+                }
+            } else if (c == ',' || c == ';' || c == ':') {
+                if (i + 1 >= 12) {
+                    comma = i + 1;
+                }
+            }
+        }
+        if (sent >= 12) {
+            cut = sent;
+        } else if (word >= 12) {
+            cut = word;
+        } else if (comma >= 12) {
+            cut = comma;
+        }
+    }
+    while (cut > 0 && (s[cut - 1] == ' ' || s[cut - 1] == '\t' || s[cut - 1] == '\r' || s[cut - 1] == '\n')) {
+        cut--;
+    }
+    if (cut >= out_cap) {
+        cut = tts_utf8_fit(s, n, out_cap - 1);
+        while (cut > 0 && (s[cut - 1] == ' ' || s[cut - 1] == '\t' || s[cut - 1] == '\r' || s[cut - 1] == '\n')) {
+            cut--;
+        }
+    }
+    memcpy(out, s, cut);
+    out[cut] = '\0';
+    *pos = p + cut; /* 다음 호출이 공백을 건너뛴다 */
+    return cut;
+}
+
+/* ---------- 두 번째 조각 미리받기 (ttspair 태스크) ---------- */
 
 static void tts_pair_task(void *arg)
 {
@@ -1514,6 +1614,7 @@ static void tts_pair_task(void *arg)
     bool from_cache = false;
     bool ok = false;
     char ckey[TTS_CACHE_NAME_MAX] = "";
+    char reason[64] = "";
     if (!s_pair_cancel && tts_cache_key(s_pair_text, strlen(s_pair_text), ckey, sizeof(ckey))) {
         from_cache = tts_cache_load(ckey, s_pair_buf, TTS_PAIR_BUF_MAX, &len);
         if (from_cache) {
@@ -1522,17 +1623,21 @@ static void tts_pair_task(void *arg)
     }
     if (!ok && !s_pair_cancel) {
         esp_http_client_handle_t cli = tts_http_open_buf(s_pair_text, s_pair_body, TTS_BODY_MAX);
-        if (cli != NULL) {
+        if (cli == NULL) {
+            snprintf(reason, sizeof(reason), "HTTP 열기 실패: %.40s", audio_last_error());
+        } else {
             size_t got = 0;
             ok = true;
             while (got < TTS_PAIR_BUF_MAX) {
                 if (s_pair_cancel || play_abort()) {
                     ok = false;
+                    snprintf(reason, sizeof(reason), "취소");
                     break;
                 }
                 const int r = esp_http_client_read(cli, (char *)(s_pair_buf + got), (int)(TTS_PAIR_BUF_MAX - got));
                 if (r < 0) {
                     ok = false;
+                    snprintf(reason, sizeof(reason), "HTTP 수신 오류");
                     break;
                 }
                 if (r == 0) {
@@ -1542,8 +1647,14 @@ static void tts_pair_task(void *arg)
             }
             esp_http_client_close(cli);
             esp_http_client_cleanup(cli);
+            if (ok && got >= TTS_PAIR_BUF_MAX) {
+                /* v0.9.7: 버퍼가 꽉 차면 잘린 WAV를 정상으로 넘기지 않는다 → 순차 재생(2.5MB)으로 폴백 */
+                ok = false;
+                snprintf(reason, sizeof(reason), "버퍼 초과(%uKB)", (unsigned)(TTS_PAIR_BUF_MAX / 1024));
+            }
             if (ok && (got < 64 || memcmp(s_pair_buf, "RIFF", 4) != 0)) {
                 ok = false;
+                snprintf(reason, sizeof(reason), "WAV 아님");
             }
             if (ok) {
                 len = got;
@@ -1557,26 +1668,28 @@ static void tts_pair_task(void *arg)
         heap_caps_free(s_pair_buf);
         s_pair_buf = NULL;
         s_pair_len = 0;
+        snprintf(s_pair_reason, sizeof(s_pair_reason), "취소");
         s_pair_state = TTS_PAIR_STATE_IDLE;
     } else {
         s_pair_len = len;
         s_pair_from_cache = from_cache;
         snprintf(s_pair_ckey, sizeof(s_pair_ckey), "%s", ckey);
+        snprintf(s_pair_reason, sizeof(s_pair_reason), "%s", ok ? "" : (reason[0] != '\0' ? reason : "실패"));
         s_pair_state = ok ? TTS_PAIR_STATE_OK : TTS_PAIR_STATE_FAIL;
     }
     xSemaphoreGive(s_pair_mtx);
     if (!cancelled) {
-        ESP_LOGI(TAG, "TTS 두 번째 문장 미리받기 %s %uKB (%ums)", ok ? "완료" : "실패", (unsigned)(len / 1024),
-                 (unsigned)ms);
+        ESP_LOGI(TAG, "TTS 조각 미리받기 %s %uKB (%ums)%s%s", ok ? "완료" : "실패", (unsigned)(len / 1024),
+                 (unsigned)ms, ok ? "" : " — ", ok ? "" : s_pair_reason);
     }
     xSemaphoreGive(s_pair_sem);
     vTaskDelete(NULL);
 }
 
-/* 두 번째 문장 미리받기 시작. 준비 실패하면 false(호출자가 순차 재생으로 폴백). */
-static bool tts_pair_start(const char *second)
+/* 미리받기 시작. 준비 실패하면 false(호출자는 순차 재생). */
+static bool tts_pair_start(const char *text)
 {
-    if (second == NULL || second[0] == '\0') {
+    if (text == NULL || text[0] == '\0') {
         return false;
     }
     if (s_pair_mtx == NULL) {
@@ -1595,18 +1708,19 @@ static bool tts_pair_start(const char *second)
     xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
     if (s_pair_state != TTS_PAIR_STATE_IDLE) {
         xSemaphoreGive(s_pair_mtx);
-        return false; /* 직전 미리받기가 아직 정리 중이면 순차 재생으로 폴백 */
+        return false; /* 직전 미리받기가 아직 정리 중 — 순차 재생으로 간다 */
     }
     uint8_t *buf = (uint8_t *)audio_big_alloc(TTS_PAIR_BUF_MAX);
     if (buf == NULL) {
         xSemaphoreGive(s_pair_mtx);
         return false;
     }
-    snprintf(s_pair_text, sizeof(s_pair_text), "%s", second);
+    snprintf(s_pair_text, sizeof(s_pair_text), "%s", text);
     s_pair_buf = buf;
     s_pair_len = 0;
     s_pair_from_cache = false;
     s_pair_ckey[0] = '\0';
+    s_pair_reason[0] = '\0';
     s_pair_cancel = false;
     s_pair_state = TTS_PAIR_STATE_FETCHING;
     s_pair_start_us = esp_timer_get_time();
@@ -1614,8 +1728,12 @@ static bool tts_pair_start(const char *second)
     (void)xSemaphoreTake(s_pair_sem, 0); /* 이전 신호 비우기 */
     if (xTaskCreate(tts_pair_task, "ttspair", TTS_PAIR_STACK, NULL, 3, NULL) != pdPASS) {
         xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
-        heap_caps_free(s_pair_buf);
+        if (s_pair_buf != NULL) {
+            heap_caps_free(s_pair_buf);
+        }
         s_pair_buf = NULL;
+        s_pair_len = 0;
+        snprintf(s_pair_reason, sizeof(s_pair_reason), "태스크 생성 실패");
         s_pair_state = TTS_PAIR_STATE_IDLE;
         xSemaphoreGive(s_pair_mtx);
         return false;
@@ -1623,13 +1741,17 @@ static bool tts_pair_start(const char *second)
     return true;
 }
 
-/* 미리받기 결과를 받는다. 반환 1 = buf_out(호출자가 heap_caps_free), 0 = 없음(실패·취소·시간 초과).
- *  취소·시간 초과 시에는 태스크가 자기 버퍼를 정리하도록 표시만 하고 바로 돌아간다. */
+/* 미리받기 결과를 받는다. 반환 1 = buf_out(호출자가 heap_caps_free), 0 = 실패·취소·시간 초과,
+ *  -1 = 사용자 바지인(play_abort)으로 취소. 사유는 reason_out에 담는다.
+ *  v0.9.7: 중간에 취소하고 다시 받지 않는다 — timeout_ms까지 끝까지 기다린다. */
 static int tts_pair_wait(uint8_t **buf_out, size_t *len_out, bool *cache_out, char *ckey_out, size_t ckey_cap,
-                         int timeout_ms)
+                         int timeout_ms, char *reason_out, size_t reason_cap)
 {
     if (buf_out != NULL) {
         *buf_out = NULL;
+    }
+    if (reason_out != NULL && reason_cap > 0) {
+        reason_out[0] = '\0';
     }
     int waited = 0;
     for (;;) {
@@ -1655,136 +1777,314 @@ static int tts_pair_wait(uint8_t **buf_out, size_t *len_out, bool *cache_out, ch
             return 1;
         }
         if (st == TTS_PAIR_STATE_FAIL) {
-            if (s_pair_buf != NULL) {
-                heap_caps_free(s_pair_buf);
+            if (reason_out != NULL && reason_cap > 0) {
+                snprintf(reason_out, reason_cap, "%s", s_pair_reason[0] != '\0' ? s_pair_reason : "실패");
             }
-            s_pair_buf = NULL;
-            s_pair_state = TTS_PAIR_STATE_IDLE;
-            xSemaphoreGive(s_pair_mtx);
-            return 0;
-        }
-        if (st == TTS_PAIR_STATE_IDLE) {
-            xSemaphoreGive(s_pair_mtx);
-            return 0;
-        }
-        /* 아직 받는 중(FETCHING) */
-        if (play_abort() || waited >= timeout_ms) {
-            s_pair_cancel = true; /* 태스크가 끝날 때 자기 버퍼를 해제한다 */
-            xSemaphoreGive(s_pair_mtx);
-            ESP_LOGW(TAG, "TTS 두 번째 문장 미리받기 취소 (%s)", play_abort() ? "사용자 끊김" : "시간 초과");
-            return 0;
-        }
-        xSemaphoreGive(s_pair_mtx);
-        if (xSemaphoreTake(s_pair_sem, pdMS_TO_TICKS(50)) == pdTRUE) {
-            /* 상태가 바뀌었을 수 있다 — 다시 확인 */
-        }
-        waited += 50;
-    }
-}
-
-/* v0.9.6: 첫 문장 → 나머지 문장을 이어 재생한다. 첫 문장을 재생하는 동안 두 번째 문장 TTS를 미리 받아
- *  문장 사이 텀을 없앤다. 실패하면 audio_tts_speak() 두 번(예전 동작)과 같다. */
-bool audio_tts_speak_pair(const char *first, const char *second)
-{
-    if (first == NULL || first[0] == '\0') {
-        return false;
-    }
-    if (second == NULL || second[0] == '\0') {
-        return audio_tts_speak(first);
-    }
-    if (!audio_bufs_ensure()) {
-        set_err("오디오 버퍼 메모리 없음");
-        return false;
-    }
-    /* 1) 첫 문장 WAV 준비 — audio_tts_speak()와 같은 순서(캐시 → OpenAI TTS) */
-    const int64_t t_prep = esp_timer_get_time();
-    uint8_t *buf1 = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
-    if (buf1 == NULL) {
-        set_err("브리핑 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
-        return false;
-    }
-    size_t len1 = 0;
-    bool cache1 = false;
-    char ckey1[TTS_CACHE_NAME_MAX] = "";
-    if (tts_cache_key(first, strlen(first), ckey1, sizeof(ckey1))) {
-        cache1 = tts_cache_load(ckey1, buf1, AUDIO_WAV_BUF_MAX, &len1);
-    }
-    if (!cache1) {
-        if (!audio_tts_wav_buffer(first, buf1, AUDIO_WAV_BUF_MAX, &len1)) {
-            s_last_tts_ms = (uint32_t)((esp_timer_get_time() - t_prep) / 1000);
-            s_last_tts_cache = false;
-            heap_caps_free(buf1);
-            return false;
-        }
-        if (len1 >= AUDIO_WAV_BUF_MAX) {
-            ESP_LOGW(TAG, "TTS WAV가 버퍼 상한(%uKB)에 닿아 뒷부분이 잘렸습니다", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
-        }
-        ESP_LOGI(TAG, "TTS 첫 문장 WAV %uKB 받음 → 메모리 재생", (unsigned)(len1 / 1024));
-    } else {
-        ESP_LOGI(TAG, "TTS 첫 문장 SD 캐시 재생: %s (%uKB) — API 호출 없음", ckey1, (unsigned)(len1 / 1024));
-    }
-    s_last_tts_ms = (uint32_t)((esp_timer_get_time() - t_prep) / 1000);
-    s_last_tts_cache = cache1;
-
-    /* 2) 첫 문장을 재생하는 동안 두 번째 문장 TTS를 미리 받는다 */
-    const bool prefetch = tts_pair_start(second);
-
-    if (!play_abort()) {
-        audio_play_answer_cue(); /* v0.9.6: 답변 시작 직전 준비 차임(E5) — 첫 문장 재생 전에 50ms 간격 포함 */
-    }
-    bool ok = audio_play_wav_memory(buf1, len1);
-    /* 처음 받은 WAV는 재생을 마친 뒤 SD카드에 저장해 다음부터 API 없이 재생한다 */
-    if (ok && !cache1 && ckey1[0] != '\0' && len1 >= 64 && memcmp(buf1, "RIFF", 4) == 0) {
-        tts_cache_store(ckey1, buf1, len1);
-    }
-    heap_caps_free(buf1);
-
-    if (!prefetch) {
-        if (ok && !play_abort()) {
-            ok = audio_tts_speak(second);
-        }
-        return ok;
-    }
-    if (play_abort()) {
-        /* 재생 중 사용자가 끊음 — 미리받기 취소(태스크가 버퍼 정리) */
-        xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
-        if (s_pair_state == TTS_PAIR_STATE_FETCHING) {
-            s_pair_cancel = true;
-        } else if (s_pair_state == TTS_PAIR_STATE_OK || s_pair_state == TTS_PAIR_STATE_FAIL) {
             if (s_pair_buf != NULL) {
                 heap_caps_free(s_pair_buf);
             }
             s_pair_buf = NULL;
             s_pair_len = 0;
             s_pair_state = TTS_PAIR_STATE_IDLE;
+            xSemaphoreGive(s_pair_mtx);
+            return 0;
+        }
+        if (st == TTS_PAIR_STATE_IDLE) {
+            if (reason_out != NULL && reason_cap > 0) {
+                snprintf(reason_out, reason_cap, "취소됨");
+            }
+            xSemaphoreGive(s_pair_mtx);
+            return 0;
+        }
+        /* 아직 받는 중(FETCHING) */
+        if (play_abort()) {
+            s_pair_cancel = true;
+            xSemaphoreGive(s_pair_mtx);
+            if (reason_out != NULL && reason_cap > 0) {
+                snprintf(reason_out, reason_cap, "사용자 끊김");
+            }
+            ESP_LOGW(TAG, "TTS 미리받기 취소 (사용자 끊김)");
+            return -1;
+        }
+        if (waited >= timeout_ms) {
+            s_pair_cancel = true;
+            xSemaphoreGive(s_pair_mtx);
+            if (reason_out != NULL && reason_cap > 0) {
+                snprintf(reason_out, reason_cap, "시간 초과 %dms", timeout_ms);
+            }
+            ESP_LOGW(TAG, "TTS 미리받기 시간 초과 %dms → 취소", timeout_ms);
+            return 0;
         }
         xSemaphoreGive(s_pair_mtx);
-        return ok;
+        (void)xSemaphoreTake(s_pair_sem, pdMS_TO_TICKS(TTS_PAIR_WAIT_SLICE_MS));
+        waited += TTS_PAIR_WAIT_SLICE_MS;
     }
-    uint8_t *buf2 = NULL;
-    size_t len2 = 0;
-    bool cache2 = false;
-    char ckey2[TTS_CACHE_NAME_MAX] = "";
-    if (tts_pair_wait(&buf2, &len2, &cache2, ckey2, sizeof(ckey2), 2000) == 1 && buf2 != NULL) {
+}
+
+/* 취소한 미리받기 태스크가 버퍼를 정리(state IDLE)할 때까지 최대 wait_ms 기다린다. */
+static bool tts_pair_join(int wait_ms)
+{
+    if (s_pair_mtx == NULL) {
+        return true;
+    }
+    for (int waited = 0; waited < wait_ms; waited += 20) {
+        xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
+        const int st = s_pair_state;
+        xSemaphoreGive(s_pair_mtx);
+        if (st == TTS_PAIR_STATE_IDLE) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return false;
+}
+
+/* 떠 있는 미리받기(취소 표시됐거나 결과가 남은 것)를 정리한다 — 남은 버퍼는 여기서 해제. */
+static void tts_pair_cancel_pending(void)
+{
+    if (s_pair_mtx == NULL) {
+        return;
+    }
+    xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
+    if (s_pair_state == TTS_PAIR_STATE_FETCHING) {
+        s_pair_cancel = true; /* 태스크가 끝날 때 자기 버퍼를 해제한다 */
+    } else if (s_pair_state == TTS_PAIR_STATE_OK || s_pair_state == TTS_PAIR_STATE_FAIL) {
+        if (s_pair_buf != NULL) {
+            heap_caps_free(s_pair_buf);
+        }
+        s_pair_buf = NULL;
+        s_pair_len = 0;
+        s_pair_state = TTS_PAIR_STATE_IDLE;
+    }
+    xSemaphoreGive(s_pair_mtx);
+}
+
+/* foreground(voice 태스크)에서 한 조각 WAV를 받는다: SD 캐시 → OpenAI TTS. 실패 사유는 audio_last_error(). */
+static bool tts_fetch_foreground(const char *text, uint8_t *buf, size_t cap, size_t *len_out, bool *cache_out,
+                                 char *ckey_out, size_t ckey_cap)
+{
+    if (len_out != NULL) {
+        *len_out = 0;
+    }
+    if (cache_out != NULL) {
+        *cache_out = false;
+    }
+    if (ckey_out != NULL && ckey_cap > 0) {
+        ckey_out[0] = '\0';
+    }
+    if (text == NULL || text[0] == '\0' || buf == NULL) {
+        set_err("읽을 조각이 없습니다");
+        return false;
+    }
+    if (ckey_out != NULL && tts_cache_key(text, strlen(text), ckey_out, ckey_cap)) {
+        if (tts_cache_load(ckey_out, buf, cap, len_out)) {
+            if (cache_out != NULL) {
+                *cache_out = true;
+            }
+            ESP_LOGI(TAG, "TTS 조각 SD 캐시 재생: %s (%uKB) — API 호출 없음", ckey_out, (unsigned)(*len_out / 1024));
+            return true;
+        }
+    }
+    if (!audio_tts_wav_buffer(text, buf, cap, len_out)) {
+        return false;
+    }
+    if (*len_out >= cap) {
+        ESP_LOGW(TAG, "TTS 조각 WAV가 버퍼 상한(%uKB)에 닿았습니다", (unsigned)(cap / 1024));
+    }
+    ESP_LOGI(TAG, "TTS 조각 WAV %uKB 받음 → 메모리 재생", (unsigned)(*len_out / 1024));
+    return true;
+}
+
+/* v0.9.7: 답변 글을 조각내어 차례로 읽는다. first(+second)를 조각으로 나눈 뒤
+ *  조각 i 재생 중 조각 i+1을 미리 받고, 미리받기 실패·시간 초과·버퍼 초과면 그 조각을 순차 재생으로 반드시 읽는다. */
+static bool tts_speak_chunked(const char *first, const char *second, bool answer_cue)
+{
+    if (first == NULL || first[0] == '\0') {
+        return false;
+    }
+    if (!audio_bufs_ensure()) {
+        set_err("오디오 버퍼 메모리 없음");
+        return false;
+    }
+    static char s_full[TTS_PAIR_TEXT_MAX];
+    static char s_chunk_q[TTS_PAIR_QMAX][TTS_CHUNK_TEXT_MAX + 4];
+    const int full_len = (second != NULL && second[0] != '\0') ? snprintf(s_full, sizeof(s_full), "%s%s", first, second)
+                                                                : snprintf(s_full, sizeof(s_full), "%s", first);
+    if (full_len < 0) {
+        return false;
+    }
+    if ((size_t)full_len >= sizeof(s_full)) {
+        ESP_LOGW(TAG, "답이 너무 길어(%d바이트) 뒤쪽을 잘랐습니다", full_len);
+    }
+    int nq = 0;
+    size_t pos = 0;
+    while (nq < TTS_PAIR_QMAX) {
+        const size_t l = tts_chunk_next(s_full, &pos, s_chunk_q[nq], sizeof(s_chunk_q[nq]), TTS_CHUNK_TEXT_MAX);
+        if (l == 0) {
+            break;
+        }
+        nq++;
+    }
+    if (nq == 0) {
+        return false;
+    }
+    if (nq == 1) {
+        /* 한 조각이면 예전 그대로: 캐시/TTS 1회 + (답변이면) 준비 차임 */
+        return tts_speak_impl(s_chunk_q[0], answer_cue);
+    }
+
+    bool ok = true;
+    bool aborted = false;
+    bool prefetch_started = false;
+    int pf_ok = 0, pf_fail = 0;
+    for (int i = 0; i < nq; i++) {
+        uint8_t *cur = NULL;
+        size_t cur_len = 0;
+        bool cur_cache = false;
+        char cur_ckey[TTS_CACHE_NAME_MAX] = "";
+
+        if (i == 0) {
+            /* 조각 0은 voice 태스크가 2.5MB 버퍼로 직접 받는다 (SD 캐시 → OpenAI TTS) */
+            uint8_t *b = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
+            if (b == NULL) {
+                set_err("브리핑 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+                ESP_LOGW(TAG, "TTS 조각 1/%d 버퍼 할당 실패", nq);
+                sd_log("AI", "TTS 조각 1/%d 버퍼 할당 실패 (%uKB)", nq, (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+                ok = false;
+                break;
+            }
+            if (!tts_fetch_foreground(s_chunk_q[0], b, AUDIO_WAV_BUF_MAX, &cur_len, &cur_cache, cur_ckey,
+                                      sizeof(cur_ckey))) {
+                ESP_LOGW(TAG, "TTS 조각 1/%d 받기 실패: %s", nq, audio_last_error());
+                sd_log("AI", "TTS 조각 1/%d 받기 실패: %s", nq, audio_last_error());
+                heap_caps_free(b);
+                ok = false;
+                break;
+            }
+            cur = b;
+        } else {
+            /* 조각 i: 직전에 시작해 둔 미리받기 결과를 기다린다 (끊지 않고 최대 TTS_PAIR_WAIT_MAX_MS) */
+            if (prefetch_started) {
+                char why[64] = "";
+                uint8_t *b2 = NULL;
+                size_t l2 = 0;
+                bool c2 = false;
+                char k2[TTS_CACHE_NAME_MAX] = "";
+                const int rc = tts_pair_wait(&b2, &l2, &c2, k2, sizeof(k2), TTS_PAIR_WAIT_MAX_MS, why, sizeof(why));
+                prefetch_started = false;
+                if (rc == 1 && b2 != NULL) {
+                    cur = b2;
+                    cur_len = l2;
+                    cur_cache = c2;
+                    snprintf(cur_ckey, sizeof(cur_ckey), "%s", k2);
+                    pf_ok++;
+                } else if (rc == -1) {
+                    aborted = true;
+                    break;
+                } else {
+                    pf_fail++;
+                    ESP_LOGW(TAG, "TTS 조각 %d/%d 미리받기 실패(%s) → 순차 재생 폴백", i + 1, nq, why);
+                    sd_log("AI", "TTS 조각 %d/%d 미리받기 실패(%s) → 순차 재생 폴백", i + 1, nq, why);
+                    (void)tts_pair_join(1500); /* 취소한 태스크가 1.5MB를 놓을 시간을 준다 */
+                }
+            }
+            if (cur == NULL) {
+                /* 순차 폴백: voice 태스크가 2.5MB 버퍼로 직접 받는다. 실패하면 한 번 더 시도. */
+                for (int attempt = 0; attempt < TTS_SEQ_ATTEMPTS && cur == NULL && !play_abort(); attempt++) {
+                    if (attempt > 0) {
+                        vTaskDelay(pdMS_TO_TICKS(300));
+                    }
+                    uint8_t *b = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
+                    if (b == NULL) {
+                        set_err("브리핑 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+                        ESP_LOGW(TAG, "TTS 조각 %d/%d 순차 버퍼 할당 실패 (시도 %d)", i + 1, nq, attempt + 1);
+                        sd_log("AI", "TTS 조각 %d/%d 순차 버퍼 할당 실패 (시도 %d)", i + 1, nq, attempt + 1);
+                        continue;
+                    }
+                    size_t l = 0;
+                    bool cache = false;
+                    char ck[TTS_CACHE_NAME_MAX] = "";
+                    if (tts_fetch_foreground(s_chunk_q[i], b, AUDIO_WAV_BUF_MAX, &l, &cache, ck, sizeof(ck))) {
+                        cur = b;
+                        cur_len = l;
+                        cur_cache = cache;
+                        snprintf(cur_ckey, sizeof(cur_ckey), "%s", ck);
+                        sd_log("AI", "TTS 조각 %d/%d 순차 재생 OK %uKB%s", i + 1, nq, (unsigned)(l / 1024),
+                               cache ? " (SD 캐시)" : "");
+                    } else {
+                        ESP_LOGW(TAG, "TTS 조각 %d/%d 순차 재생 실패(시도 %d/%d): %s", i + 1, nq, attempt + 1,
+                                 TTS_SEQ_ATTEMPTS, audio_last_error());
+                        sd_log("AI", "TTS 조각 %d/%d 순차 재생 실패(시도 %d/%d): %s", i + 1, nq, attempt + 1,
+                               TTS_SEQ_ATTEMPTS, audio_last_error());
+                        heap_caps_free(b);
+                    }
+                }
+                if (cur == NULL) {
+                    if (play_abort()) {
+                        aborted = true;
+                    }
+                    ok = false;
+                    break;
+                }
+            }
+        }
+
+        /* 다음 조각(i+1) 미리받기를 지금 조각 재생 전에 시작 — 재생하는 동안 받는다 */
+        if (i + 1 < nq && !play_abort()) {
+            prefetch_started = tts_pair_start(s_chunk_q[i + 1]);
+            if (!prefetch_started) {
+                ESP_LOGW(TAG, "TTS 조각 %d/%d 미리받기 시작 실패 → 순차 재생 예정", i + 2, nq);
+                sd_log("AI", "TTS 조각 %d/%d 미리받기 시작 실패 → 순차 재생 예정", i + 2, nq);
+            }
+        }
+        if (i == 0 && answer_cue && !play_abort()) {
+            audio_play_answer_cue(); /* 답변 시작 직전 준비 차임(E5) — 첫 조각 재생 전에 50ms 간격 포함 */
+        }
         if (!play_abort()) {
-            ok = audio_play_wav_memory(buf2, len2);
+            ok = audio_play_wav_memory(cur, cur_len);
+        } else {
+            ok = false;
         }
-        if (ok && !cache2 && ckey2[0] != '\0' && len2 >= 64 && memcmp(buf2, "RIFF", 4) == 0) {
-            tts_cache_store(ckey2, buf2, len2);
+        /* 처음 받은 조각은 재생을 마친 뒤 SD카드에 저장해 다음부터 API 없이 재생한다 */
+        if (ok && !cur_cache && cur_ckey[0] != '\0' && cur_len >= 64 && memcmp(cur, "RIFF", 4) == 0) {
+            tts_cache_store(cur_ckey, cur, cur_len);
         }
-        heap_caps_free(buf2);
-        return ok;
+        heap_caps_free(cur);
+        cur = NULL;
+        if (play_abort()) {
+            aborted = true;
+            ESP_LOGI(TAG, "TTS 조각 %d/%d 재생 중 사용자 끊김", i + 1, nq);
+            sd_log("AI", "TTS 조각 %d/%d 재생 중 사용자 끊김", i + 1, nq);
+            break;
+        }
     }
-    if (play_abort()) {
-        return ok;
+    if (prefetch_started || (!aborted && !ok)) {
+        tts_pair_cancel_pending();
     }
-    /* 미리받기 실패·시간 초과 → 예전처럼 두 번째 문장을 순차 재생 */
-    ESP_LOGW(TAG, "TTS 두 번째 문장 미리받기 실패 → 순차 재생으로 폴백");
-    if (ok) {
-        ok = audio_tts_speak(second);
+    if (!aborted) {
+        ESP_LOGI(TAG, "TTS 답변 %s — %d조각 (미리받기 %d OK, 폴백 %d)", ok ? "완료" : "실패", nq, pf_ok, pf_fail);
+        sd_log("AI", "TTS 답변 %s — %d조각 (미리받기 %d OK, 폴백 %d)", ok ? "OK" : "FAIL", nq, pf_ok, pf_fail);
     }
     return ok;
 }
+
+bool audio_tts_speak_answer(const char *text)
+{
+    return tts_speak_chunked(text, NULL, true);
+}
+
+/* v0.9.7: 첫 문장 → 나머지 문장(first + second 전체)을 조각내어 이어 읽는다. */
+bool audio_tts_speak_pair(const char *first, const char *second)
+{
+    if (first == NULL || first[0] == '\0') {
+        return false;
+    }
+    if (second == NULL || second[0] == '\0') {
+        return tts_speak_chunked(first, NULL, false);
+    }
+    return tts_speak_chunked(first, second, true);
+}
+/* ==== TTS_PAIR_END ==== */
 
 /* v0.4.8: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 말씀하세요!" 캐시용).
  * 성공하면 true, *out_len에 받은 바이트 수. */
@@ -2025,7 +2325,7 @@ static const char CHAT_SYSTEM_KO[] =
     "원가 대비 수익률 순서로 계산해 말하고, 마지막에 '즉, 몇 근 팔면 몇 원 남고, 판매가 기준 마진율은 약 몇 퍼센트'로 요약한다. "
     "수량이 그램이나 근으로 주어지면 1근=600그램으로 환산해 전체 남는 금액도 계산한다. "
     "손질 로스나 기타 비용을 빼고 계산했는지 밝힌다. "
-    "금액은 숫자와 원, 퍼센트로 쓴다. 계산이 아니면 일반적인 질문에도 같은 분량으로 간단히 답한다. "
+    "계산 과정의 숫자와 퍼센트는 숫자로 쓴다. 최종 답의 금액은 아래 v0.9.7 규칙처럼 한글 단위로 풀어 쓴다. 계산이 아니면 일반적인 질문에도 같은 분량으로 간단히 답한다. "
     "v0.6.0: 사장님 말이 기기나 계정에서 실제로 뭔가를 실행하거나 기록을 남겨야 하는 명령이면 — 세금계산서 발행, 납품·발주·매입·매출 장부에 기록 저장, "
     "메일 확인이나 보내기, 구글 시트·문서 작업, 일정 등록, 전화·문자 — "
     "직접 답하거나 설명하지 말고, 답 전체를 정확히 [PICKLE] 한 단어로만 쓴다. "
@@ -2054,7 +2354,14 @@ static const char CHAT_SYSTEM_KO[] =
     "v0.9.6: 정육 부위 이름은 현장에서 쓰는 여러 이름을 함께 찾아본다. '앞다리살'은 '돼지 미전지'와 '돼지 전지' 둘 다 보고 "
     "최근 입고일(ld)이 더 최신인 쪽을 쓴다. '뒷다리살'은 '후지', '목살'은 '목심'과 '목전지'를 구분해 찾고, "
     "'삼겹살'은 '미삼겹'과 '삼겹살' 중 최근 입고일이 더 최신인 쪽을 쓴다. "
-    "이름이 비슷한 옛 입고만 보고 다른 부위를 답하지 않는다.";
+    "이름이 비슷한 옛 입고만 보고 다른 부위를 답하지 않는다. "
+    /* v0.9.7: 금액 자연스러운 한국어 읽기 — TTS가 '595,900원'을 또박또박 못 읽는 문제 */
+    "v0.9.7: 금액을 말할 때는 '595,900원', '755,200원', '1,117,600원', '350,000원' 같은 쉼표 숫자 표기를 그대로 쓰지 말고 "
+    "TTS가 또박또박 읽을 수 있게 '59만 5천9백 원', '75만 5천2백 원', '111만 7천6백 원', '35만 원'처럼 만·천·백 단위 한글로 풀어서 말한다. "
+    /* v0.9.7: 날짜 정확성 — 오늘과 기록 날짜가 다를 때 '어제'라고 하지 않는다 */
+    "v0.9.7: 기록 날짜를 말할 때는 오늘 날짜와 꼭 맞춰 본다. 오늘 기준 진짜 어제일 때만 '어제'라고 말하고, "
+    "오늘 날짜와 기록의 최신 날짜가 다를 때(예: 오늘은 12월 20일인데 기록이 12월 18일이면)는 절대 '어제인 12월 18일'이라고 하지 말고 "
+    "'가장 최근 기록인 12월 18일 기준으로는'처럼 정확히 말한다.";
 
 /* v0.7.0: 시스템 프롬프트(s_chat_sys)에 이어 붙이는 헬퍼 — 남는 공간이 없으면 조용히 자른다 */
 static void chat_sys_append(char *buf, int cap, int *len, const char *fmt, ...)

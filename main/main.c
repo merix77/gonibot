@@ -180,6 +180,7 @@ static void status_timer_cb(lv_timer_t *t)
     }
 
     timesync_save_throttled();
+    ui_night_mode_tick(); /* v0.9.7: 자동 야간 밝기 낮춤 — 23:00~07:00(시각 동기화 시에만) 18%, 아침 7시에 100% 복귀 */
 }
 
 void app_main(void)

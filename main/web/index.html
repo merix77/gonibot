@@ -330,6 +330,13 @@
       수동 버튼을 누르면 자동 회전은 꺼집니다. 값은 기기에 저장됩니다.
       기기를 돌렸는데 90°/270°가 반대로 보이면 [90°↔270° 바꾸기]를 한 번 눌러 주세요.
     </div>
+    <div class="btns" style="margin-top:12px">
+      <button id="btnNightMode">🌙 자동 야간모드 (23:00~07:00): -</button>
+    </div>
+    <div class="muted" id="nightMsg" style="margin-top:8px">
+      밤 23시~아침 7시 사이에는 백라이트를 18%로 낮춰 어두운 방에서도 눈부시지 않게 합니다(0%가 되지는 않습니다).
+      아침 7시가 되면 원래 밝기(100%)로 자동으로 돌아옵니다. 기본 켜짐이고, 시각 동기화가 된 뒤에만 동작합니다.
+    </div>
   </div>
 
   <div class="card">
@@ -476,6 +483,13 @@
 
   <div class="card">
     <h2>눈 표정 테스트</h2>
+    <div class="muted" style="margin:0 0 8px">눈 테마 (v0.9.7) — 기본은 🔹 EMO</div>
+    <div class="btns" id="themeBtns">
+      <button data-theme="emo">🔹 EMO (기본)</button>
+      <button data-theme="mini">💚 미니</button>
+      <button data-theme="orange">🟠 오렌지 (클래식)</button>
+    </div>
+    <div class="muted" style="margin:10px 0 10px">표정</div>
     <div class="btns" id="exprBtns">
       <button data-expr="neutral">기본</button>
       <button data-expr="happy">기쁨</button>
@@ -743,6 +757,18 @@ function renderVoice(i){
   const ab = $('#btnAutoRot');
   ab.textContent = '자동 회전: ' + (i.auto_rot ? 'ON' : 'OFF') + (i.imu ? '' : ' (IMU 없음)');
   ab.classList.toggle('primary', !!i.auto_rot);
+  /* v0.9.7: 눈 테마 3종 · 자동 야간모드 상태 표시 */
+  const tb = $('#themeBtns');
+  if (tb) {
+    tb.querySelectorAll('button').forEach(b => b.classList.toggle('primary', b.dataset.theme === (i.eye_theme || 'emo')));
+  }
+  const nb = $('#btnNightMode');
+  if (nb) {
+    const nm = !!i.night_mode;
+    nb.textContent = '🌙 자동 야간모드 (23:00~07:00): ' + (nm ? 'ON' : 'OFF') +
+      (i.night_active ? ' · 지금 야간 ' + (i.brightness != null ? i.brightness : 18) + '%' : '');
+    nb.classList.toggle('primary', nm);
+  }
   const sw = $('#btnRotSwap');
   if (sw) {
     sw.textContent = '90°↔270°: ' + (i.rot_swap ? '바뀜' : '기본');
@@ -1040,6 +1066,23 @@ document.querySelectorAll('#exprBtns button').forEach(b => {
     refresh();
   };
 });
+/* v0.9.7: 눈 테마 3종 선택 */
+document.querySelectorAll('#themeBtns button').forEach(b => {
+  b.onclick = async () => {
+    await postJson('/api/eye_theme?theme=' + b.dataset.theme, $('#faceMsg'),
+      '눈 테마를 "' + b.textContent.trim() + '"(으)로 바꿨습니다 — 큰 눈 화면에서 바로 보입니다.');
+    refresh();
+  };
+});
+/* v0.9.7: 자동 야간모드 ON/OFF */
+if ($('#btnNightMode')) {
+  $('#btnNightMode').onclick = async () => {
+    const want = info.night_mode ? 0 : 1;
+    await postJson('/api/night_mode?on=' + want, $('#nightMsg'),
+      '자동 야간모드를 ' + (want ? '켰습니다. (밤 23:00~07:00 자동으로 18% 밝기)' : '껐습니다. (항상 100% 밝기)'));
+    refresh();
+  };
+}
 document.querySelectorAll('.sw').forEach(s => {
   s.onclick = async () => {
     document.querySelectorAll('.sw').forEach(x => x.classList.remove('on'));

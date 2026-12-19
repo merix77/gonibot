@@ -21,6 +21,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "lvgl.h"
+#include "nvs.h"
 
 #include "alerts.h"
 #include "alarm.h"
@@ -32,6 +33,7 @@
 #include "memo_store.h"
 #include "mic_gauge.h"
 #include "sd_store.h"
+#include "timesync.h"
 #include "voice.h"
 #include "voice_memo.h"
 #include "wifi_mgr.h"
@@ -89,6 +91,7 @@ static char s_last_link[40];
 static char s_last_bat[40];
 static uint32_t s_last_bat_color = 0;
 
+static bool s_ui_inited = false; /* v0.9.7: ui_init 완료 전에는 밝기 조절하지 않는다 */
 static ui_mode_t s_mode = UI_MODE_CLOCK;
 static uint32_t s_last_touch;
 static bool s_listening = false;
@@ -286,6 +289,7 @@ static void alarm_blink_timer_cb(lv_timer_t *t)
 
 void ui_init(void)
 {
+    s_ui_inited = true;
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
@@ -599,6 +603,7 @@ void ui_unlock(void)
 typedef struct {
     int expr;
     int color;
+    int theme; /* v0.9.7: 눈 테마 (>=0이면 적용) */
     int mode;
     char *note;
 } ui_cmd_t;
@@ -610,6 +615,13 @@ static void cmd_apply(ui_cmd_t *c)
     }
     if (c->color >= 0) {
         eye_set_color(c->color);
+    }
+    if (c->theme >= 0) {
+        /* v0.9.7: 테마를 보여 주려면 큰 눈 모드여야 한다 */
+        if (ui_get_mode() != UI_MODE_FACE) {
+            ui_set_mode(UI_MODE_FACE);
+        }
+        eye_set_theme(c->theme);
     }
     if (c->expr >= 0) {
         /* 표정을 보여 주려면 큰 눈 모드여야 한다 */
@@ -634,7 +646,7 @@ static void cmd_async_cb(void *arg)
     free(c);
 }
 
-static bool post_cmd(int expr, int color, int mode, const char *note)
+static bool post_cmd(int expr, int color, int mode, int theme, const char *note)
 {
     ui_cmd_t *c = (ui_cmd_t *)malloc(sizeof(*c));
     if (c == NULL) {
@@ -642,6 +654,7 @@ static bool post_cmd(int expr, int color, int mode, const char *note)
     }
     c->expr = expr;
     c->color = color;
+    c->theme = theme;
     c->mode = mode;
     c->note = NULL;
     if (note != NULL) {
@@ -672,13 +685,13 @@ bool ui_apply_face(int expr, int color)
     const int mode = (expr >= 0) ? (int)UI_MODE_FACE : -1;
 
     if (ui_lock(500)) {
-        ui_cmd_t c = {.expr = expr, .color = color, .mode = mode, .note = NULL};
+        ui_cmd_t c = {.expr = expr, .color = color, .theme = -1, .mode = mode, .note = NULL};
         cmd_apply(&c); /* 스프라이트를 지금 바로 다시 그리고 invalidate까지 한다 */
         ui_unlock();
         return true;
     }
     ESP_LOGW(TAG, "LVGL 락 500ms 시간 초과 → lv_async_call로 예약");
-    return post_cmd(expr, color, mode, NULL);
+    return post_cmd(expr, color, mode, -1, NULL);
 }
 
 bool ui_apply_mode(int mode)
@@ -689,7 +702,23 @@ bool ui_apply_mode(int mode)
         return true;
     }
     ESP_LOGW(TAG, "LVGL 락 500ms 시간 초과 → lv_async_call로 예약");
-    return post_cmd(-1, -1, mode, NULL);
+    return post_cmd(-1, -1, mode, -1, NULL);
+}
+
+/* v0.9.7: 눈 테마 3종(EMO·미니·오렌지) 적용 — 큰 눈 모드로 전환해 바로 보여 준다. NVS 저장 포함. */
+bool ui_apply_eye_theme(int theme)
+{
+    if (theme < 0 || theme >= eye_theme_count()) {
+        return false;
+    }
+    if (ui_lock(500)) {
+        ui_cmd_t c = {.expr = -1, .color = -1, .theme = theme, .mode = -1, .note = NULL};
+        cmd_apply(&c);
+        ui_unlock();
+        return true;
+    }
+    ESP_LOGW(TAG, "LVGL 락 500ms 시간 초과 → lv_async_call로 예약");
+    return post_cmd(-1, -1, -1, theme, NULL);
 }
 
 /* ---------- v0.6.3: PWR 버튼 짧은 누름 → 탁상시계로 즉시 복귀 ---------- */
@@ -766,7 +795,7 @@ void ui_post_note(const char *note)
         ui_unlock();
         return;
     }
-    if (!post_cmd(-1, -1, -1, n)) {
+    if (!post_cmd(-1, -1, -1, -1, n)) {
         ESP_LOGW(TAG, "화면 안내 문구 예약 실패");
     }
 }
@@ -1342,4 +1371,129 @@ bool ui_wallpaper_refresh(void)
         return false;
     }
     return true;
+}
+
+/* ---------- v0.9.7: 자동 야간 밝기 낮춤 (밤 23:00 ~ 아침 07:00, 기본 ON) ----------
+ *  "자동 야간모드 없어 새벽에 깜깜하니까 눈부셔" 요청.
+ *  - 시각 동기화(timesync_synced: SNTP/HTTP Date)가 된 뒤에만 동작한다. 미동기화면 낮 밝기 100% 유지.
+ *  - 야간에는 백라이트를 18%(15~20% 범위)로 낮춘다. 0%는 절대 쓰지 않는다(어두운 방에서도 시계·눈이 또렷이 보임).
+ *  - 오전 7시가 되면 100%로 자동 복귀. 설정은 NVS "night_mode" (없으면 ON).
+ *  - 밝기는 BSP의 bsp_display_brightness_set()(CO5300 0x51 명령)을 그대로 쓴다. */
+/* ==== NIGHT_PURE_BEGIN ==== */
+#define NIGHT_START_HOUR 23  /* 밤 11시부터 */
+#define NIGHT_END_HOUR   7   /* 아침 7시까지 */
+#define NIGHT_BRIGHT_PCT 18  /* 야간 백라이트 % — 15~20%, 0% 금지 */
+#define DAY_BRIGHT_PCT   100 /* 평소(낮) 백라이트 % */
+
+/* KST 시(hour)가 야간 시간대인지 */
+static bool night_hour_is_night(int hour)
+{
+    return (hour >= NIGHT_START_HOUR) || (hour < NIGHT_END_HOUR);
+}
+
+/* 설정 ON·시각 동기화·현재 시에 따른 목표 백라이트 % (미동기화·OFF면 항상 낮 밝기) */
+static int night_target_brightness(bool enabled, bool synced, int hour)
+{
+    if (enabled && synced && night_hour_is_night(hour)) {
+        return NIGHT_BRIGHT_PCT;
+    }
+    return DAY_BRIGHT_PCT;
+}
+/* ==== NIGHT_PURE_END ==== */
+
+static bool s_night_mode = true;
+static bool s_night_loaded = false;
+static bool s_night_active = false;
+static int s_night_bright = -1; /* 마지막으로 적용한 밝기 % (-1 = 아직 없음) */
+
+static void night_mode_load(void)
+{
+    if (s_night_loaded) {
+        return;
+    }
+    s_night_loaded = true;
+    s_night_mode = true; /* 기본 ON */
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 1;
+        if (nvs_get_u8(h, NVS_KEY_NIGHT_MODE, &v) == ESP_OK) {
+            s_night_mode = (v != 0);
+        }
+        nvs_close(h);
+    }
+}
+
+bool ui_night_mode_get(void)
+{
+    night_mode_load();
+    return s_night_mode;
+}
+
+bool ui_night_active(void)
+{
+    return s_night_active;
+}
+
+int ui_night_brightness(void)
+{
+    return (s_night_bright >= 0) ? s_night_bright : DAY_BRIGHT_PCT;
+}
+
+void ui_night_mode_tick(void)
+{
+    if (!s_ui_inited) {
+        return;
+    }
+    const bool enabled = ui_night_mode_get();
+    const bool synced = timesync_synced();
+    int hour = 12;
+    if (synced) {
+        struct tm kt;
+        memset(&kt, 0, sizeof(kt));
+        timesync_kst_tm(&kt);
+        hour = kt.tm_hour;
+    }
+    const int target = night_target_brightness(enabled, synced, hour);
+    const bool night = (target == NIGHT_BRIGHT_PCT);
+    if (target != s_night_bright) {
+        if (bsp_display_brightness_set(target) == ESP_OK) {
+            const int prev = s_night_bright;
+            s_night_bright = target;
+            s_night_active = night;
+            if (prev != -1 || night) {
+                ESP_LOGI(TAG, "자동 야간모드: 백라이트 %d%% → %d%% (%s, 설정 %s, 시각동기화 %s)", prev < 0 ? 100 : prev,
+                         target, night ? "야간 23:00~07:00" : "낮", enabled ? "ON" : "OFF", synced ? "됨" : "안됨");
+                if (night) {
+                    sd_log("UI", "자동 야간모드: 백라이트 18%%로 낮춤 (23:00~07:00)");
+                }
+            }
+        } else {
+            ESP_LOGW(TAG, "백라이트 밝기 %d%% 적용 실패", target);
+        }
+    } else {
+        s_night_active = night;
+    }
+}
+
+bool ui_night_mode_set(bool on)
+{
+    night_mode_load();
+    s_night_mode = on;
+    nvs_handle_t h;
+    bool saved = false;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        esp_err_t e = nvs_set_u8(h, NVS_KEY_NIGHT_MODE, on ? 1 : 0);
+        if (e == ESP_OK) {
+            e = nvs_commit(h);
+        }
+        nvs_close(h);
+        saved = (e == ESP_OK);
+    }
+    if (!saved) {
+        ESP_LOGW(TAG, "자동 야간모드 설정을 NVS에 저장하지 못했습니다");
+    }
+    s_night_bright = -1; /* 다음 틱에서 바로 다시 적용 */
+    ui_night_mode_tick();
+    ESP_LOGI(TAG, "자동 야간모드 %s", on ? "ON" : "OFF");
+    return saved;
 }

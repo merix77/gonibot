@@ -638,6 +638,10 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "ap_ssid", AP_SSID);
     cJSON_AddStringToObject(o, "expr", eye_expr_key(eye_get_expression()));
     cJSON_AddStringToObject(o, "color", eye_color_key(eye_get_color()));
+    cJSON_AddStringToObject(o, "eye_theme", eye_theme_key(eye_get_theme())); /* v0.9.7: emo|mini|orange */
+    cJSON_AddBoolToObject(o, "night_mode", ui_night_mode_get());           /* v0.9.7: 자동 야간모드 설정 */
+    cJSON_AddBoolToObject(o, "night_active", ui_night_active());           /* v0.9.7: 지금 야간 밝기로 낮춰져 있음 */
+    cJSON_AddNumberToObject(o, "brightness", ui_night_brightness());        /* v0.9.7: 현재 백라이트 % */
     cJSON_AddStringToObject(o, "screen", ui_mode_key());
     cJSON_AddNumberToObject(o, "slot", wifi_mgr_active_slot() + 1); /* 0 = 없음 */
     cJSON_AddNumberToObject(o, "rotate", screen_rot_get());
@@ -1022,6 +1026,61 @@ static esp_err_t api_autorot_post(httpd_req_t *req)
     const esp_err_t send = send_json(req, o);
     cJSON_Delete(o);
     return send;
+}
+
+/* ---------- v0.9.7: 눈 테마 3종 · 자동 야간모드 ---------- */
+
+/* POST /api/eye_theme?theme=emo|mini|orange — 눈 테마 선택 (NVS "eye_theme" 저장 + 바로 큰 눈으로 보여 줌) */
+static esp_err_t api_eye_theme_post(httpd_req_t *req)
+{
+    char query[96];
+    char val[24];
+    int theme = -1;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        if (httpd_query_key_value(query, "theme", val, sizeof(val)) == ESP_OK) {
+            theme = eye_theme_from_key(val);
+        } else if (httpd_query_key_value(query, "t", val, sizeof(val)) == ESP_OK) {
+            theme = eye_theme_from_key(val);
+        }
+    }
+    if (theme < 0) {
+        return send_err(req, "theme=emo|mini|orange required");
+    }
+    const bool applied = ui_apply_eye_theme(theme);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", applied);
+    cJSON_AddStringToObject(o, "eye_theme", eye_theme_key(eye_get_theme()));
+    cJSON_AddStringToObject(o, "screen", ui_mode_key());
+    if (!applied) {
+        cJSON_AddStringToObject(o, "error", "display busy");
+    }
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    ESP_LOGI(TAG, "눈 테마 요청 %s → %s", eye_theme_key(theme), applied ? "ok" : "busy");
+    return err;
+}
+
+/* POST /api/night_mode?on=1|0 — 자동 야간모드(23:00~07:00 백라이트 18%) ON/OFF (NVS "night_mode") */
+static esp_err_t api_night_mode_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"on", "v"};
+    const int on = query_int(req, keys, 2, -1);
+    if (on != 0 && on != 1) {
+        return send_err(req, "on=0|1 required");
+    }
+    const bool saved = ui_night_mode_set(on != 0);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", saved);
+    cJSON_AddBoolToObject(o, "night_mode", ui_night_mode_get());
+    cJSON_AddBoolToObject(o, "night_active", ui_night_active());
+    cJSON_AddNumberToObject(o, "brightness", ui_night_brightness());
+    if (!saved) {
+        cJSON_AddStringToObject(o, "error", "nvs save failed");
+    }
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    ESP_LOGI(TAG, "자동 야간모드 → %s", on ? "ON" : "OFF");
+    return err;
 }
 
 /* POST /api/volume?vol=0..100  또는 JSON {"vol":70} */
@@ -2462,6 +2521,8 @@ void web_server_start(void)
         {.uri = "/api/info", .method = HTTP_GET, .handler = api_info_get},
         {.uri = "/api/scan", .method = HTTP_GET, .handler = api_scan_get},
         {.uri = "/api/face", .method = HTTP_POST, .handler = api_face_post},
+        {.uri = "/api/eye_theme", .method = HTTP_POST, .handler = api_eye_theme_post},
+        {.uri = "/api/night_mode", .method = HTTP_POST, .handler = api_night_mode_post},
         {.uri = "/api/wifi", .method = HTTP_POST, .handler = api_wifi_slot_post},
         {.uri = "/api/wifi/slot", .method = HTTP_POST, .handler = api_wifi_slot_post},
         {.uri = "/api/wifi/slot/delete", .method = HTTP_POST, .handler = api_wifi_slot_delete_post},
