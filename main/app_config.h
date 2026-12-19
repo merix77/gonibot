@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.9.2"
+#define FW_VERSION "0.9.3"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -142,6 +142,15 @@
 #define MEMO_WEB_LIST_MAX 30 /* v0.6.6: 웹 제어판 메모 목록에 보여 줄 최신 건수 */
 #define MEMO_TEXT_MAX    512
 #define MEMO_SPACE_HEADROOM (256 * 1024) /* v0.4.13: 8KB → 256KB (저장 전 여유 바이트, SPIFFS GC 고려) */
+
+/* v0.9.3 — SD카드 음성 녹음 메모 보관함 (main/voice_memo.c/.h)
+ *  "음성 메모"·"녹음해"·"녹음 시작"·"메모 녹음"이라고 말하면 최대 120초를
+ *  /sdcard/voice_memos/YYYYMMDD_HHMMSS.wav (표준 PCM WAV 16kHz·16bit·mono)로 녹음한다.
+ *  말이 끝나고 VOICE_MEMO_END_SILENCE_MS(3.5초) 조용하면 자동 저장, 말이 없으면 4초 뒤 취소.
+ *  SD카드가 없으면(SPIFFS 폴백) 장문 WAV를 쓰지 않고 "SD카드가 연결되어 있지 않아요"로 거절한다. */
+#define VOICE_MEMO_MAX_SEC        120  /* 최대 녹음 길이 (안전 상한) */
+#define VOICE_MEMO_END_SILENCE_MS 3500 /* 발화 뒤 이만큼 조용하면 자동 종료·저장 */
+#define VOICE_MEMO_NO_SPEECH_MS   4000 /* 아무 말도 없으면 이만큼 뒤 취소 */
 
 /* v0.9.2 — 아리 장기 기억 (main/memory_store.c/.h)
  *  - 사장님이 말로 가르쳐 준 사실·선호·말투를 JSON 한 파일로 저장한다.

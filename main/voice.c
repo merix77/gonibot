@@ -30,8 +30,11 @@
 #include "memo_store.h"
 #include "oai_key.h"
 #include "power.h"
+#include "archive_store.h"
 #include "sd_store.h"
+#include "sound_pack.h"
 #include "status_client.h"
+#include "voice_memo.h"
 #include "timesync.h"
 #include "ui.h"
 #include "wifi_mgr.h"
@@ -91,6 +94,7 @@ typedef enum {
     CMD_BRIEFING,
     CMD_ALARM_SOUND_TEST, /* v0.6.6: 커스텀 알람음 테스트 재생 */
     CMD_KEY_PRESS,
+    CMD_VOICE_MEMO, /* v0.9.3: 웹에서 긴 음성 메모 녹음 시작 */
 } voice_cmd_t;
 
 typedef struct {
@@ -251,6 +255,12 @@ static void mic_level_publish(int rms)
     }
     atomic_store_explicit(&s_mic_level, cur, memory_order_relaxed);
     atomic_store_explicit(&s_mic_level_us, esp_timer_get_time(), memory_order_relaxed);
+}
+
+/* v0.9.3: 음성 메모 녹음(voice_memo.c 태스크)도 같은 마이크 게이지를 움직이게 공개 래퍼 */
+void voice_mic_level_publish(int rms)
+{
+    mic_level_publish(rms);
 }
 
 int voice_get_mic_level(void)
@@ -713,6 +723,29 @@ static void wake_cache_kick(void)
     }
 }
 
+bool voice_voice_memo_start(void)
+{
+    return send_cmd(CMD_VOICE_MEMO, 0);
+}
+
+bool voice_voice_memo_stop(void)
+{
+    if (!vm_rec_active()) {
+        return false;
+    }
+    vm_rec_stop();
+    return true;
+}
+
+bool voice_voice_memo_cancel(void)
+{
+    if (!vm_rec_active()) {
+        return false;
+    }
+    vm_rec_cancel();
+    return true;
+}
+
 /* ---------- 녹음 → 저장 → STT ---------- */
 
 /* v0.4.8: Whisper가 무음·잡음에 대해 뱉는 유튜브 자막류 환각 문장.
@@ -889,12 +922,9 @@ static bool alarm_wait_ms(int ms)
  *  audio_play_alarm_chime()으로 바꿨다(첫 음이 잘려 "삡" 한 번만 들리던 문제). */
 static bool alarm_sound_play(void)
 {
-    if (memo_store_on_sd() && sd_alarm_sound_exists()) {
-        const char *p = sd_alarm_sound_path();
-        if (p != NULL && audio_play_wav_file(p)) {
-            return true;
-        }
-        ESP_LOGW(TAG, "커스텀 알람음 재생 실패 → 딩동 폴백: %s", audio_last_error());
+    /* v0.9.3: 효과음 팩(sound_pack)에서 고른 알람음 — 없으면 v0.6.6 alarm.wav, 그다음 기본 딩-동 2연속 */
+    if (snd_play(SND_SLOT_ALARM)) {
+        return true;
     }
     return audio_play_alarm_chime();
 }
@@ -1141,7 +1171,8 @@ static void do_alarm_ring(int slot)
     ui_show_alarm(hhmm, desc);
     ESP_LOGI(TAG, "알람 울림 시작: slot=%d kind=%d %s — \"%s\"", slot, it.kind, hhmm, speech);
     sd_log("ALARM", "울림 시작 slot=%d %s — %s%s", slot, hhmm, desc,
-           (memo_store_on_sd() && sd_alarm_sound_exists()) ? " (커스텀 알람음)" : " (기본 딩동)");
+           (snd_selected(SND_SLOT_ALARM)[0] != '\0' ||
+            (memo_store_on_sd() && sd_alarm_sound_exists())) ? " (커스텀 알람음)" : " (기본 딩동)");
 
     /* 볼륨: 0%(음소거)는 존중하고, 1~59%면 울림 동안만 60%로 올려 확실히 들리게 (NVS vol은 그대로) */
     const int vol0 = audio_volume_get();
@@ -1682,10 +1713,148 @@ static void conversation_followup_loop(int turn)
         ui_post_note("답변 완료");
         ESP_LOGI(TAG, "연속 답변 %d턴: \"%.120s\"", turn, answer);
         sd_log("CHAT", "후속%d Q \"%.50s\" → A \"%.70s\"", turn, text, answer);
+        archive_chat_append(text, answer); /* v0.9.3: 날짜별 블랙박스 아카이브 */
         turn++;
     }
     /* 안전 상한(CONV_MAX_TURNS)에 닿았다 */
     ui_voice_listen_done("네, 또 불러주세요", 1500);
+}
+
+
+/* ---------- v0.9.3: SD카드 음성 녹음 메모 ---------- */
+
+/* "아리야" 뒤 말한 내용이 음성 메모 녹음 요청인지.
+ *  짧은 명령만 본다(정규화 18바이트=한글 6자 이하 + "음성메모" 계열) — 긴 문장 속 "녹음"에 걸리지 않게.
+ *  "녹음 재생/삭제/몇 개/어떻게"처럼 다른 작업이면 녹음을 시작하지 않는다. */
+static bool is_voice_memo_request(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return false;
+    }
+    char norm[96];
+    norm_ko(text, norm, sizeof(norm));
+    if (norm[0] == '\0') {
+        return false;
+    }
+    static const char *const neg[] = {"재생", "들려", "틀어", "삭제", "지워", "몇개", "목록",
+                                      "어떻게", "방법", "취소", "중지", "멈춰", "그만", "보내"};
+    for (size_t i = 0; i < sizeof(neg) / sizeof(neg[0]); i++) {
+        if (strstr(norm, neg[i]) != NULL) {
+            return false;
+        }
+    }
+    static const char *const full[] = {"음성메모", "음성 메모", "보이스메모", "목소리메모", "메모녹음",
+                                       "녹음메모", "보이스레코드", "녹음시작", "녹음할게", "녹음할래",
+                                       "녹음좀", "녹음해줘", "녹음해"};
+    for (size_t i = 0; i < sizeof(full) / sizeof(full[0]); i++) {
+        char fn[64];
+        norm_ko(full[i], fn, sizeof(fn));
+        if (fn[0] != '\0' && strstr(norm, fn) != NULL) {
+            return true;
+        }
+    }
+    return (strstr(norm, "녹음") != NULL && strlen(norm) <= 18);
+}
+
+/* 음성 메모 녹음: vm 태스크가 마이크를 잡고 SD에 흘려 쓴다. 이 함수는 끝날 때까지 결과만 기다린다.
+ *  진행 중 PWR·BOOT/-·+/KEY 길게·화면 터치 = 저장하고 멈춤(웹 [취소]는 저장 없이 버림). */
+static void do_voice_memo(bool from_wake)
+{
+    st_set_error("");
+    if (!vm_init() || !vm_ready()) {
+        st_set_state("idle", false);
+        st_set_error("SD카드가 연결되어 있지 않아요");
+        ui_post_note("SD카드가 없어 저장할 수 없어요");
+        sd_log("MEMO", "음성 메모 거절 — SD카드 없음");
+        audio_play_beep(660, 140);
+        if (oai_key_is_set()) {
+            audio_tts_speak("SD카드가 연결되어 있지 않아서 음성 메모를 저장할 수 없어요.");
+        }
+        if (from_wake) {
+            ui_voice_listen_done("SD카드가 없어요", 2500);
+        } else {
+            ui_voice_listen(false, NULL);
+        }
+        return;
+    }
+    if (!vm_rec_start(VOICE_MEMO_MAX_SEC)) {
+        st_set_state("idle", false);
+        st_set_error(vm_last_error());
+        ui_post_note("녹음을 시작하지 못했어요");
+        if (from_wake) {
+            ui_voice_listen_done("녹음 시작 실패", 2200);
+        } else {
+            ui_voice_listen(false, NULL);
+        }
+        return;
+    }
+
+    st_set_state("recording", true);
+    st_set_record_sec(0);
+    s_recording = true;
+    ui_voice_listen(true, "음성 메모 녹음 중");
+    ui_post_note("음성 메모 녹음 중 — 버튼·화면을 누르면 저장");
+    audio_play_beep(880, 70);
+    ESP_LOGI(TAG, "음성 메모 녹음 시작 (최대 %d초)", VOICE_MEMO_MAX_SEC);
+    sd_log("MEMO", "음성 메모 녹음 시작 (최대 %d초)", VOICE_MEMO_MAX_SEC);
+
+    vm_rec_result_t r;
+    memset(&r, 0, sizeof(r));
+    bool done = false;
+    const int rounds = (VOICE_MEMO_MAX_SEC * 1000 + 20000) / 500;
+    for (int i = 0; i < rounds; i++) {
+        if (vm_rec_wait(&r, 500)) {
+            done = true;
+            break;
+        }
+        st_set_record_sec((int)(vm_rec_elapsed_ms() / 1000));
+    }
+    if (!done) {
+        ESP_LOGW(TAG, "음성 메모 녹음이 제한 시간을 넘겨 강제 종료");
+        vm_rec_cancel();
+        done = vm_rec_wait(&r, 5000);
+    }
+    s_recording = false;
+    st_set_record_sec(0);
+    st_set_state("idle", false);
+
+    char msg[96];
+    const unsigned secs = (r.dur_ds + 5) / 10;
+    if (done && r.status == VM_REC_SAVED) {
+        snprintf(msg, sizeof(msg), "저장했어요, %u초", secs);
+        st_set_error("");
+        ui_post_note("음성 메모 저장 완료");
+        audio_play_beep(1568, 90);
+        ESP_LOGI(TAG, "음성 메모 저장: %s (%u.%u초, %uKB)", r.name, (unsigned)(r.dur_ds / 10),
+                 (unsigned)(r.dur_ds % 10), (unsigned)(r.bytes / 1024));
+    } else if (done && r.status == VM_REC_CANCELLED) {
+        snprintf(msg, sizeof(msg), "녹음 취소했어요");
+        st_set_error("");
+        ui_post_note("음성 메모 취소");
+        audio_play_beep(660, 120);
+    } else if (done && r.status == VM_REC_TOO_SHORT) {
+        snprintf(msg, sizeof(msg), "너무 짧아서 저장 안 했어요");
+        st_set_error("");
+        ui_post_note("너무 짧은 녹음");
+        audio_play_beep(660, 120);
+    } else {
+        const char *why = (done && r.error[0] != '\0') ? r.error : "녹음 저장 실패";
+        snprintf(msg, sizeof(msg), "녹음 저장 실패");
+        st_set_error(why);
+        ui_post_note("음성 메모 실패");
+        sd_log("ERR", "음성 메모 실패: %.80s", why);
+    }
+    if (from_wake) {
+        ui_voice_listen_done(msg, 2500);
+        /* 짧게 확인 음성 — 새 보드/API 키 없음이면 화면 문구·비프만 */
+        if (oai_key_is_set() && done && r.status == VM_REC_SAVED) {
+            char speak[96];
+            snprintf(speak, sizeof(speak), "저장했어요. %u초 음성 메모.", secs);
+            audio_tts_speak(speak);
+        }
+    } else {
+        ui_voice_listen(false, NULL);
+    }
 }
 
 static void do_record_cmd(int max_sec, bool from_wake)
@@ -1709,7 +1878,9 @@ static void do_record_cmd(int max_sec, bool from_wake)
      * 다시 녹음하지 않는다 (audio_play_wav_memory는 동기 블로킹 재생). */
     if (from_wake) {
         ui_voice_listen(true, WAKE_REPLY_TEXT);
-        audio_play_dingdong();
+        if (!snd_play(SND_SLOT_WAKE)) {
+            audio_play_dingdong(); /* v0.9.3: 고른 호출음이 없으면 기존 딩동 그대로 */
+        }
         if (!wake_reply_play()) {
             ESP_LOGI(TAG, "호출 응답 캐시 없음 — 딩동만 재생");
         }
@@ -1806,6 +1977,13 @@ static void do_record_cmd(int max_sec, bool from_wake)
     st_set_record_sec(0);
     st_set_state("idle", false);
 
+    /* v0.9.3: "녹음해"·"음성 메모"처럼 말하면 긴 음성 메모 녹음으로 넘어간다 (gpt·피클로 보내지 않음) */
+    if (from_wake && text[0] != '\0' && is_voice_memo_request(text)) {
+        st_set_answer("음성 메모 녹음");
+        do_voice_memo(true);
+        return;
+    }
+
     /* v0.8.0: 말끝이 추임새·연결어로 끝난 미완성 문장이면 "계속 말씀하세요"로 최대 2번 이어 들어
      * 앞 텍스트에 이어 붙인다. 이어 들은 결과는 한 문장처럼 gpt-4o-mini로 보낸다. */
     bool relisten_cancelled = false;
@@ -1877,6 +2055,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
                     ui_post_note("답변 완료");
                     ESP_LOGI(TAG, "즉석 답변: \"%.120s\" (TTS ok)", answer);
                     sd_log("CHAT", "Q \"%.50s\" → A \"%.70s\"", text, answer);
+                    archive_chat_append(text, answer); /* v0.9.3: 날짜별 블랙박스 아카이브 */
                 }
                 /* v0.6.4: 바로 시계로 돌아가지 않고 후속 말을 짧게 기다리며 직접 들어 준다 */
                 conversation_followup_loop(2);
@@ -2232,9 +2411,12 @@ static void handle_msg(const voice_msg_t *m)
     case CMD_PLAY_MEMO:
         do_play_memo_index(m->arg);
         break;
+    case CMD_VOICE_MEMO:
+        do_voice_memo(false);
+        break;
     case CMD_DINGDONG:
         st_set_state("playing", false);
-        if (!audio_play_dingdong()) {
+        if (!snd_play(SND_SLOT_CHIME) && !audio_play_dingdong()) {
             st_set_error(audio_last_error());
         }
         st_set_state("idle", false);
@@ -2324,6 +2506,12 @@ static void button_volume_step(int delta)
  *  후속 청취 중에는 녹음 캡처로 s_recording=true라 voice_is_active()가 참이므로 이 검사를 먼저 한다. */
 static void pwr_back_to_clock(const char *source)
 {
+    /* v0.9.3: 음성 메모 녹음 중이면 PWR = 저장하고 멈춤 (시계 복귀 아님) */
+    if (vm_rec_active()) {
+        vm_rec_stop();
+        ESP_LOGI(TAG, "PWR 짧게 누름(%s) → 음성 메모 저장", source);
+        return;
+    }
     /* v0.6.5: 알람이 울리는 중이면 PWR은 알람 끄기 — 소리·반복을 멈추고 알람 화면을 닫아 시계로 돌린다 */
     if (alarm_ring_active()) {
         alarm_ring_stop();
@@ -2456,6 +2644,10 @@ static void key_task(void *arg)
                         alarm_ring_stop();
                         ui_return_to_clock();
                         ESP_LOGI(TAG, "%s 짧게 누름 → 알람 끄기", b->name);
+                    } else if (vm_rec_active()) {
+                        /* v0.9.3: 음성 메모 녹음 중이면 버튼 = 저장하고 멈춤 (볼륨 아님) */
+                        vm_rec_stop();
+                        ESP_LOGI(TAG, "%s 짧게 누름 → 음성 메모 저장", b->name);
                     } else {
                         button_volume_step((i == 0) ? BTN_VOL_STEP : -BTN_VOL_STEP);
                     }
@@ -2470,6 +2662,10 @@ static void key_task(void *arg)
                     alarm_ring_stop();
                     ui_return_to_clock();
                     ESP_LOGI(TAG, "%s 길게 누름 → 알람 끄기", b->name);
+                } else if (vm_rec_active()) {
+                    /* v0.9.3: 음성 메모 녹음 중이면 +/KEY 길게 = 저장하고 멈춤 */
+                    vm_rec_stop();
+                    ESP_LOGI(TAG, "%s 길게 누름 → 음성 메모 저장", b->name);
                 } else if (voice_tts_abort()) {
                     /* v0.8.0: 답변을 말하는 중이면 녹음 버튼(+/KEY 길게)은 즉시 끊기(바지-인) */
                     ESP_LOGI(TAG, "%s 길게 누름 → 말하는 중 재생 중단", b->name);

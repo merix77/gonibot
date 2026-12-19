@@ -33,6 +33,7 @@
 #include "mic_gauge.h"
 #include "sd_store.h"
 #include "voice.h"
+#include "voice_memo.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "ui";
@@ -204,6 +205,11 @@ static void screen_pressed_cb(lv_event_t *e)
         return;
     }
     s_last_touch = lv_tick_get();
+    /* v0.9.3: 음성 메모 녹음 중이면 화면 터치 = 저장하고 멈춤 */
+    if (vm_rec_active()) {
+        vm_rec_stop();
+        return;
+    }
     if (s_listening) {
         /* v0.8.0: 말하는 중 큰 눈 화면 터치 → 답변 재생 즉시 끊기(바지-인) */
         voice_tts_abort();

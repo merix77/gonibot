@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "cJSON.h"
 #include "esp_app_desc.h"
@@ -33,6 +34,7 @@
 
 #include "app_config.h"
 #include "alarm.h"
+#include "archive_store.h"
 #include "audio.h"
 #include "autorot.h"
 #include "eye.h"
@@ -41,12 +43,17 @@
 #include "oai_key.h"
 #include "ota_github.h"
 #include "power.h"
+#include "profile_store.h"
 #include "sd_store.h"
+#include "sound_pack.h"
 #include "screen_rot.h"
+#include "secrets_store.h"
 #include "status_client.h"
 #include "timesync.h"
+#include "tts_cache.h"
 #include "ui.h"
 #include "voice.h"
+#include "voice_memo.h"
 #include "weather.h"
 #include "wifi_mgr.h"
 
@@ -428,7 +435,28 @@ static cJSON *sd_to_json(void)
     cJSON_AddBoolToObject(sd, "bg_on", sd_bg_on_get());
     cJSON_AddNumberToObject(sd, "bg_size", (double)sd_bg_size());
     cJSON_AddNumberToObject(sd, "log_size", (double)sd_log_size());
-    cJSON_AddNumberToObject(sd, "tts_files", sd_tts_cache_count());
+    /* v0.9.3: TTS 오프라인 캐시 통계 · 효과음 팩 · 음성 메모 · 아카이브 */
+    {
+        tts_cache_stats_t ts;
+        tts_cache_stats(&ts);
+        cJSON_AddNumberToObject(sd, "tts_files", ts.files);
+        cJSON_AddNumberToObject(sd, "tts_bytes", (double)ts.bytes);
+        cJSON_AddNumberToObject(sd, "tts_hits", ts.hits);
+        cJSON_AddNumberToObject(sd, "tts_misses", ts.misses);
+        cJSON_AddNumberToObject(sd, "tts_limit_files", ts.limit_files);
+        cJSON_AddNumberToObject(sd, "tts_text_max", ts.text_max);
+    }
+    cJSON_AddNumberToObject(sd, "sounds", snd_count());
+    cJSON_AddBoolToObject(sd, "snd_ready", snd_ready());
+    cJSON_AddStringToObject(sd, "snd_alarm", snd_selected(SND_SLOT_ALARM));
+    cJSON_AddStringToObject(sd, "snd_chime", snd_selected(SND_SLOT_CHIME));
+    cJSON_AddStringToObject(sd, "snd_wake", snd_selected(SND_SLOT_WAKE));
+    cJSON_AddNumberToObject(sd, "vm_count", vm_count());
+    cJSON_AddBoolToObject(sd, "vm_ready", vm_ready());
+    cJSON_AddBoolToObject(sd, "vm_recording", vm_rec_active());
+    cJSON_AddNumberToObject(sd, "vm_rec_ms", (double)vm_rec_elapsed_ms());
+    cJSON_AddBoolToObject(sd, "archive_ready", archive_ready());
+    cJSON_AddBoolToObject(sd, "profile_exists", profile_exists());
     return sd;
 }
 
@@ -1587,6 +1615,665 @@ static esp_err_t api_reboot_post(httpd_req_t *req)
     return send;
 }
 
+/* ---------- v0.9.3: 파일 스트리밍·쿼리 문자열 도우미 ---------- */
+
+/* SD카드의 WAV/텍스트를 조각으로 내보낸다 (전체를 RAM에 올리지 않는다) */
+static esp_err_t send_file_stream(httpd_req_t *req, const char *path, const char *ctype, const char *disp_name,
+                                  bool download)
+{
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return send_err(req, "file not found");
+    }
+    httpd_resp_set_type(req, ctype);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (disp_name != NULL && disp_name[0] != '\0') {
+        char d[160];
+        snprintf(d, sizeof(d), "%s; filename=\"%s\"", download ? "attachment" : "inline", disp_name);
+        httpd_resp_set_hdr(req, "Content-Disposition", d);
+    }
+    char buf[2048];
+    esp_err_t err = ESP_OK;
+    size_t r;
+    while ((r = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        err = httpd_resp_send_chunk(req, buf, (ssize_t)r);
+        if (err != ESP_OK) {
+            break;
+        }
+    }
+    fclose(fp);
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    return err;
+}
+
+static bool query_str(httpd_req_t *req, const char *key, char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    char query[192];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
+        return false;
+    }
+    return httpd_query_key_value(query, key, out, cap) == ESP_OK;
+}
+
+static bool query_flag(httpd_req_t *req, const char *key)
+{
+    char v[8];
+    return query_str(req, key, v, sizeof(v)) && atoi(v) != 0;
+}
+
+/* ---------- v0.9.3: SD 음성 녹음 메모 (/sdcard/voice_memos) ---------- */
+
+/* GET /api/vmemos — 목록(최신순) + 저장소·녹음 상태 */
+static esp_err_t api_vmemos_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "ready", vm_ready());
+    cJSON_AddBoolToObject(o, "on_sd", memo_store_on_sd());
+    cJSON_AddStringToObject(o, "dir", vm_dir());
+    cJSON_AddNumberToObject(o, "count", vm_count());
+    cJSON_AddNumberToObject(o, "free_kb", (double)(memo_store_free_bytes() / 1024));
+    cJSON_AddBoolToObject(o, "recording", vm_rec_active());
+    cJSON_AddNumberToObject(o, "rec_ms", (double)vm_rec_elapsed_ms());
+    cJSON_AddStringToObject(o, "last_error", vm_last_error());
+
+    /* vm_item_t 60개 ≈ 3.4KB — httpd 스택(8KB)에 두지 않고 PSRAM 힙 */
+    const int want = VM_LIST_MAX_DEFAULT;
+    vm_item_t *items = (vm_item_t *)heap_caps_malloc(sizeof(vm_item_t) * (size_t)want,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (items == NULL) {
+        items = (vm_item_t *)heap_caps_malloc(sizeof(vm_item_t) * (size_t)want, MALLOC_CAP_8BIT);
+    }
+    cJSON *arr = cJSON_AddArrayToObject(o, "items");
+    int total = 0;
+    if (items != NULL) {
+        const int n = vm_list(items, want, &total);
+        for (int i = 0; i < n; i++) {
+            cJSON *m = cJSON_CreateObject();
+            cJSON_AddStringToObject(m, "name", items[i].name);
+            cJSON_AddNumberToObject(m, "size", (double)items[i].size);
+            cJSON_AddNumberToObject(m, "dur_ds", items[i].dur_ds);
+            cJSON_AddNumberToObject(m, "sec", (double)items[i].dur_ds / 10.0);
+            int y = 0, mo = 0, d = 0, hh = 0, mi = 0, ss = 0;
+            if (vm_name_time(items[i].name, &y, &mo, &d, &hh, &mi, &ss)) {
+                char ts[32];
+                snprintf(ts, sizeof(ts), "%04d-%02d-%02d %02d:%02d:%02d", y, mo, d, hh, mi, ss);
+                cJSON_AddStringToObject(m, "ts", ts);
+            } else {
+                cJSON_AddStringToObject(m, "ts", "");
+            }
+            cJSON_AddItemToArray(arr, m);
+        }
+        heap_caps_free(items);
+    }
+    cJSON_AddNumberToObject(o, "total", total);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* GET /api/vmemos/file?name=...&dl=1 — 재생/다운로드 (경로 이동 차단) */
+static esp_err_t api_vmemos_file_get(httpd_req_t *req)
+{
+    char name[VM_NAME_MAX];
+    if (!query_str(req, "name", name, sizeof(name))) {
+        return send_err(req, "name required");
+    }
+    char path[VM_PATH_MAX];
+    if (!vm_path_of(vm_dir(), name, path, sizeof(path))) {
+        return send_err(req, "bad name");
+    }
+    return send_file_stream(req, path, "audio/wav", name, query_flag(req, "dl"));
+}
+
+/* POST /api/vmemos/del  {"name":"..."} 또는 {"all":true} */
+static esp_err_t api_vmemos_del_post(httpd_req_t *req)
+{
+    char body[256];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    int removed = 0;
+    const cJSON *all = cJSON_GetObjectItemCaseSensitive(root, "all");
+    if (cJSON_IsTrue(all)) {
+        removed = vm_delete_all();
+    } else {
+        const cJSON *nm = cJSON_GetObjectItemCaseSensitive(root, "name");
+        if (!cJSON_IsString(nm) || nm->valuestring == NULL) {
+            cJSON_Delete(root);
+            return send_err(req, "name required");
+        }
+        removed = vm_delete(nm->valuestring);
+    }
+    cJSON_Delete(root);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "deleted", removed);
+    cJSON_AddNumberToObject(o, "count", vm_count());
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/vmemos/rec?sec=120 | /stop | /cancel */
+static esp_err_t api_vmemos_rec_post(httpd_req_t *req)
+{
+    static const char *keys[] = {"sec"};
+    int sec = query_int(req, keys, 1, VOICE_MEMO_MAX_SEC);
+    if (vm_rec_active()) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddBoolToObject(o, "ok", false);
+        cJSON_AddBoolToObject(o, "recording", true);
+        cJSON_AddStringToObject(o, "error", "이미 녹음 중입니다");
+        const esp_err_t send = send_json(req, o);
+        cJSON_Delete(o);
+        return send;
+    }
+    const bool ok = voice_voice_memo_start();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddNumberToObject(o, "sec", sec);
+    cJSON_AddBoolToObject(o, "recording", vm_rec_active());
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", vm_ready() ? "이미 녹음 중이거나 시작할 수 없습니다"
+                                                       : "SD카드가 연결되어 있지 않아요");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+static esp_err_t api_vmemos_stop_post(httpd_req_t *req)
+{
+    const bool ok = voice_voice_memo_stop();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddStringToObject(o, "note", ok ? "저장하고 멈춥니다" : "녹음 중이 아닙니다");
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+static esp_err_t api_vmemos_cancel_post(httpd_req_t *req)
+{
+    const bool ok = voice_voice_memo_cancel();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddStringToObject(o, "note", ok ? "저장하지 않고 버립니다" : "녹음 중이 아닙니다");
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* ---------- v0.9.3: TTS 오프라인 캐시 ---------- */
+
+static esp_err_t api_tts_cache_stats_get(httpd_req_t *req)
+{
+    tts_cache_stats_t st;
+    tts_cache_stats(&st);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "ready", tts_cache_ready());
+    cJSON_AddNumberToObject(o, "files", st.files);
+    cJSON_AddNumberToObject(o, "bytes", (double)st.bytes);
+    cJSON_AddNumberToObject(o, "hits", st.hits);
+    cJSON_AddNumberToObject(o, "misses", st.misses);
+    cJSON_AddNumberToObject(o, "limit_files", st.limit_files);
+    cJSON_AddNumberToObject(o, "limit_bytes", (double)st.limit_bytes);
+    cJSON_AddNumberToObject(o, "text_max", st.text_max);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+static esp_err_t api_tts_cache_clear_post(httpd_req_t *req)
+{
+    const int removed = tts_cache_clear();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "removed", removed);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* ---------- v0.9.3: 블랙박스 아카이브 ---------- */
+
+/* GET /api/archive/dates */
+static esp_err_t api_archive_dates_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "ready", archive_ready());
+    char dates[32][ARCHIVE_DATE_LEN + 1];
+    int total = 0;
+    const int n = archive_dates(dates, 32, &total);
+    cJSON *arr = cJSON_AddArrayToObject(o, "dates");
+    for (int i = 0; i < n; i++) {
+        cJSON_AddItemToArray(arr, cJSON_CreateString(dates[i]));
+    }
+    cJSON_AddNumberToObject(o, "total", total);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* GET /api/archive/chat?date=YYYY-MM-DD[&dl=1] */
+static esp_err_t api_archive_chat_get(httpd_req_t *req)
+{
+    char date[ARCHIVE_DATE_LEN + 2];
+    if (!query_str(req, "date", date, sizeof(date))) {
+        return send_err(req, "date required");
+    }
+    if (!archive_valid_date(date)) {
+        return send_err(req, "bad date (YYYY-MM-DD)");
+    }
+    size_t len = 0;
+    char *txt = archive_read_chat(date, ARCHIVE_READ_MAX, &len);
+    if (txt == NULL) {
+        return send_err(req, "no chat for that date");
+    }
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char disp[64];
+    snprintf(disp, sizeof(disp), "%s; filename=\"chat_%s.jsonl\"",
+             query_flag(req, "dl") ? "attachment" : "inline", date);
+    httpd_resp_set_hdr(req, "Content-Disposition", disp);
+    const esp_err_t err = httpd_resp_send(req, txt, (ssize_t)len);
+    heap_caps_free(txt);
+    return err;
+}
+
+/* GET /api/archive/prices?date=YYYY-MM-DD[&dl=1] */
+static esp_err_t api_archive_prices_get(httpd_req_t *req)
+{
+    char date[ARCHIVE_DATE_LEN + 2];
+    if (!query_str(req, "date", date, sizeof(date))) {
+        return send_err(req, "date required");
+    }
+    if (!archive_valid_date(date)) {
+        return send_err(req, "bad date (YYYY-MM-DD)");
+    }
+    size_t len = 0;
+    char *txt = archive_read_prices(date, ARCHIVE_READ_MAX, &len);
+    if (txt == NULL) {
+        return send_err(req, "no prices snapshot for that date");
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char disp[64];
+    snprintf(disp, sizeof(disp), "%s; filename=\"prices_%s.json\"",
+             query_flag(req, "dl") ? "attachment" : "inline", date);
+    httpd_resp_set_hdr(req, "Content-Disposition", disp);
+    const esp_err_t err = httpd_resp_send(req, txt, (ssize_t)len);
+    heap_caps_free(txt);
+    return err;
+}
+
+/* ---------- v0.9.3: 커스텀 효과음·알람음 팩 ---------- */
+
+/* GET /api/sounds */
+static esp_err_t api_sounds_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "ready", snd_ready());
+    cJSON_AddStringToObject(o, "dir", SND_DIR);
+    cJSON_AddStringToObject(o, "last_error", snd_last_error());
+    int total = 0;
+    snd_item_t *items = (snd_item_t *)heap_caps_malloc(sizeof(snd_item_t) * SND_MAX_FILES,
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (items == NULL) {
+        items = (snd_item_t *)heap_caps_malloc(sizeof(snd_item_t) * SND_MAX_FILES, MALLOC_CAP_8BIT);
+    }
+    cJSON *arr = cJSON_AddArrayToObject(o, "items");
+    if (items != NULL) {
+        const int n = snd_list(items, SND_MAX_FILES, &total);
+        for (int i = 0; i < n; i++) {
+            cJSON *it = cJSON_CreateObject();
+            cJSON_AddStringToObject(it, "name", items[i].name);
+            cJSON_AddNumberToObject(it, "size", (double)items[i].size);
+            cJSON_AddBoolToObject(it, "alarm", items[i].used_alarm);
+            cJSON_AddBoolToObject(it, "chime", items[i].used_chime);
+            cJSON_AddBoolToObject(it, "wake", items[i].used_wake);
+            cJSON_AddItemToArray(arr, it);
+        }
+        heap_caps_free(items);
+    }
+    cJSON_AddNumberToObject(o, "total", total);
+    cJSON *sel = cJSON_AddObjectToObject(o, "selected");
+    cJSON_AddStringToObject(sel, "alarm", snd_selected(SND_SLOT_ALARM));
+    cJSON_AddStringToObject(sel, "chime", snd_selected(SND_SLOT_CHIME));
+    cJSON_AddStringToObject(sel, "wake", snd_selected(SND_SLOT_WAKE));
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* GET /api/sounds/file?name=... — 미리 듣기 */
+static esp_err_t api_sounds_file_get(httpd_req_t *req)
+{
+    char name[SND_NAME_MAX];
+    if (!query_str(req, "name", name, sizeof(name))) {
+        return send_err(req, "name required");
+    }
+    char path[SND_NAME_MAX + 24];
+    if (!snd_path_of(SND_DIR, name, path, sizeof(path))) {
+        return send_err(req, "bad name");
+    }
+    return send_file_stream(req, path, "audio/wav", name, query_flag(req, "dl"));
+}
+
+static void sound_auto_name(char *out, size_t cap)
+{
+    for (uint32_t i = 1; i < 900; i++) {
+        char n[SND_NAME_MAX];
+        if (!snd_default_name(n, sizeof(n), i)) {
+            break;
+        }
+        char p[SND_NAME_MAX + 24];
+        struct stat st;
+        if (!snd_path_of(SND_DIR, n, p, sizeof(p)) || stat(p, &st) != 0) {
+            snprintf(out, cap, "%s", n);
+            return;
+        }
+    }
+    snprintf(out, cap, "sound_new.wav");
+}
+
+/* POST /api/sounds/upload?name=alarm.wav — 본문 = PCM WAV (최대 2MB) */
+static esp_err_t api_sounds_upload_post(httpd_req_t *req)
+{
+    if (!snd_ready()) {
+        return send_err(req, "SD카드가 인식되지 않았습니다");
+    }
+    const int len = (int)req->content_len;
+    if (len <= 44 || len > (int)SND_MAX_BYTES) {
+        return send_err(req, "WAV 파일이 아니거나 너무 큽니다 (최대 2MB)");
+    }
+    char name[SND_NAME_MAX];
+    if (!query_str(req, "name", name, sizeof(name)) || name[0] == '\0') {
+        sound_auto_name(name, sizeof(name));
+    }
+    if (!snd_safe_name(name)) {
+        sound_auto_name(name, sizeof(name)); /* 이름이 수상하면 안전한 기본 이름으로 */
+    }
+    FILE *fp = fopen(snd_tmp_path(), "wb");
+    if (fp == NULL) {
+        return send_err(req, "업로드 파일을 열지 못했습니다");
+    }
+    char buf[1024];
+    int remaining = len;
+    bool io_ok = true;
+    while (remaining > 0) {
+        const int want = (remaining < (int)sizeof(buf)) ? remaining : (int)sizeof(buf);
+        const int r = httpd_req_recv(req, buf, (size_t)want);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            io_ok = false;
+            break;
+        }
+        if (fwrite(buf, 1, (size_t)r, fp) != (size_t)r) {
+            io_ok = false;
+            break;
+        }
+        remaining -= r;
+    }
+    fclose(fp);
+    if (!io_ok) {
+        remove(snd_tmp_path());
+        return send_err(req, "업로드가 중단되었습니다");
+    }
+    char err[96] = "";
+    if (!sd_wav_validate_file(snd_tmp_path(), err, sizeof(err))) {
+        remove(snd_tmp_path());
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddBoolToObject(o, "ok", false);
+        cJSON_AddStringToObject(o, "error", err[0] ? err : "PCM WAV만 올릴 수 있습니다");
+        const esp_err_t send = send_json(req, o);
+        cJSON_Delete(o);
+        return send;
+    }
+    if (!snd_install_tmp(name)) {
+        return send_err(req, snd_last_error());
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddStringToObject(o, "name", name);
+    cJSON_AddNumberToObject(o, "bytes", len);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/sounds/select  {"slot":"alarm","name":"alarm.wav"|"default"} */
+static esp_err_t api_sounds_select_post(httpd_req_t *req)
+{
+    char body[192];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    const cJSON *js = cJSON_GetObjectItemCaseSensitive(root, "slot");
+    const cJSON *jn = cJSON_GetObjectItemCaseSensitive(root, "name");
+    snd_slot_t slot;
+    const bool has_slot = cJSON_IsString(js) && snd_slot_from_text(js->valuestring, &slot);
+    const char *name = cJSON_IsString(jn) ? jn->valuestring : "";
+    bool ok = false;
+    if (has_slot) {
+        ok = snd_select(slot, name);
+    }
+    cJSON_Delete(root);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", has_slot ? snd_last_error() : "slot must be alarm|chime|wake");
+    }
+    cJSON *sel = cJSON_AddObjectToObject(o, "selected");
+    cJSON_AddStringToObject(sel, "alarm", snd_selected(SND_SLOT_ALARM));
+    cJSON_AddStringToObject(sel, "chime", snd_selected(SND_SLOT_CHIME));
+    cJSON_AddStringToObject(sel, "wake", snd_selected(SND_SLOT_WAKE));
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/sounds/del  {"name":"..."} */
+static esp_err_t api_sounds_del_post(httpd_req_t *req)
+{
+    char body[128];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    const cJSON *jn = cJSON_GetObjectItemCaseSensitive(root, "name");
+    if (!cJSON_IsString(jn) || jn->valuestring == NULL) {
+        cJSON_Delete(root);
+        return send_err(req, "name required");
+    }
+    const bool ok = snd_delete(jn->valuestring);
+    cJSON_Delete(root);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddNumberToObject(o, "count", snd_count());
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", snd_last_error());
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* ---------- v0.9.3: SD 이사 프로필 ---------- */
+
+static esp_err_t api_profile_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "on_sd", memo_store_on_sd());
+    cJSON_AddBoolToObject(o, "exists", profile_exists());
+    cJSON_AddStringToObject(o, "path", "/sdcard/" PROF_FILE);
+    cJSON *cur = cJSON_AddObjectToObject(o, "current");
+    cJSON_AddNumberToObject(cur, "vol", audio_volume_get());
+    cJSON_AddBoolToObject(cur, "auto_rot", screen_rot_auto_get());
+    cJSON_AddNumberToObject(cur, "rot", screen_rot_get());
+    cJSON_AddBoolToObject(cur, "rot_swap", screen_rot_swap_get());
+    cJSON_AddBoolToObject(cur, "hotword", voice_hotword_get());
+    cJSON_AddBoolToObject(cur, "bg_on", sd_bg_on_get());
+    cJSON_AddStringToObject(cur, "snd_alarm", snd_selected(SND_SLOT_ALARM));
+    cJSON_AddStringToObject(cur, "snd_chime", snd_selected(SND_SLOT_CHIME));
+    cJSON_AddStringToObject(cur, "snd_wake", snd_selected(SND_SLOT_WAKE));
+    cJSON_AddStringToObject(o, "last_error", profile_last_error());
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+static esp_err_t api_profile_save_post(httpd_req_t *req)
+{
+    const bool ok = profile_save();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddBoolToObject(o, "exists", profile_exists());
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", profile_last_error());
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+static esp_err_t api_profile_load_post(httpd_req_t *req)
+{
+    const bool ok = profile_load(true);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", profile_last_error());
+    }
+    cJSON *cur = cJSON_AddObjectToObject(o, "current");
+    cJSON_AddNumberToObject(cur, "vol", audio_volume_get());
+    cJSON_AddBoolToObject(cur, "auto_rot", screen_rot_auto_get());
+    cJSON_AddNumberToObject(cur, "rot", screen_rot_get());
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    sd_log("PROF", "웹에서 SD 프로필 불러오기 %s", ok ? "성공" : "실패");
+    return send;
+}
+
+/* ---------- v0.9.3: PIN 암호화 비밀 백업 (Wi-Fi·API 키) ---------- */
+
+/* GET /api/secrets/status — 파일 존재·크기·시각만 (비밀값 없음) */
+static esp_err_t api_secrets_status_get(httpd_req_t *req)
+{
+    secs_status_t st;
+    secrets_status(&st);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "on_sd", memo_store_on_sd());
+    cJSON_AddBoolToObject(o, "exists", st.exists);
+    cJSON_AddNumberToObject(o, "size", st.size);
+    cJSON_AddNumberToObject(o, "mtime", (double)st.mtime);
+    cJSON_AddNumberToObject(o, "fail_count", st.fail_count);
+    cJSON_AddNumberToObject(o, "lock_sec", st.lock_sec);
+    cJSON_AddStringToObject(o, "path", SECS_FILE);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* PIN 본문 읽기 — 응답·로그에 절대 남기지 않는다 */
+static bool read_pin_body(httpd_req_t *req, char *pin, size_t cap, char *err, size_t errlen)
+{
+    char body[256];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        snprintf(err, errlen, "요청이 너무 큽니다");
+        return false;
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        snprintf(err, errlen, "JSON 형식이 아닙니다");
+        return false;
+    }
+    const cJSON *jp = cJSON_GetObjectItemCaseSensitive(root, "pin");
+    bool ok = false;
+    if (cJSON_IsString(jp) && jp->valuestring != NULL && jp->valuestring[0] != '\0') {
+        snprintf(pin, cap, "%s", jp->valuestring);
+        ok = true;
+    } else {
+        snprintf(err, errlen, "PIN을 입력하세요 (4~6자리)");
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+/* POST /api/secrets/backup  {"pin":"1234"} */
+static esp_err_t api_secrets_backup_post(httpd_req_t *req)
+{
+    char pin[16] = "";
+    char err[128] = "";
+    bool ok = false;
+    if (read_pin_body(req, pin, sizeof(pin), err, sizeof(err))) {
+        ok = secrets_backup(pin, err, sizeof(err));
+    }
+    memset(pin, 0, sizeof(pin));
+    secs_status_t st;
+    secrets_status(&st);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddBoolToObject(o, "exists", st.exists);
+    cJSON_AddNumberToObject(o, "size", st.size);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", err[0] ? err : "백업에 실패했습니다");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/secrets/restore  {"pin":"1234"} — PIN이 틀리면 403, NVS는 그대로 */
+static esp_err_t api_secrets_restore_post(httpd_req_t *req)
+{
+    char pin[16] = "";
+    char err[128] = "";
+    bool ok = false;
+    bool asked = read_pin_body(req, pin, sizeof(pin), err, sizeof(err));
+    if (asked) {
+        ok = secrets_restore(pin, err, sizeof(err));
+    }
+    memset(pin, 0, sizeof(pin));
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddBoolToObject(o, "reboot", ok);
+    cJSON_AddStringToObject(o, "note", ok ? "복원했습니다. 네트워크 설정이 바뀌었으니 재부팅해 주세요."
+                                         : "복원하지 않았습니다 (NVS 그대로)");
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", err[0] ? err : "복원에 실패했습니다");
+        httpd_resp_set_status(req, asked ? "403 Forbidden" : "400 Bad Request");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
 void web_server_start(void)
 {
     if (s_server != NULL) {
@@ -1594,7 +2281,7 @@ void web_server_start(void)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 52; /* v0.9.2: 장기 기억 API 3개 추가 (48 → 52) */
+    cfg.max_uri_handlers = 80; /* v0.9.3: 음성 메모·TTS 캐시·아카이브·효과음·프로필·암호화 백업 API 22개 추가 (52 → 80) */
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 15;
@@ -1637,6 +2324,29 @@ void web_server_start(void)
         {.uri = "/api/voice/play", .method = HTTP_POST, .handler = api_voice_play_post},
         {.uri = "/api/memos", .method = HTTP_GET, .handler = api_memos_get},
         {.uri = "/api/memo", .method = HTTP_GET, .handler = api_memo_get},
+        /* v0.9.3: SD 음성 녹음 메모 · TTS 캐시 · 블랙박스 아카이브 · 효과음 팩 · SD 이사 프로필 */
+        {.uri = "/api/vmemos", .method = HTTP_GET, .handler = api_vmemos_get},
+        {.uri = "/api/vmemos/file", .method = HTTP_GET, .handler = api_vmemos_file_get},
+        {.uri = "/api/vmemos/del", .method = HTTP_POST, .handler = api_vmemos_del_post},
+        {.uri = "/api/vmemos/rec", .method = HTTP_POST, .handler = api_vmemos_rec_post},
+        {.uri = "/api/vmemos/rec/stop", .method = HTTP_POST, .handler = api_vmemos_stop_post},
+        {.uri = "/api/vmemos/rec/cancel", .method = HTTP_POST, .handler = api_vmemos_cancel_post},
+        {.uri = "/api/tts_cache/stats", .method = HTTP_GET, .handler = api_tts_cache_stats_get},
+        {.uri = "/api/tts_cache/clear", .method = HTTP_POST, .handler = api_tts_cache_clear_post},
+        {.uri = "/api/archive/dates", .method = HTTP_GET, .handler = api_archive_dates_get},
+        {.uri = "/api/archive/chat", .method = HTTP_GET, .handler = api_archive_chat_get},
+        {.uri = "/api/archive/prices", .method = HTTP_GET, .handler = api_archive_prices_get},
+        {.uri = "/api/sounds", .method = HTTP_GET, .handler = api_sounds_get},
+        {.uri = "/api/sounds/file", .method = HTTP_GET, .handler = api_sounds_file_get},
+        {.uri = "/api/sounds/upload", .method = HTTP_POST, .handler = api_sounds_upload_post},
+        {.uri = "/api/sounds/select", .method = HTTP_POST, .handler = api_sounds_select_post},
+        {.uri = "/api/sounds/del", .method = HTTP_POST, .handler = api_sounds_del_post},
+        {.uri = "/api/profile", .method = HTTP_GET, .handler = api_profile_get},
+        {.uri = "/api/profile/save", .method = HTTP_POST, .handler = api_profile_save_post},
+        {.uri = "/api/profile/load", .method = HTTP_POST, .handler = api_profile_load_post},
+        {.uri = "/api/secrets/status", .method = HTTP_GET, .handler = api_secrets_status_get},
+        {.uri = "/api/secrets/backup", .method = HTTP_POST, .handler = api_secrets_backup_post},
+        {.uri = "/api/secrets/restore", .method = HTTP_POST, .handler = api_secrets_restore_post},
         {.uri = "/api/memories", .method = HTTP_GET, .handler = api_memories_get},
         {.uri = "/api/memories", .method = HTTP_POST, .handler = api_memories_post},
         {.uri = "/api/memories/del", .method = HTTP_POST, .handler = api_memories_del_post},

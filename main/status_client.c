@@ -23,6 +23,7 @@
 #include "nvs.h"
 
 #include "app_config.h"
+#include "archive_store.h"
 #include "sd_store.h"
 #include "timesync.h"
 #include "wifi_mgr.h"
@@ -987,6 +988,8 @@ static bool fetch_prices_once(void)
         xSemaphoreGive(s_mtx);
     }
     sd_ok = prices_save_sd(s_prices_cur, (size_t)len);
+    /* v0.9.3: 하루 1회(내용이 바뀐 날) 블랙박스 아카이브에 시세 스냅샷을 남긴다 */
+    archive_prices_save(s_prices_cur, (size_t)len);
     if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
         s_pinfo.on_sd = sd_ok;
         xSemaphoreGive(s_mtx);

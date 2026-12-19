@@ -51,16 +51,14 @@ void sd_store_init(void)
     }
     /* 이미 있으면 mkdir는 EEXIST로 실패하므로 결과는 무시하고 폴더 존재로 확인한다 */
     (void)mkdir(SD_SOUNDS_DIR, 0777);
-    (void)mkdir(SD_TTS_DIR, 0777);
     (void)mkdir(SD_BG_DIR, 0777);
     (void)mkdir(SD_LOGS_DIR, 0777);
-    if (!dir_exists(SD_SOUNDS_DIR) || !dir_exists(SD_TTS_DIR) || !dir_exists(SD_BG_DIR) ||
-        !dir_exists(SD_LOGS_DIR)) {
+    if (!dir_exists(SD_SOUNDS_DIR) || !dir_exists(SD_BG_DIR) || !dir_exists(SD_LOGS_DIR)) {
         ESP_LOGW(TAG, "SD 활용 폴더를 만들지 못했습니다 (%s)", memo_store_root());
         return;
     }
     s_ready = true;
-    ESP_LOGI(TAG, "SD 활용 폴더 준비 완료: %s/{sounds,tts,bg,logs}", memo_store_root());
+    ESP_LOGI(TAG, "SD 활용 폴더 준비 완료: %s/{sounds,bg,logs}", memo_store_root());
 }
 
 bool sd_store_ready(void)
@@ -344,91 +342,6 @@ bool sd_alarm_sound_install(void)
         return false;
     }
     return true;
-}
-
-/* ---------- 2. TTS SD 캐시 ---------- */
-
-uint32_t sd_tts_hash(const char *text, size_t len)
-{
-    uint32_t h = 2166136261u; /* FNV-1a 32bit */
-    if (text != NULL) {
-        for (size_t i = 0; i < len; i++) {
-            h ^= (uint32_t)(unsigned char)text[i];
-            h *= 16777619u;
-        }
-    }
-    return h;
-}
-
-bool sd_tts_cache_path(uint32_t hash, size_t len, char *out, size_t cap)
-{
-    if (out == NULL || cap == 0) {
-        return false;
-    }
-    if (!sd_store_ready()) {
-        out[0] = '\0';
-        return false;
-    }
-    snprintf(out, cap, "%s/tts_%08x_%u.wav", SD_TTS_DIR, (unsigned)hash, (unsigned)len);
-    return true;
-}
-
-int sd_tts_cache_count(void)
-{
-    if (!sd_store_ready()) {
-        return 0;
-    }
-    DIR *d = opendir(SD_TTS_DIR);
-    if (d == NULL) {
-        return 0;
-    }
-    int n = 0;
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        if (strncmp(de->d_name, "tts_", 4) == 0 && strstr(de->d_name, ".wav") != NULL) {
-            n++;
-        }
-    }
-    closedir(d);
-    return n;
-}
-
-/* 캐시 파일이 상한(SD_TTS_MAX_FILES)을 넘으면 가장 오래된 것부터 지운다 (저장할 때 한 번씩) */
-void sd_tts_cache_saved(void)
-{
-    if (!sd_store_ready()) {
-        return;
-    }
-    for (int round = 0; round < 8; round++) {
-        DIR *d = opendir(SD_TTS_DIR);
-        if (d == NULL) {
-            return;
-        }
-        int n = 0;
-        char oldest[128] = "";
-        time_t oldest_t = 0;
-        struct dirent *de;
-        while ((de = readdir(d)) != NULL) {
-            if (strncmp(de->d_name, "tts_", 4) != 0 || strstr(de->d_name, ".wav") == NULL) {
-                continue;
-            }
-            n++;
-            char p[160];
-            snprintf(p, sizeof(p), "%s/%s", SD_TTS_DIR, de->d_name);
-            struct stat st;
-            if (stat(p, &st) == 0) {
-                if (oldest[0] == '\0' || st.st_mtime < oldest_t) {
-                    oldest_t = st.st_mtime;
-                    snprintf(oldest, sizeof(oldest), "%s", p);
-                }
-            }
-        }
-        closedir(d);
-        if (n <= SD_TTS_MAX_FILES || oldest[0] == '\0') {
-            return;
-        }
-        remove(oldest);
-    }
 }
 
 /* ---------- 3. 대기화면 배경 ---------- */

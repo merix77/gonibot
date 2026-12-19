@@ -21,6 +21,8 @@
 #include "memory_store.h"
 #include "oai_key.h"
 #include "sd_store.h"
+#include "tts_cache.h"
+#include "archive_store.h"
 #include "status_client.h"
 #include "timesync.h"
 
@@ -1096,9 +1098,9 @@ bool audio_tts_speak(const char *text)
      *  예전에는 TTS HTTP 응답을 실시간으로 재생(wav_stream_play)해서 Wi-Fi가 잠깐 출렁여도
      *  I2S 버퍼가 비어 뚝뚝 끊겼다. 이제 TTS WAV 전체(30~40초 ≈ 1.8MB)를 PSRAM에 먼저 받은 뒤
      *  audio_play_wav_memory()로 메모리에서 매끄럽게 재생하고 버퍼를 해제한다.
-     * v0.6.6: SD카드가 있으면 같은 문구의 TTS WAV를 /sdcard/tts/tts_<해시>_<길이>.wav에 캐시해
-     *  두 번째부터는 OpenAI TTS API를 부르지 않고 SD카드에서 바로 재생한다 (크레딧 절약).
-     *  SD카드가 없거나 캐시 파일이 없으면 예전 그대로 TTS API로 받는다. */
+     * v0.6.6: SD카드가 있으면 같은 문구의 TTS WAV를 SD카드에 캐시해 두 번째부터는 API를 부르지 않는다.
+     * v0.9.3: 캐시는 main/tts_cache.c — 문구 정규화 + 64bit FNV 해시 + 240B 이하 상한 + 통계/비우기.
+     *  SD카드가 없거나 캐시 미스면 예전 그대로 TTS API로 받아 재생한 뒤 저장한다. */
     uint8_t *buf = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
     if (buf == NULL) {
         set_err("브리핑 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
@@ -1106,30 +1108,10 @@ bool audio_tts_speak(const char *text)
     }
     size_t len = 0;
     bool from_cache = false;
-    char cpath[96] = "";
-    if (text != NULL && text[0] != '\0' && sd_store_ready()) {
-        const size_t tlen = strlen(text);
-        const uint32_t h = sd_tts_hash(text, tlen);
-        if (sd_tts_cache_path(h, tlen, cpath, sizeof(cpath))) {
-            FILE *cf = fopen(cpath, "rb");
-            if (cf != NULL) {
-                long sz = -1;
-                if (fseek(cf, 0, SEEK_END) == 0) {
-                    sz = ftell(cf);
-                }
-                if (sz >= 64 && (size_t)sz <= AUDIO_WAV_BUF_MAX) {
-                    rewind(cf);
-                    if (fread(buf, 1, (size_t)sz, cf) == (size_t)sz && memcmp(buf, "RIFF", 4) == 0) {
-                        len = (size_t)sz;
-                        from_cache = true;
-                    }
-                }
-                fclose(cf);
-                if (!from_cache) {
-                    remove(cpath); /* 깨진 캐시 파일은 지우고 새로 받는다 */
-                }
-            }
-        }
+    char ckey[TTS_CACHE_NAME_MAX] = "";
+    /* v0.9.3: tts_cache.c — 문구 정규화 + 64bit 해시 + 짧은 멘트 상한(240B). SD 없으면 false */
+    if (text != NULL && text[0] != '\0' && tts_cache_key(text, strlen(text), ckey, sizeof(ckey))) {
+        from_cache = tts_cache_load(ckey, buf, AUDIO_WAV_BUF_MAX, &len);
     }
     if (!from_cache) {
         if (!audio_tts_wav_buffer(text, buf, AUDIO_WAV_BUF_MAX, &len)) {
@@ -1142,22 +1124,12 @@ bool audio_tts_speak(const char *text)
         }
         ESP_LOGI(TAG, "TTS WAV %uKB 받음 → 메모리 재생", (unsigned)(len / 1024));
     } else {
-        ESP_LOGI(TAG, "TTS SD 캐시 재생: %s (%uKB) — API 호출 없음", cpath, (unsigned)(len / 1024));
+        ESP_LOGI(TAG, "TTS SD 캐시 재생: %s (%uKB) — API 호출 없음", ckey, (unsigned)(len / 1024));
     }
     const bool ok = audio_play_wav_memory(buf, len);
     /* 처음 받은 WAV는 재생을 마친 뒤 SD카드에 저장해 다음부터 API 없이 재생한다 (재생 지연 없음) */
-    if (ok && !from_cache && cpath[0] != '\0' && len >= 64 && len <= SD_TTS_MAX_BYTES &&
-        memcmp(buf, "RIFF", 4) == 0) {
-        FILE *cf = fopen(cpath, "wb");
-        if (cf != NULL) {
-            const size_t w = fwrite(buf, 1, len, cf);
-            const int ce = fclose(cf);
-            if (w == len && ce == 0) {
-                sd_tts_cache_saved();
-            } else {
-                remove(cpath);
-            }
-        }
+    if (ok && !from_cache && ckey[0] != '\0' && len >= 64 && memcmp(buf, "RIFF", 4) == 0) {
+        tts_cache_store(ckey, buf, len);
     }
     heap_caps_free(buf);
     return ok;
@@ -1468,11 +1440,22 @@ static void chat_sys_append_memories(char *buf, int cap, int *len)
                     "(기존의 [ALARM_...]·[PICKLE] 규칙은 그대로다.) ");
 }
 
-/* v0.7.0: 마감·납품 상태 요약(status_client.c) + 최신 gonibot-prices.json 원문을 시스템 프롬프트에 붙인다. */
-static void chat_sys_append_data(char *buf, int cap, int *len)
+/* v0.7.0: 마감·납품 상태 요약(status_client.c) + 최신 gonibot-prices.json 원문을 시스템 프롬프트에 붙인다.
+ *  v0.9.3: 질문에 날짜(어제·지난주·○월 ○일·YYYY-MM-DD)가 있을 때만 블랙박스 아카이브의 그날 기록을 짧게 넣는다. */
+static void chat_sys_append_data(char *buf, int cap, int *len, const char *question)
 {
     /* v0.9.2: 장기 기억은 큰 시트 JSON보다 앞에 둔다 — JSON이 커도 기억이 잘리지 않게 */
     chat_sys_append_memories(buf, cap, len);
+    /* v0.9.3: 아카이브 안내(최신 날짜 몇 개) + 질문이 가리키는 날짜의 대화·시세만 */
+    if (question != NULL && buf != NULL && len != NULL && *len > 0 && *len < cap - 1) {
+        const size_t w = archive_prompt_append(buf + *len, (size_t)(cap - *len), question);
+        if (w > 0) {
+            *len += (int)w;
+            if (*len > cap - 1) {
+                *len = cap - 1;
+            }
+        }
+    }
     if (s_chat_st == NULL) {
         return;
     }
@@ -1637,7 +1620,7 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
         if (sl > CHAT_SYS_MAX - 1) {
             sl = CHAT_SYS_MAX - 1;
         }
-        chat_sys_append_data(s_chat_sys, CHAT_SYS_MAX, &sl);
+        chat_sys_append_data(s_chat_sys, CHAT_SYS_MAX, &sl, question);
     }
     n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 64, s_chat_sys);
     int m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"}");

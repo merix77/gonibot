@@ -1,3 +1,59 @@
+## 고니봇 v0.9.3 — SD카드 음성 메모 · TTS 오프라인 캐시 · 블랙박스 아카이브 · 효과음 팩 · SD 이사(PIN 암호화)
+
+SD카드를 “녹음기·타임머신·효과음 저장소·이사 디스크”로 쓰는 버전입니다. **v0.9.2의 아리 장기 기억(ari_memory.json)·v0.9.1의 알람 딩-동 2연속과 음성 끄기·v0.9.0의 시트 4곳 전체 JSON·v0.8.0의 VAD 2.8초·이어 듣기·바지-인**은 손대지 않았습니다.
+
+### 1. 음성 녹음 메모 — `main/voice_memo.c/.h` (신규)
+- “아리야, 음성 메모”, “녹음해”, “녹음 시작” 처럼 짧게 말하면 최대 **120초**를 SD카드에 녹음합니다. `[PICKLE]`·`[MEM_SAVE]` 같은 기존 태그와 겹치지 않게 보드 안에서 문구를 먼저 판정하지 않고, STT 글을 받은 뒤 짧은 명령일 때만 녹음으로 넘어갑니다.
+- 저장: `/sdcard/voice_memos/YYYYMMDD_HHMMSS.wav` (시각 미동기면 `rec_000123.wav`) — **표준 PCM WAV 16kHz·16bit·mono**라 PC·휴대폰·브라우저 `<audio>`에서 바로 재생됩니다.
+- 녹음은 별도 태스크(`vm`)가 마이크를 잡고 **250ms 조각(8KB)씩 파일에 바로 흘려** 씁니다. 120초(약 3.8MB)도 PSRAM에 통째로 잡지 않고, 끝나면 RIFF/data 크기를 실제 길이로 고쳐 씁니다.
+- 끝내기: 말이 끝나고 **3.5초 조용**하면 자동 저장, 아무 말이 없으면 4초 뒤 취소. **PWR·+/KEY 길게·BOOT/- 짧게·화면 터치** = 저장하고 멈춤, 웹 [취소] = 저장 없이 버림.
+- 저장 후 “저장했어요, N초” 안내 + 확인 비프(키가 있으면 짧은 TTS). SD카드가 없으면 저장하지 않고 “SD카드가 연결되어 있지 않아요”로 거절합니다(SPIFFS 용량 보호).
+- 웹 `🎙️ 음성 메모` 카드: 목록(이름·시각·길이·크기), `<audio>` 재생, 다운로드, 삭제, 웹에서 녹음 시작/저장/취소. API: `GET /api/vmemos`, `GET /api/vmemos/file?name=`, `POST /api/vmemos/del`, `POST /api/vmemos/rec|rec/stop|rec/cancel`.
+- 안전: 파일 이름은 글자·숫자·`_`·`-` + `.wav` 만 허용하고 `..`·경로 구분자를 원천 차단. 보관 2000건·SD 여유 500MB를 넘기 직전에 오래된 것부터 정리합니다.
+
+### 2. TTS 오프라인 캐시 — `main/tts_cache.c/.h` (신규, v0.6.6의 sd_store 캐시를 분리·확장)
+- 같은 멘트를 다시 읽을 때 OpenAI TTS를 부르지 않고 `/sdcard/tts/tts_<64bit해시>_<바이트>.wav`를 바로 재생합니다 (크레딧 0 + 지연 단축).
+- 문구는 먼저 **정규화**(앞뒤 공백 제거, 줄바꿈·연속 공백 → 한 칸)해서 줄바꿈만 다른 같은 말이 한 캐시로 모입니다. **240바이트 이하의 짧고 반복되는 멘트만** 캐시하고 장문 브리핑·일회성 답변은 캐시하지 않습니다.
+- 저장은 `.tmp` → `rename`(원자적). 실패·SD 없음은 조용히 건너뛰고 그대로 온라인 TTS로 재생합니다.
+- 상한 2000건 / 500MB, 넘으면 수정 시각이 가장 오래된 것부터 삭제. 웹 `⚡ TTS 오프라인 캐시` 카드에서 파일 수·용량·재사용/새로 받음 횟수 확인과 [캐시 비우기]. API: `GET /api/tts_cache/stats`, `POST /api/tts_cache/clear`.
+
+### 3. 연단위 블랙박스 아카이브 — `main/archive_store.c/.h` (신규)
+- 대화: `/sdcard/archive/chat/YYYY-MM-DD.jsonl` — 한 줄 `{"t":"14:23:05","q":"들은 말","a":"아리 답"}` (하루 64KB를 넘으면 `_2.jsonl`로 이어 씀).
+- 단가: `/sdcard/archive/prices/YYYY-MM-DD.json` — `gonibot-prices.json` 원문을 그날 처음/내용이 바뀔 때만 저장(같은 내용은 다시 쓰지 않음).
+- 날짜는 KST(UTC+9) 기준이고 파일 이름은 **`YYYY-MM-DD` 숫자만** 허용해 path traversal을 막습니다.
+- 시스템 프롬프트: 저장된 최신 날짜 몇 개와 “과거 기록이 있다”는 안내만 넣고, **질문에 날짜가 있을 때만**(`2026-12-18`, `12월 18일`, `어제`, `그제`, `지난주`, `지난달`, `작년 3월 5일`) 그날 대화·시세 파일을 짧게 읽어 주입합니다. 전체 덤프는 하지 않습니다.
+- 웹 `🕰️ 블랙박스 아카이브` 카드: 날짜 목록, 대화/단가 조회, 다운로드. API: `GET /api/archive/dates`, `/api/archive/chat?date=`, `/api/archive/prices?date=`.
+
+### 4. 커스텀 알람 벨소리·효과음 팩 — `main/sound_pack.c/.h` (신규)
+- `/sdcard/sounds/*.wav`를 웹에서 올리고 **알람·딩동·호출** 자리에 고릅니다(NVS `snd_alarm`/`snd_chime`/`snd_wake`, 재부팅 뒤에도 유지). 펌웨어 재업로드 없이 교체됩니다.
+- 고른 파일이 없거나 PCM WAV가 아니거나 재생에 실패하면 **v0.9.1 기본 “딩-동, 딩-동” 2연속**으로 100% 자동 폴백합니다. v0.6.6의 `/sdcard/sounds/alarm.wav`도 알람 자리를 비워 두면 그대로 씁니다(기존 동작 유지).
+- 업로드는 `/sdcard/sounds/upload.tmp`로 받아 WAV 머리말(PCM·1~2ch·8/16bit·8~48kHz·data)을 검사한 뒤 rename. 최대 2MB, 파일 이름은 글자·숫자·`_`·`-` + `.wav`만.
+- 웹 `🔔 커스텀 효과음·알람음` 카드: 목록·미리 듣기·슬롯 선택·기본음 되돌리기·삭제. API: `GET /api/sounds`, `/api/sounds/file`, `POST /api/sounds/upload|select|del`.
+
+### 5. SD 이사 프로필 — `main/profile_store.c/.h` (신규)
+- `/sdcard/gonibot_profile.json` 한 파일에 **비민감 설정만** 미러링: 볼륨·자동 회전·화면 방향·좌우 반전·상시 호출어·배경 적용·고른 효과음 이름.
+- 부팅 때: 프로필이 없으면 지금 설정으로 한 번 만들고, 있으면 **이 보드에 아직 적용 표시(NVS `prof_ok`)가 없을 때만**(= 새 보드) 자동 적용합니다.
+- 웹 `🚚 SD 이사` 카드: [SD에 설정 저장]·[SD에서 설정 불러오기].
+- 기억·음성메모·블랙박스·효과음·TTS 캐시는 파일이라 **SD만 새 보드에 꽂으면 그대로 복원**됩니다.
+
+### 6. PIN 암호화 비밀 백업 — `main/secrets_store.c/.h` (신규)
+- 기존 프로필이 담지 않는 **민감 정보**(Wi-Fi SSID·비밀번호 3슬롯, OpenAI API 키, 상태 URL, ntfy 토픽)를 4~6자리 PIN으로 암호화해 `/sdcard/gonibot_secrets.enc`에 저장합니다.
+- **PBKDF2-HMAC-SHA256**(salt 16B 랜덤, 20,000회) → 32B 키, **AES-256-GCM**(IV 12B 랜덤, tag 16B). 파일 = `"GBSEC1\0\0"`(8) + iter(4B BE) + salt(16) + iv(12) + tag(16) + ciphertext.
+- **PIN은 펌웨어·NVS·SD 어디에도 저장하지 않습니다.** 평문 JSON은 메모리에서만 만들고 사용 즉시 0으로 지우며 SD·로그에 남기지 않습니다.
+- PIN이 틀리거나 파일이 1비트라도 변조되면 GCM 태그 검증에서 거부되고 **NVS 기존 값은 그대로** 둡니다("PIN이 맞지 않아요"). 5회 연속 실패하면 30초 잠급니다.
+- 복원 뒤 네트워크 설정이 바뀌므로 재부팅을 안내합니다(응답이 끊기지 않게 자동 전환하지 않음). API: `GET /api/secrets/status`, `POST /api/secrets/backup`, `POST /api/secrets/restore`.
+
+### 변경 파일
+`VERSION`, `main/app_config.h`, `main/voice_memo.c/.h`(신규), `main/tts_cache.c/.h`(신규), `main/archive_store.c/.h`(신규), `main/sound_pack.c/.h`(신규), `main/profile_store.c/.h`(신규), `main/secrets_store.c/.h`(신규), `main/sd_store.c/.h`(TTS 캐시 분리), `main/audio.c`, `main/voice.c/.h`, `main/ui.c`, `main/main.c`, `main/status_client.c`, `main/web_server.c`, `main/web/index.html`, `main/CMakeLists.txt`, `docs/index.html`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(전체 C 파일 + CMake 소스 목록 — 새 파일 6개 포함).
+- 호스트 단위 시험 통과: `voice_memo_test.py`(WAV 헤더·이름·path traversal·길이·헤더 패치), `tts_cache_test.py`(정규화·64bit 키·안전 이름), `archive_test.py`(날짜 검증·경로·JSON 이스케이프·‘어제/지난주/12월 18일/작년’ 해석), `sound_pack_test.py`(이름 sanitizing·슬롯), `profile_store_test.py`(JSON 읽기·민감 키 없음), `secrets_test.py`(암호화 사양: 정상 PIN 일치·오답 PIN 거부·1비트 변조 거부·평문 미노출 + Python이 만든 파일을 C 파서가 읽는 포맷 일치).
+- 기존 시험 `wake_word_test.py`, `alarm_voice_stop_test.py`, `memory_store_test.py` 그대로 통과(v0.8.0·v0.9.1·v0.9.2 무변경 확인).
+- **실물 확인 필요**: ① “아리야, 음성 메모” → 10초 말하기 → 자동 저장·웹 재생, ② 버튼/터치로 저장 중지, ③ 자주 쓰는 멘트 2회차 캐시 히트(`/api/tts_cache/stats` hits 증가), ④ 효과음 업로드·선택 후 알람 울림, ⑤ 날짜를 말해 어제 단가를 묻는 대화, ⑥ PIN 백업 후 재부팅/새 보드에서 복원, ⑦ 녹음 120초 동안 소리 끊김 여부(250ms SD 쓰기).
+
+---
+
 ## 고니봇 v0.9.2 — 아리 장기 기억 (말로 저장·삭제 · 웹 제어판 관리)
 
 아리(고니봇)가 사장님이 말로 가르쳐 준 사실·선호·말투를 **재부팅 뒤에도·다음 날에도 기억하는 장기 기억** 기능을 넣은 버전입니다. 3분이 지나면 잊던 대화 맥락과 달리, 장기 기억은 SD카드(없으면 SPIFFS)의 `ari_memory.json` 파일 하나에 남습니다. v0.9.1의 알람 딩-동 2연속·음성 끄기와 v0.9.0 시트 4곳 전체 데이터 응답, 그 이전 기능은 그대로입니다.

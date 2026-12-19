@@ -56,6 +56,8 @@ bool voice_tts_abort(void);
 /* v0.6.7: 실시간 마이크 레벨 0~100 (호출어 감시·녹음 루프가 이미 읽은 PCM의 RMS를 어택/릴리즈 스무딩해
  *  atomic으로 노출). 새 마이크 스트림을 열지 않는다. 400ms 넘게 갱신이 없으면(마이크 닫힘·재생 중) 0. */
 int voice_get_mic_level(void);
+/* v0.9.3: 녹음 중인 다른 태스크(음성 메모)가 같은 게이지 값을 올리게 한다 */
+void voice_mic_level_publish(int rms);
 
 bool voice_record_start(int max_sec); /* 0이면 최대 10초 */
 bool voice_record_stop(void);
@@ -67,6 +69,11 @@ bool voice_play_dingdong(void);
 bool voice_play_briefing(void);
 /* v0.6.6: 커스텀 알람음(/sdcard/sounds/alarm.wav) 테스트 재생 — 없으면 기본 딩동 */
 bool voice_play_alarm_sound_test(void);
+
+/* v0.9.3: SD 음성 녹음 메모 — 웹 [녹음] 버튼에서 시작/저장/취소 (음성 태스크 큐로 넘긴다) */
+bool voice_voice_memo_start(void);
+bool voice_voice_memo_stop(void);
+bool voice_voice_memo_cancel(void);
 
 bool voice_hotword_set(bool on); /* OpenAI 키 없으면 켤 수 없음(false) */
 bool voice_hotword_get(void);

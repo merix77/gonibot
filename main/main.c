@@ -31,12 +31,17 @@
 #include "eye.h"
 #include "memory_store.h"
 #include "power.h"
+#include "profile_store.h"
+#include "archive_store.h"
 #include "sd_store.h"
 #include "screen_rot.h"
+#include "sound_pack.h"
+#include "tts_cache.h"
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
 #include "voice.h"
+#include "voice_memo.h"
 #include "weather.h"
 #include "web_server.h"
 #include "wifi_mgr.h"
@@ -189,6 +194,16 @@ void app_main(void)
     /* v0.9.2: 아리 장기 기억 — voice_init()이 마운트한 SD카드(/sdcard) 우선, 없으면 SPIFFS 폴백에서 불러온다 */
     mem_store_init();
     ESP_LOGI(TAG, "아리 장기 기억 %d건 (%s)", mem_store_count(), mem_store_backend_name());
+    /* v0.9.3: SD 확장 모듈 폴더 준비 — 음성 메모·TTS 캐시·블랙박스·효과음 (SD 없으면 각자 조용히 비활성) */
+    vm_init();
+    tts_cache_init();
+    archive_init();
+    snd_init();
+    ESP_LOGI(TAG, "SD 확장: 음성메모 %s · TTS캐시 %s · 아카이브 %s · 효과음 %d개", vm_ready() ? "준비" : "없음",
+             tts_cache_ready() ? "준비" : "없음", archive_ready() ? "준비" : "없음", snd_count());
+    /* v0.9.3: SD 이사 프로필 — 프로필이 없으면 지금 설정으로 만들고, 새 보드면 SD 설정을 적용한다.
+     *  (기억·음성메모·블랙박스·효과음·TTS 캐시는 파일이라 SD를 옮기면 그대로 복원된다) */
+    profile_boot_sync();
     autorot_start();
 
     /* v0.6.6: SD카드에 저장된 탁상시계 배경 이미지가 있으면 적용 (없거나 꺼져 있으면 기존 검은 화면 그대로) */

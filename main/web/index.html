@@ -216,6 +216,101 @@
 
 
   <div class="card">
+    <h2>🎙️ 음성 메모 (SD카드)</h2>
+    <div class="row"><span>저장소</span><b id="vmState">-</b></div>
+    <div class="row"><span>녹음</span><b id="vmRec">-</b></div>
+    <div class="btns" style="margin-top:8px">
+      <button class="primary" id="btnVmRec">녹음 시작</button>
+      <button class="mini" id="btnVmStop" style="display:none">저장하고 멈추기</button>
+      <button class="mini danger" id="btnVmCancel" style="display:none">취소</button>
+      <button class="mini" id="btnVmRefresh">목록 새로고침</button>
+    </div>
+    <div class="muted" id="vmMsg" style="margin-top:8px">
+      “아리야, 음성 메모”·“녹음해”라고 말해도 녹음합니다. 최대 120초, 말이 끝나고 3.5초 조용하면 자동 저장.
+      녹음 중 PWR·+/KEY·BOOT/- 버튼이나 화면을 누르면 저장하고 멈춥니다.
+      저장 파일은 <code>/sdcard/voice_memos/YYYYMMDD_HHMMSS.wav</code>(표준 PCM WAV)라 PC·휴대폰에서 바로 재생됩니다.
+      SD카드가 없으면 긴 녹음은 저장하지 않고 안내합니다.
+    </div>
+    <div id="vmList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
+  </div>
+
+  <div class="card">
+    <h2>⚡ TTS 오프라인 캐시</h2>
+    <div class="row"><span>캐시 파일</span><b id="ttsFiles">-</b></div>
+    <div class="row"><span>용량</span><b id="ttsSize">-</b></div>
+    <div class="row"><span>재사용 / 새로 받음</span><b id="ttsHit">-</b></div>
+    <div class="btns" style="margin-top:8px">
+      <button class="mini danger" id="btnTtsClear">캐시 비우기</button>
+    </div>
+    <div class="muted" id="ttsMsg" style="margin-top:6px">
+      같은 멘트를 다시 읽을 때 OpenAI TTS를 부르지 않고 <code>/sdcard/tts</code>에서 바로 재생합니다(크레딧 0).
+      짧고 반복되는 멘트(240바이트 이하)만 캐시하고, 긴 브리핑·일회성 답변은 캐시하지 않습니다. SD카드가 없으면 그대로 온라인 TTS로 재생합니다.
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>🔔 커스텀 효과음 · 알람음</h2>
+    <div class="row"><span>저장 폴더</span><b style="font-weight:400;font-size:12.5px">/sdcard/sounds</b></div>
+    <div class="row"><span>지금 선택</span><b id="sndSel" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="btns" style="margin-top:8px">
+      <button class="mini" data-snd-default="alarm">알람 기본음</button>
+      <button class="mini" data-snd-default="chime">딩동 기본음</button>
+      <button class="mini" data-snd-default="wake">호출 기본음</button>
+    </div>
+    <label class="file" for="sndFile">WAV 올리기 (PCM · 모노/스테레오 8~48kHz · 16bit · 최대 2MB)</label>
+    <input type="file" id="sndFile" accept=".wav,audio/wav">
+    <div class="muted" id="sndMsg" style="margin-top:6px">
+      고른 파일이 없거나 재생에 실패하면 <b>v0.9.1 기본 “딩-동, 딩-동” 2연속</b>으로 자동 폴백합니다. 펌웨어 재업로드 없이 바꿀 수 있습니다.
+    </div>
+    <div id="sndList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
+  </div>
+
+  <div class="card">
+    <h2>🕰️ 블랙박스 아카이브</h2>
+    <div class="row"><span>기록 위치</span><b style="font-weight:400;font-size:12.5px">/sdcard/archive</b></div>
+    <div class="muted" id="arcMsg" style="margin-top:4px">
+      날짜별 대화(<code>chat/YYYY-MM-DD.jsonl</code>)와 시세·단가 스냅샷(<code>prices/YYYY-MM-DD.json</code>)이 쌓입니다.
+      “아리야, 어제 단가”처럼 날짜를 말하면 아리가 그날 기록을 찾아 답합니다.
+    </div>
+    <div id="arcDates" class="btns" style="margin-top:10px;flex-wrap:wrap"></div>
+    <div class="btns" style="margin-top:8px">
+      <button class="mini primary" id="btnArcChat">대화 보기</button>
+      <button class="mini" id="btnArcPrices">단가 스냅샷 보기</button>
+      <a class="btnlink" id="arcDl" href="#" target="_blank">다운로드</a>
+      <button class="mini danger" id="btnArcClose" style="display:none">닫기</button>
+    </div>
+    <pre class="logbox" id="arcBox" style="max-height:340px"></pre>
+  </div>
+
+  <div class="card">
+    <h2>🚚 SD 이사 (보드 교체 대비)</h2>
+    <div class="row"><span>프로필 파일</span><b id="profState">-</b></div>
+    <div class="muted" id="profMsg" style="margin-top:6px">
+      기억·음성메모·블랙박스·커스텀 알람음·TTS 캐시는 SD카드에 그대로 있어 <b>SD만 새 보드에 꽂으면 즉시 복원</b>됩니다.
+      비민감 설정(볼륨·자동 회전·화면 방향·효과음 선택)은 이 프로필 파일로 옮깁니다.
+      <b>Wi-Fi 비밀번호·OpenAI API 키는 SD에 저장하지 않으니</b> 새 보드에서 한 번만 입력하면 됩니다.
+    </div>
+    <div class="btns" style="margin-top:8px">
+      <button class="mini primary" id="btnProfSave">SD에 설정 저장</button>
+      <button class="mini" id="btnProfLoad">SD에서 설정 불러오기</button>
+    </div>
+    <div class="muted" id="profOut" style="margin-top:6px">SD 이사 준비: 기억·음성메모·블랙박스·효과음·비민감 설정 자동 유지</div>
+
+    <div class="sdsep"></div>
+    <div class="row"><span>🔐 암호화 백업 (Wi-Fi·API 키)</span><b id="secState" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <input type="password" id="secPin" placeholder="PIN 4~6자리 (영문·숫자)" maxlength="6" autocomplete="new-password">
+    <div class="btns">
+      <button class="mini primary" id="btnSecBackup">암호화 백업 저장</button>
+      <button class="mini" id="btnSecRestore">PIN으로 복원</button>
+    </div>
+    <div class="muted" id="secMsg" style="margin-top:6px">
+      Wi-Fi 비밀번호·OpenAI API 키는 평문으로 SD에 두지 않고 <b>AES-256-GCM</b>(키는 PIN에서 PBKDF2-HMAC-SHA256 20,000회로 파생)으로
+      <code>/sdcard/gonibot_secrets.enc</code>에 저장합니다. <b>PIN은 기기·SD 어디에도 저장하지 않으니</b> 잊으면 복원할 수 없습니다.
+      PIN이 틀리거나 파일이 1비트라도 변조되면 GCM 태그에서 거부되고 기존 설정은 그대로 둡니다.
+    </div>
+  </div>
+
+  <div class="card">
     <h2>화면 방향 · 자동 회전</h2>
     <div class="btns" style="margin-bottom:10px">
       <button id="btnAutoRot">자동 회전: -</button>
@@ -387,7 +482,7 @@
   </div>
 
   <div class="foot">
-    고니봇 v0.6.6 · 이 페이지는 고니봇이 직접 제공합니다.<br>
+    고니봇 v0.9.3 · 이 페이지는 고니봇이 직접 제공합니다.<br>
     같은 Wi-Fi에서 표시된 IP 또는 <b>http://gonibot.local</b> 로 접속할 수 있습니다.
   </div>
 </div>
@@ -1268,6 +1363,323 @@ $('#btnKeyClear').onclick = async () => {
   }catch(e){ setText($('#keyMsg'), '요청 실패'); }
 };
 $('#btnMemoRefresh').onclick = () => { memosSig = ''; loadMemos(); };
+
+/* ================= v0.9.3 ================= */
+function fmtKb(n){
+  if (n == null) return '-';
+  const v = Number(n);
+  if (!isFinite(v)) return '-';
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + 'GB';
+  if (v >= 1024) return Math.round(v / 1024) + 'MB';
+  return Math.round(v) + 'KB';
+}
+function fmtBytes(n){
+  const v = Number(n || 0);
+  if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(2) + 'GB';
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + 'MB';
+  if (v >= 1024) return Math.round(v / 1024) + 'KB';
+  return v + 'B';
+}
+
+/* ---------- 음성 메모 ---------- */
+let vmSig = '';
+async function loadVmemos(){
+  try{
+    const r = await fetch('/api/vmemos', {cache:'no-store'});
+    if (!r.ok) return;
+    renderVmemos(await r.json());
+  }catch(e){}
+}
+function renderVmemos(j){
+  const rec = !!j.recording;
+  setText($('#vmState'), j.ready
+      ? ('SD카드 · ' + (j.count || 0) + '건 · 여유 ' + fmtKb(j.free_kb))
+      : 'SD카드가 인식되지 않았습니다');
+  setText($('#vmRec'), rec ? ('녹음 중 ' + Math.floor((j.rec_ms || 0) / 1000) + '초') : '대기');
+  $('#btnVmRec').style.display = rec ? 'none' : '';
+  $('#btnVmStop').style.display = rec ? '' : 'none';
+  $('#btnVmCancel').style.display = rec ? '' : 'none';
+  const list = j.items || [];
+  const sig = JSON.stringify(list.map(m => [m.name, m.size, m.ts]));
+  if (sig === vmSig) return;
+  vmSig = sig;
+  const box = $('#vmList');
+  box.innerHTML = '';
+  if (!list.length){
+    box.innerHTML = '<div class="muted">저장된 음성 메모가 없습니다.</div>';
+    return;
+  }
+  list.forEach(m => {
+    const el = document.createElement('div');
+    el.className = 'memo';
+    el.innerHTML =
+      '<div class="memo-head"><b>' + esc(m.name) + '</b> <span class="muted">' +
+        (m.ts ? esc(m.ts) + ' · ' : '') + (m.sec != null ? m.sec.toFixed(1) + '초 · ' : '') +
+        Math.round((m.size || 0) / 1024) + 'KB</span></div>' +
+      '<audio controls preload="none" src="/api/vmemos/file?name=' + encodeURIComponent(m.name) + '"></audio>' +
+      '<div class="btns" style="margin-top:8px">' +
+        '<a class="btnlink" href="/api/vmemos/file?name=' + encodeURIComponent(m.name) + '&dl=1">다운로드</a>' +
+        '<button class="mini danger" data-vmdel="' + esc(m.name) + '">삭제</button>' +
+      '</div>';
+    box.appendChild(el);
+  });
+  box.querySelectorAll('button[data-vmdel]').forEach(b => {
+    b.onclick = async () => {
+      if (!confirm('"' + b.dataset.vmdel + '" 음성 메모를 삭제할까요?')) return;
+      try{
+        const r = await fetch('/api/vmemos/del', {method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({name: b.dataset.vmdel})});
+        const jj = await r.json().catch(()=>({}));
+        setText($('#vmMsg'), (r.ok && jj.ok) ? ('삭제했습니다 (남은 ' + jj.count + '건).') : ('삭제 실패: ' + (jj.error || r.status)));
+        vmSig = ''; loadVmemos();
+      }catch(e){ setText($('#vmMsg'), '요청 실패'); }
+    };
+  });
+}
+$('#btnVmRec').onclick = async () => {
+  const ok = await postJson('/api/vmemos/rec', $('#vmMsg'), '녹음을 시작합니다. 말이 끝나고 3.5초 조용하면 자동 저장합니다.');
+  if (ok) { vmSig = ''; setTimeout(loadVmemos, 600); }
+};
+$('#btnVmStop').onclick = async () => {
+  await postJson('/api/vmemos/rec/stop', $('#vmMsg'), '저장하고 멈춥니다.');
+  setTimeout(loadVmemos, 1200);
+};
+$('#btnVmCancel').onclick = async () => {
+  await postJson('/api/vmemos/rec/cancel', $('#vmMsg'), '저장하지 않고 버립니다.');
+  setTimeout(loadVmemos, 800);
+};
+$('#btnVmRefresh').onclick = () => { vmSig = ''; loadVmemos(); };
+
+/* ---------- TTS 캐시 ---------- */
+let ttsSig = '';
+async function loadTtsCache(){
+  try{
+    const r = await fetch('/api/tts_cache/stats', {cache:'no-store'});
+    if (!r.ok) return;
+    renderTtsCache(await r.json());
+  }catch(e){}
+}
+function renderTtsCache(j){
+  setText($('#ttsFiles'), j.ready ? ((j.files || 0) + ' / ' + j.limit_files + '개') : 'SD카드 없음 (캐시 안 함)');
+  setText($('#ttsSize'), j.ready ? (fmtBytes(j.bytes) + ' / ' + fmtBytes(j.limit_bytes)) : '-');
+  setText($('#ttsHit'), (j.hits || 0) + ' / ' + (j.misses || 0));
+}
+$('#btnTtsClear').onclick = async () => {
+  if (!confirm('SD카드의 TTS 캐시를 모두 비울까요? (다음부터 다시 받습니다)')) return;
+  await postJson('/api/tts_cache/clear', $('#ttsMsg'), 'TTS 캐시를 비웠습니다.');
+  loadTtsCache();
+};
+
+/* ---------- 효과음 팩 ---------- */
+let sndSig = '';
+async function loadSounds(){
+  try{
+    const r = await fetch('/api/sounds', {cache:'no-store'});
+    if (!r.ok) return;
+    renderSounds(await r.json());
+  }catch(e){}
+}
+function selText(sel){
+  const f = v => v ? v : '기본';
+  return '알람 ' + f(sel.alarm) + ' · 딩동 ' + f(sel.chime) + ' · 호출 ' + f(sel.wake);
+}
+function renderSounds(j){
+  setText($('#sndSel'), j.selected ? selText(j.selected) : '-');
+  const sig = JSON.stringify([j.items, j.selected, j.ready]);
+  if (sig === sndSig) return;
+  sndSig = sig;
+  const box = $('#sndList');
+  box.innerHTML = '';
+  if (!j.ready){
+    box.innerHTML = '<div class="muted">SD카드가 인식되지 않아 효과음 팩을 쓸 수 없습니다. (기본 딩-동 사용)</div>';
+    return;
+  }
+  const items = j.items || [];
+  if (!items.length){
+    box.innerHTML = '<div class="muted">올린 효과음이 없습니다. (기본 딩-동을 씁니다)</div>';
+    return;
+  }
+  items.forEach(it => {
+    const el = document.createElement('div');
+    el.className = 'memo';
+    el.innerHTML =
+      '<div class="memo-head"><b>' + esc(it.name) + '</b> <span class="muted">' + Math.round((it.size || 0) / 1024) + 'KB' +
+        (it.alarm ? ' · 알람' : '') + (it.chime ? ' · 딩동' : '') + (it.wake ? ' · 호출' : '') + '</span></div>' +
+      '<audio controls preload="none" src="/api/sounds/file?name=' + encodeURIComponent(it.name) + '"></audio>' +
+      '<div class="btns" style="margin-top:8px">' +
+        '<button class="mini' + (it.alarm ? ' primary' : '') + '" data-sndslot="alarm" data-sndname="' + esc(it.name) + '">알람</button>' +
+        '<button class="mini' + (it.chime ? ' primary' : '') + '" data-sndslot="chime" data-sndname="' + esc(it.name) + '">딩동</button>' +
+        '<button class="mini' + (it.wake ? ' primary' : '') + '" data-sndslot="wake" data-sndname="' + esc(it.name) + '">호출</button>' +
+        '<button class="mini danger" data-snddel="' + esc(it.name) + '">삭제</button>' +
+      '</div>';
+    box.appendChild(el);
+  });
+  box.querySelectorAll('button[data-sndslot]').forEach(b => {
+    b.onclick = () => selectSound(b.dataset.sndslot, b.dataset.sndname);
+  });
+  box.querySelectorAll('button[data-snddel]').forEach(b => {
+    b.onclick = async () => {
+      if (!confirm('"' + b.dataset.snddel + '" 효과음을 삭제할까요?')) return;
+      try{
+        const r = await fetch('/api/sounds/del', {method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({name: b.dataset.snddel})});
+        const jj = await r.json().catch(()=>({}));
+        setText($('#sndMsg'), (r.ok && jj.ok) ? '삭제했습니다.' : ('삭제 실패: ' + (jj.error || r.status)));
+        sndSig = ''; loadSounds(); refresh();
+      }catch(e){ setText($('#sndMsg'), '요청 실패'); }
+    };
+  });
+}
+async function selectSound(slot, name){
+  try{
+    const r = await fetch('/api/sounds/select', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({slot, name})});
+    const j = await r.json().catch(()=>({}));
+    setText($('#sndMsg'), (r.ok && j.ok) ? ('선택을 저장했습니다 — ' + selText(j.selected || {})) : ('실패: ' + (j.error || r.status)));
+    sndSig = ''; loadSounds(); refresh();
+  }catch(e){ setText($('#sndMsg'), '요청 실패'); }
+}
+document.querySelectorAll('button[data-snd-default]').forEach(b => {
+  b.onclick = () => selectSound(b.dataset.sndDefault, 'default');
+});
+$('#sndFile').onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (f.size > 2 * 1024 * 1024){ setText($('#sndMsg'), '파일이 너무 큽니다 (최대 2MB)'); e.target.value=''; return; }
+  setText($('#sndMsg'), '올리는 중… (' + Math.round(f.size / 1024) + 'KB)');
+  try{
+    const r = await fetch('/api/sounds/upload', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:f});
+    const j = await r.json().catch(()=>({}));
+    if (r.ok && j.ok) setText($('#sndMsg'), '저장 완료: ' + j.name + ' — 아래에서 [알람]·[딩동]·[호출]을 눌러 고르세요.');
+    else setText($('#sndMsg'), '실패: ' + (j.error || ('HTTP ' + r.status)));
+  }catch(err){ setText($('#sndMsg'), '업로드 실패 (연결 확인)'); }
+  e.target.value = '';
+  sndSig = ''; loadSounds();
+};
+
+/* ---------- 블랙박스 아카이브 ---------- */
+let arcSel = '';
+async function loadArchiveDates(){
+  try{
+    const r = await fetch('/api/archive/dates', {cache:'no-store'});
+    if (!r.ok) return;
+    renderArcDates(await r.json());
+  }catch(e){}
+}
+function renderArcDates(j){
+  const box = $('#arcDates');
+  box.innerHTML = '';
+  if (!j.ready){
+    box.innerHTML = '<div class="muted">SD카드가 인식되지 않아 아카이브가 꺼져 있습니다.</div>';
+    return;
+  }
+  const ds = j.dates || [];
+  if (!ds.length){
+    box.innerHTML = '<div class="muted">아직 쌓인 기록이 없습니다. 대화·시세 수신부터 쌓입니다.</div>';
+    return;
+  }
+  if (!arcSel || ds.indexOf(arcSel) < 0) arcSel = ds[0];
+  ds.forEach(d => {
+    const b = document.createElement('button');
+    b.className = 'mini' + (d === arcSel ? ' primary' : '');
+    b.textContent = d;
+    b.onclick = () => { arcSel = d; renderArcDates(j); arcOpen('chat'); };
+    box.appendChild(b);
+  });
+}
+async function arcOpen(kind){
+  if (!arcSel){ setText($('#arcMsg'), '날짜를 먼저 고르세요.'); return; }
+  const box = $('#arcBox');
+  box.style.display = 'block';
+  box.textContent = '불러오는 중…';
+  const url = '/api/archive/' + kind + '?date=' + encodeURIComponent(arcSel);
+  $('#arcDl').href = url + '&dl=1';
+  $('#arcDl').textContent = (kind === 'chat' ? '대화' : '단가') + ' 다운로드';
+  try{
+    const r = await fetch(url, {cache:'no-store'});
+    const t = await r.text();
+    if (!r.ok){
+      try { const j = JSON.parse(t); box.textContent = '없음: ' + (j.error || ('HTTP ' + r.status)); }
+      catch(e){ box.textContent = '실패: HTTP ' + r.status; }
+    } else {
+      box.textContent = t || '(비어 있음)';
+    }
+    $('#btnArcClose').style.display = '';
+  }catch(e){ box.textContent = '불러오지 못했습니다 (연결 확인)'; }
+}
+$('#btnArcChat').onclick = () => arcOpen('chat');
+$('#btnArcPrices').onclick = () => arcOpen('prices');
+$('#btnArcClose').onclick = () => { $('#arcBox').style.display = 'none'; $('#btnArcClose').style.display = 'none'; };
+
+
+/* ---------- PIN 암호화 백업 (Wi-Fi·API 키) ---------- */
+function pinOk(p){ return /^[A-Za-z0-9]{4,6}$/.test(p || ''); }
+function fmtWhen(epoch){
+  if (!epoch) return '';
+  const d = new Date((epoch + 9 * 3600) * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return (d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' +
+          p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()));
+}
+async function loadSecretsState(){
+  try{
+    const r = await fetch('/api/secrets/status', {cache:'no-store'});
+    if (!r.ok) return;
+    const j = await r.json();
+    if (!j.on_sd){ setText($('#secState'), 'SD카드 없음'); return; }
+    setText($('#secState'), j.exists
+        ? ('백업 있음 · ' + fmtBytes(j.size) + ' · ' + fmtWhen(j.mtime))
+        : '백업 없음');
+    if (j.lock_sec > 0) setText($('#secMsg'), 'PIN을 여러 번 틀려 ' + j.lock_sec + '초 동안 잠겨 있습니다.');
+  }catch(e){}
+}
+async function secretsPost(url, okText){
+  const inp = $('#secPin');
+  const pin = (inp.value || '').trim();
+  if (!pinOk(pin)){ setText($('#secMsg'), 'PIN은 공백 없는 4~6자리 영문·숫자입니다.'); inp.focus(); return; }
+  const msg = $('#secMsg');
+  setText(msg, '처리 중…');
+  try{
+    const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({pin})});
+    const j = await r.json().catch(()=>({}));
+    inp.value = '';
+    if (r.ok && j.ok){
+      setText(msg, okText + (j.note ? ' ' + j.note : ''));
+    } else {
+      setText(msg, (j.error || ('실패: HTTP ' + r.status)) + (j.note ? ' — ' + j.note : ''));
+    }
+  }catch(e){
+    inp.value = '';
+    setText(msg, '요청 실패 (연결 확인)');
+  }
+  loadSecretsState();
+}
+$('#btnSecBackup').onclick = () => secretsPost('/api/secrets/backup', '암호화 백업을 저장했습니다.');
+$('#btnSecRestore').onclick = async () => {
+  if (!confirm('SD카드의 암호화 백업을 이 보드에 복원할까요? (Wi-Fi·API 키가 덮어써집니다)')) return;
+  await secretsPost('/api/secrets/restore', '복원했습니다.');
+};
+
+/* ---------- SD 이사 프로필 ---------- */
+async function loadProfileState(){
+  try{
+    const r = await fetch('/api/profile', {cache:'no-store'});
+    if (!r.ok) return;
+    const j = await r.json();
+    setText($('#profState'), j.exists ? '있음 (/sdcard/gonibot_profile.json)' : (j.on_sd ? '없음 (저장하면 생깁니다)' : 'SD카드 없음'));
+  }catch(e){}
+}
+$('#btnProfSave').onclick = async () => {
+  const ok = await postJson('/api/profile/save', $('#profOut'), 'SD카드에 현재 설정을 저장했습니다.');
+  if (ok){ loadProfileState();
+loadSecretsState(); refresh(); }
+};
+$('#btnProfLoad').onclick = async () => {
+  if (!confirm('SD카드의 설정을 이 보드에 적용할까요? (볼륨·자동 회전·화면 방향·효과음 선택)')) return;
+  const ok = await postJson('/api/profile/load', $('#profOut'), 'SD 설정을 적용했습니다.');
+  if (ok){ refresh(); }
+};
+
 $('#btnAlarmClearAll').onclick = async () => {
   if (!confirm('설정된 알람·타이머를 모두 삭제할까요?')) return;
   await alarmDelete({all:true}, '알람·타이머를 모두 삭제했습니다.');
@@ -1276,9 +1688,19 @@ $('#btnAlarmClearAll').onclick = async () => {
 refresh();
 loadMemos();
 loadMemories();
+loadVmemos();
+loadTtsCache();
+loadSounds();
+loadArchiveDates();
+loadProfileState();
 setInterval(() => { if (!pollTimer) refresh(); }, 3000);
 setInterval(loadMemos, 5000);
 setInterval(loadMemories, 5000);
+setInterval(loadVmemos, 5000);
+setInterval(loadTtsCache, 15000);
+setInterval(loadSounds, 30000);
+setInterval(loadArchiveDates, 60000);
+setInterval(loadSecretsState, 30000);
 </script>
 </body>
 </html>
