@@ -503,20 +503,32 @@ void archive_chat_append(const char *q, const char *a)
     /* v0.9.5: 답변 직후 재부팅 원인 — eq·ea·line 4.2KB를 voice 태스크(10KB) 스택에 두면
      *  호출어 감시 프레임(hotword_monitor_loop)과 do_record_cmd 프레임이 살아 있는 상태에서
      *  이 함수의 프레임 + newlib snprintf/fopen 이 스택을 넘어 패닉 재부팅했다.
-     *  큰 버퍼는 PSRAM 힙(없으면 내부 RAM)으로 옮기고 스택에는 포인터만 둔다. */
-    char *buf = (char *)arc_alloc(ARC_CHAT_EQ_MAX + ARC_CHAT_EA_MAX + ARC_CHAT_LINE_MAX);
-    if (buf == NULL) {
+     *  큰 버퍼는 PSRAM 힙(없으면 내부 RAM)으로 옮기고 스택에는 포인터만 둔다.
+     *  세 버퍼는 따로 할당한다 — 한 덩어리로 잡으면 GCC가 snprintf(line, …, eq, ea)의
+     *  restrict 겹침 경고(-Werror=restrict)를 낸다. */
+    char *eq = (char *)arc_alloc(ARC_CHAT_EQ_MAX);
+    char *ea = (char *)arc_alloc(ARC_CHAT_EA_MAX);
+    char *line = (char *)arc_alloc(ARC_CHAT_LINE_MAX);
+    if (eq == NULL || ea == NULL || line == NULL) {
+        if (eq != NULL) {
+            heap_caps_free(eq);
+        }
+        if (ea != NULL) {
+            heap_caps_free(ea);
+        }
+        if (line != NULL) {
+            heap_caps_free(line);
+        }
         set_err("대화 로그 버퍼 메모리 없음");
         return;
     }
-    char *eq = buf;
-    char *ea = buf + ARC_CHAT_EQ_MAX;
-    char *line = buf + ARC_CHAT_EQ_MAX + ARC_CHAT_EA_MAX;
     archive_json_escape(eq, ARC_CHAT_EQ_MAX, q);
     archive_json_escape(ea, ARC_CHAT_EA_MAX, a);
     const int n = snprintf(line, ARC_CHAT_LINE_MAX, "{\"t\":\"%s\",\"q\":\"%s\",\"a\":\"%s\"}\n", ts, eq, ea);
     if (n <= 0 || (size_t)n >= ARC_CHAT_LINE_MAX) {
-        heap_caps_free(buf);
+        heap_caps_free(eq);
+        heap_caps_free(ea);
+        heap_caps_free(line);
         return;
     }
     arc_lock();
@@ -528,7 +540,9 @@ void archive_chat_append(const char *q, const char *a)
         set_err("대화 로그를 열지 못했습니다 (%s)", path);
     }
     arc_unlock();
-    heap_caps_free(buf);
+    heap_caps_free(eq);
+    heap_caps_free(ea);
+    heap_caps_free(line);
 }
 
 static uint32_t hash_str(const char *s, size_t n)
