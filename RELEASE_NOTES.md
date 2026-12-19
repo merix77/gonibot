@@ -1,3 +1,43 @@
+## 고니봇 v0.9.2 — 아리 장기 기억 (말로 저장·삭제 · 웹 제어판 관리)
+
+아리(고니봇)가 사장님이 말로 가르쳐 준 사실·선호·말투를 **재부팅 뒤에도·다음 날에도 기억하는 장기 기억** 기능을 넣은 버전입니다. 3분이 지나면 잊던 대화 맥락과 달리, 장기 기억은 SD카드(없으면 SPIFFS)의 `ari_memory.json` 파일 하나에 남습니다. v0.9.1의 알람 딩-동 2연속·음성 끄기와 v0.9.0 시트 4곳 전체 데이터 응답, 그 이전 기능은 그대로입니다.
+
+### 1. 장기 기억 저장소 (`main/memory_store.c/.h` 신규 · `main/app_config.h`)
+
+- 저장 경로는 기존 음성메모 저장소(`memo_store.c`)의 SD 우선 마운트와 `memo_store_root()`를 그대로 씁니다. **SD카드가 있으면 `/sdcard/ari_memory.json`, 없으면 SPIFFS 폴백 `/storage/ari_memory.json`** (SPIFFS는 폴더가 없어 마운트 뿌리에 바로 둡니다).
+- 파일 형식: `[{"id":1,"t":"목전지 1박스는 약 18.7kg","ts":"12-19 14:00"}]` — 최대 **`ARI_MEM_MAX` 100건**, 항목당 **`ARI_MEM_TEXT_MAX` 200바이트(UTF-8)**. 넘치면 가장 오래된 것부터 정리하고, 200바이트를 넘는 문장은 UTF-8 글자 경계에서 자릅니다.
+- **원자적 쓰기**: 같은 폴더의 `ari_memory.json.tmp`에 전부 쓴 뒤 `rename`으로 바꿔 끼웁니다(rename이 막히면 직접 복사로 마무리). 쓰다 끊겨도 이전 파일은 남습니다. 뮤텍스로 httpd·voice 태스크가 함께 써도 안전합니다.
+- 함수: `mem_store_init()` · `mem_store_add()`(완전 일치 중복은 기존 id 반환) · `mem_store_del_id()` · `mem_store_del_match()`(부분 일치, 대소문자 무시) · `mem_store_clear()` · `mem_store_count()` · `mem_store_backend_name()`(`"SD"`/`"SPIFFS"`) · `mem_store_format_prompt()`(최신순 목록, 버퍼 초과 방지) · `mem_store_list()` · `mem_store_apply_tags()`.
+- 데이터는 PSRAM 힙에 올려 둡니다(100건 × 224B ≒ 22KB — 내부 SRAM 보호). 변경은 `sd_log("MEM", ...)`로 오프라인 로그(`/sdcard/logs/gonibot.log`)에도 남습니다.
+- `main/main.c` `app_main()`이 `voice_init()`(SD 마운트) 뒤에 `mem_store_init()`을 부릅니다. `main/CMakeLists.txt` SRCS에 `memory_store.c` 추가.
+
+### 2. gpt-4o-mini 시스템 프롬프트 주입 + 말로 저장·삭제 (`main/audio.c` · `main/memory_store.c`)
+
+- `chat_sys_append_data()` 맨 앞에서 `mem_store_format_prompt()`로 **장기 기억 목록(최신순, 저장 시각 포함)**을 시스템 프롬프트(`CHAT_SYS_MAX` 64KB 안)에 붙이고 규칙을 넣습니다. 큰 시트 JSON보다 앞에 두어 JSON이 커도 기억이 잘리지 않게 했습니다.
+  - 사용자가 `"기억해"`, `"외워"`, `"잊지 마"`, `"앞으로는 ~"`처럼 장기 기억할 사실·선호·말투를 알려 주면 응답 **맨 앞**에 `[MEM_SAVE: 짧은 핵심 문장]` 한 줄을 붙이고 뒤에 자연스럽게 대답.
+  - `"~ 잊어"`, `"~ 기억 지워"`라고 하면 응답 맨 앞에 `[MEM_DEL: 검색어]` 한 줄을 붙이고 뒤에 자연스럽게 대답.
+  - **일반 질문·시트 조회·계산·알람·타이머·피클 명령에는 절대 `[MEM_SAVE]`·`[MEM_DEL]`을 붙이지 않는다**. 기존 `[ALARM_...]`·`[PICKLE]` 규칙은 그대로.
+- 응답을 받으면 `audio_chat_answer()`가 정리 직후 `mem_store_apply_tags()`를 불러 `[MEM_SAVE: ...]` → `mem_store_add()`, `[MEM_DEL: ...]` → `mem_store_del_match()`를 실행하고 **태그를 응답에서 지웁니다**. 태그가 여러 개여도 루프로 모두 처리하고, 남은 순수 본문만 화면·TTS·대화 히스토리로 갑니다. 태그만 있고 본문이 없으면 “네, 기억했어요.” 같은 짧은 안내로 채웁니다.
+- 패턴은 대소문자·공백·전각 콜론(`：`)을 봐주고, 대괄호가 닫히지 않았거나 콜론이 없으면(`[MEM_SAVE]`) 태그로 보지 않습니다.
+
+### 3. 웹 제어판 「🧠 아리 장기 기억」 카드 (`main/web_server.c` · `main/web/index.html`)
+
+- `GET /api/memories` → `{"ok":true,"backend":"SD|SPIFFS","count":N,"items":[{"id":1,"t":"...","ts":"..."}]}` (최신순)
+- `POST /api/memories` `{"text":"..."}` → 추가 후 `{"ok":true,"id":N,"count":N,"backend":"SD|SPIFFS"}`
+- `POST /api/memories/del` `{"id":N}` 또는 `{"all":true}` → `{"ok":true,"deleted":N,"count":N}`
+- 웹 카드: **저장소 배지(SD/SPIFFS) · 기억 건수 · 입력창+[기억 추가] · 각 항목 [삭제] 버튼 · [전체 삭제]**. 5초마다 목록을 다시 읽어 기기에서 말로 저장한 기억도 바로 보입니다. 기존 카드 레이아웃·기능은 그대로이고, 핸들러 등록 상한만 48 → 52로 늘렸습니다.
+
+### 변경 파일
+`VERSION`, `main/app_config.h`, `main/memory_store.c`(신규), `main/memory_store.h`(신규), `main/CMakeLists.txt`, `main/main.c`, `main/audio.c`, `main/web_server.c`, `main/web/index.html`, `docs/index.html`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(전체 C 파일 + CMake 소스 목록 — `memory_store.c` 추가).
+- 호스트 단위 시험 `scratch/gonibot-check/memory_store_test.py`(실제 `memory_store.c`를 호스트에서 컴파일·링크): 저장·JSON 형식·원자적 쓰기(.tmp 없음)·중복·최신순 목록·검색 삭제·id 삭제·1근 600g 태그 저장·여러 태그·대소문자/전각 콜론·태그만 있을 때 안내·다른 태그 무변화·200바이트 UTF-8 경계 잘림·100건 상한(가장 오래된 5건 정리)·새 프로세스 재시작 복원·SPIFFS 폴백 이름 — 전부 통과.
+- 기존 단위 시험 `alarm_voice_stop_test.py`(끄기 40 + 계속 20 + NULL), `wake_word_test.py`(인정 25 + 비인정 25 + NULL) 통과 — `voice.c`는 손대지 않았습니다.
+- **실물 확인 필요**: “아리야, 목전지 한 박스는 18킬로야, 기억해” → “네, 기억했어요” → 재부팅 뒤 “목전지 한 박스 무거워?” 질문에 기억을 참고해 답하는지, “그거 잊어”로 지워지는지, 웹 제어판 `🧠 아리 장기 기억` 카드에 SD 배지·목록·추가/삭제가 되는지.
+
+---
+
 ## 고니봇 v0.9.1 — 알람 딩-동 2연속 · 알람 울림 중 음성으로 끄기
 
 알람 소리가 “삡” 한 번만 들리던 문제를 고치고, 알람이 울리는 중에 **“알겠어”, “알람 멈춰”, “꺼줘” 같은 말로 알람을 끌 수 있는** 버전입니다. v0.9.0의 시트 4곳 전체 데이터(64KB) 응답과 그 이전 기능은 그대로입니다.

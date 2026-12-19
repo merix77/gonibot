@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.9.1"
+#define FW_VERSION "0.9.2"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -142,6 +142,18 @@
 #define MEMO_WEB_LIST_MAX 30 /* v0.6.6: 웹 제어판 메모 목록에 보여 줄 최신 건수 */
 #define MEMO_TEXT_MAX    512
 #define MEMO_SPACE_HEADROOM (256 * 1024) /* v0.4.13: 8KB → 256KB (저장 전 여유 바이트, SPIFFS GC 고려) */
+
+/* v0.9.2 — 아리 장기 기억 (main/memory_store.c/.h)
+ *  - 사장님이 말로 가르쳐 준 사실·선호·말투를 JSON 한 파일로 저장한다.
+ *    SD카드가 마운트돼 있으면 /sdcard/ari_memory.json, 아니면 SPIFFS 폴백(/storage/ari_memory.json).
+ *  - 파일 형식: [{"id":1,"t":"목전지 1박스는 약 18.7kg","ts":"12-19 14:00"}] (최대 100건, 항목당 200바이트 UTF-8)
+ *  - 다음 질문마다 gpt-4o-mini 시스템 프롬프트에 최신순으로 주입한다(audio.c).
+ *  - 말로 저장/삭제: 응답의 [MEM_SAVE: ...] / [MEM_DEL: ...] 태그를 실행하고 지운 뒤 본문만 TTS로 읽는다.
+ *  - 웹 제어판 「🧠 아리 장기 기억」 카드: GET /api/memories · POST /api/memories · POST /api/memories/del */
+#define ARI_MEM_MAX      100 /* 최대 보관 건수 (넘으면 가장 오래된 것부터 정리) */
+#define ARI_MEM_TEXT_MAX 200 /* 항목당 최대 UTF-8 바이트 */
+#define ARI_MEM_TS_MAX   16  /* "12-19 14:00" */
+#define ARI_MEM_FILE     "ari_memory.json"
 
 /* v0.4.8 — "아리야" 호출에 말로 대답("네, 주인님! 말씀하세요.").
  *  부팅 뒤 한 번만 TTS로 받아 저장소(SD카드 /sdcard/wake_reply_master2.wav, 없으면 /storage/wake_reply_master2.wav)에

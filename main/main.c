@@ -29,6 +29,7 @@
 #include "autorot.h"
 #include "deskclock.h"
 #include "eye.h"
+#include "memory_store.h"
 #include "power.h"
 #include "sd_store.h"
 #include "screen_rot.h"
@@ -185,6 +186,9 @@ void app_main(void)
 
     /* v0.4.0: 음성(스피커/마이크·음성메모·호출어)과 QMI8658 자동 회전 */
     voice_init();
+    /* v0.9.2: 아리 장기 기억 — voice_init()이 마운트한 SD카드(/sdcard) 우선, 없으면 SPIFFS 폴백에서 불러온다 */
+    mem_store_init();
+    ESP_LOGI(TAG, "아리 장기 기억 %d건 (%s)", mem_store_count(), mem_store_backend_name());
     autorot_start();
 
     /* v0.6.6: SD카드에 저장된 탁상시계 배경 이미지가 있으면 적용 (없거나 꺼져 있으면 기존 검은 화면 그대로) */

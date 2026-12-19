@@ -20,6 +20,7 @@ idf_component_register(
         "autorot.c"
         "audio.c"
         "memo_store.c"
+        "memory_store.c"
         "oai_key.c"
         "voice.c"
         "closing.c"

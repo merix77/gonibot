@@ -37,6 +37,7 @@
 #include "autorot.h"
 #include "eye.h"
 #include "memo_store.h"
+#include "memory_store.h"
 #include "oai_key.h"
 #include "ota_github.h"
 #include "power.h"
@@ -1133,6 +1134,112 @@ static esp_err_t api_memo_get(httpd_req_t *req)
     return err;
 }
 
+/* ---------- v0.9.2: 아리 장기 기억 (지속 기억) ---------- */
+
+/* GET /api/memories — {"ok":true,"backend":"SD|SPIFFS","count":N,"items":[{"id":1,"t":"...","ts":"..."}]} (최신순) */
+static esp_err_t api_memories_get(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddStringToObject(o, "backend", mem_store_backend_name());
+    cJSON_AddNumberToObject(o, "count", mem_store_count());
+    cJSON *arr = cJSON_AddArrayToObject(o, "items");
+    /* ari_mem_item_t 100개 ≅ 22KB — httpd 태스크(8KB) 스택에 두지 않고 PSRAM 힙에 잡는다 */
+    ari_mem_item_t *items = (ari_mem_item_t *)heap_caps_malloc(sizeof(*items) * ARI_MEM_MAX,
+                                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (items == NULL) {
+        items = (ari_mem_item_t *)heap_caps_malloc(sizeof(*items) * ARI_MEM_MAX, MALLOC_CAP_8BIT);
+    }
+    if (items != NULL) {
+        const int n = mem_store_list(items, ARI_MEM_MAX);
+        for (int i = 0; i < n; i++) {
+            cJSON *it = cJSON_CreateObject();
+            cJSON_AddNumberToObject(it, "id", items[i].id);
+            cJSON_AddStringToObject(it, "t", items[i].t);
+            cJSON_AddStringToObject(it, "ts", items[i].ts);
+            cJSON_AddItemToArray(arr, it);
+        }
+        heap_caps_free(items);
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/memories  {"text":"..."} — 장기 기억 추가. 중복(완전 일치)은 기존 id를 돌려준다. */
+static esp_err_t api_memories_post(httpd_req_t *req)
+{
+    char body[1024];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    const cJSON *jt = cJSON_GetObjectItemCaseSensitive(root, "text");
+    const bool has_text = cJSON_IsString(jt) && jt->valuestring != NULL && jt->valuestring[0] != '\0';
+    int id = 0;
+    bool ok = false;
+    if (has_text) {
+        ok = mem_store_add(jt->valuestring, &id);
+    }
+    cJSON_Delete(root);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    if (ok) {
+        cJSON_AddNumberToObject(o, "id", id);
+    }
+    cJSON_AddNumberToObject(o, "count", mem_store_count());
+    cJSON_AddStringToObject(o, "backend", mem_store_backend_name());
+    if (!ok) {
+        const char *e = mem_store_last_error();
+        cJSON_AddStringToObject(o, "error", has_text ? (e[0] != '\0' ? e : "save failed") : "text required");
+    }
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
+/* POST /api/memories/del  {"id": 3}  또는  {"all": true} — 장기 기억 삭제 */
+static esp_err_t api_memories_del_post(httpd_req_t *req)
+{
+    char body[128];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    int deleted = 0;
+    bool ok = false;
+    const cJSON *jall = cJSON_GetObjectItemCaseSensitive(root, "all");
+    if (cJSON_IsTrue(jall)) {
+        deleted = mem_store_count();
+        mem_store_clear();
+        ok = true;
+    } else {
+        const cJSON *jid = cJSON_GetObjectItemCaseSensitive(root, "id");
+        if (cJSON_IsNumber(jid) && mem_store_del_id(jid->valueint)) {
+            deleted = 1;
+            ok = true;
+        }
+    }
+    cJSON_Delete(root);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddNumberToObject(o, "deleted", deleted);
+    cJSON_AddNumberToObject(o, "count", mem_store_count());
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "id not found or missing");
+    }
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
 /* ---------- v0.6.6: SD카드 활용 4종 (로그·알람음·배경·TTS 캐시 상태) ---------- */
 
 /* 요청 본문을 SD카드 파일로 스트리밍 저장한다. 성공하면 받은 바이트 수, 실패하면 -1 + err */
@@ -1487,7 +1594,7 @@ void web_server_start(void)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 48; /* v0.6.6: SD카드 활용 API 8개 추가 (40 → 48) */
+    cfg.max_uri_handlers = 52; /* v0.9.2: 장기 기억 API 3개 추가 (48 → 52) */
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 15;
@@ -1530,6 +1637,9 @@ void web_server_start(void)
         {.uri = "/api/voice/play", .method = HTTP_POST, .handler = api_voice_play_post},
         {.uri = "/api/memos", .method = HTTP_GET, .handler = api_memos_get},
         {.uri = "/api/memo", .method = HTTP_GET, .handler = api_memo_get},
+        {.uri = "/api/memories", .method = HTTP_GET, .handler = api_memories_get},
+        {.uri = "/api/memories", .method = HTTP_POST, .handler = api_memories_post},
+        {.uri = "/api/memories/del", .method = HTTP_POST, .handler = api_memories_del_post},
         {.uri = "/api/sd/log", .method = HTTP_GET, .handler = api_sd_log_get},
         {.uri = "/api/sd/log/clear", .method = HTTP_POST, .handler = api_sd_log_clear_post},
         {.uri = "/api/sd/alarm-sound", .method = HTTP_POST, .handler = api_sd_alarm_sound_post},

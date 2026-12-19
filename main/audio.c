@@ -18,6 +18,7 @@
 #include "nvs.h"
 
 #include "app_config.h"
+#include "memory_store.h"
 #include "oai_key.h"
 #include "sd_store.h"
 #include "status_client.h"
@@ -1441,9 +1442,37 @@ static void chat_sys_append(char *buf, int cap, int *len, const char *fmt, ...)
     }
 }
 
+/* v0.9.2: 아리 장기 기억 목록(최신순)과 저장·삭제 태그 규칙을 시스템 프롬프트에 붙인다.
+ *  목록은 mem_store_format_prompt()가 buf의 남은 자리에 바로 쓴다(임시 버퍼를 만들지 않는다). */
+static void chat_sys_append_memories(char *buf, int cap, int *len)
+{
+    if (buf == NULL || len == NULL || *len < 0 || *len >= cap - 1) {
+        return;
+    }
+    const size_t w = mem_store_format_prompt(buf + *len, (size_t)(cap - *len));
+    if (w > 0) {
+        *len += (int)w;
+        if (*len > cap - 1) {
+            *len = cap - 1;
+        }
+    }
+    chat_sys_append(buf, cap, len,
+                    "v0.9.2 장기 기억 규칙: 위 목록은 사장님이 예전에 말로 가르쳐 준 사실·선호·말투이니 답할 때 반드시 참고한다. "
+                    "사용자가 '기억해', '외워', '잊지 마', '앞으로는 ~'처럼 앞으로도 기억할 사실·선호·말투를 알려 주면 "
+                    "응답 맨 앞에 [MEM_SAVE: 짧은 핵심 문장]을 한 줄로 붙이고 그 뒤에는 자연스럽게 대답한다. "
+                    "저장 문장은 한 줄 200바이트 이내의 짧은 핵심 문장으로 쓰고, 이미 목록에 있는 같은 기억은 다시 저장하지 않는다. "
+                    "'~ 잊어', '~ 기억 지워', '그거 지워'라고 하면 응답 맨 앞에 [MEM_DEL: 검색어]를 한 줄로 붙이고 그 뒤에는 자연스럽게 대답한다. "
+                    "검색어는 지울 기억에서 겹치는 낱말 하나로 쓴다. "
+                    "한 응답에 여러 개면 각각 한 줄로 붙인다. "
+                    "중요: 일반 질문·시트 조회·계산·알람·타이머·피클 명령에는 절대 [MEM_SAVE]나 [MEM_DEL]을 붙이지 않는다. "
+                    "(기존의 [ALARM_...]·[PICKLE] 규칙은 그대로다.) ");
+}
+
 /* v0.7.0: 마감·납품 상태 요약(status_client.c) + 최신 gonibot-prices.json 원문을 시스템 프롬프트에 붙인다. */
 static void chat_sys_append_data(char *buf, int cap, int *len)
 {
+    /* v0.9.2: 장기 기억은 큰 시트 JSON보다 앞에 둔다 — JSON이 커도 기억이 잘리지 않게 */
+    chat_sys_append_memories(buf, cap, len);
     if (s_chat_st == NULL) {
         return;
     }
@@ -1720,6 +1749,8 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
             if (cJSON_IsString(content) && content->valuestring != NULL && content->valuestring[0] != '\0') {
                 copy_utf8(answer_out, answer_len, content->valuestring);
                 chat_clean_text(answer_out);
+                /* v0.9.2: [MEM_SAVE: ...] / [MEM_DEL: ...] 태그를 실행하고 지운다 — 남은 본문만 TTS·화면·히스토리로 */
+                mem_store_apply_tags(answer_out);
                 ok = (answer_out[0] != '\0');
                 if (!ok && err_out != NULL) {
                     snprintf(err_out, err_len, "빈 답변");
