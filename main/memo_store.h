@@ -52,3 +52,10 @@ bool memo_store_cache_path(const char *name, char *out, size_t out_len);
 const char *memo_store_last_error(void);
 size_t memo_store_free_bytes(void);
 size_t memo_store_total_bytes(void);
+
+/* v0.6.6: SD카드 마운트 진단 — 실패한 esp_err_t 이름("ESP_FAIL" 등), 코드, errno, 원인 힌트.
+ *  마운트에 성공했으면 이름은 빈 문자열, 힌트는 "정상 (SD카드 마운트됨)". */
+const char *memo_store_sd_error_name(void);
+int memo_store_sd_error_code(void);
+int memo_store_sd_errno(void);
+const char *memo_store_sd_error_hint(void);

@@ -24,6 +24,7 @@
 #include "esp_vfs_fat.h"
 
 #include "app_config.h"
+#include "sd_store.h"
 
 #ifndef BSP_SD_MOUNT_POINT
 #define BSP_SD_MOUNT_POINT "/sdcard"
@@ -36,11 +37,54 @@ static bool s_on_sd = false;              /* true = /sdcard(FAT32), false = /sto
 static char s_dir[24] = MEMO_MOUNT_POINT; /* 지금 쓰는 저장소 뿌리 */
 static char s_last_err[96] = "";
 
+/* v0.6.6: SD카드 마운트 진단 — 실패하면 정확한 esp_err_t 이름·코드·errno를 남겨
+ *  /api/info와 웹 상태 화면에 그대로 보여 준다 (exFAT/포맷 불일치 vs 카드 없음 구분) */
+static esp_err_t s_sd_err = ESP_OK;
+static int s_sd_errno = 0;
+
 /* FAT f_getfree는 카드 용량이 크면 수십 ms 걸릴 수 있어 3초 캐시한다 */
 #define USAGE_CACHE_MS 3000
 static int64_t s_usage_ms = 0;
 static uint64_t s_usage_total = 0;
 static uint64_t s_usage_free = 0;
+
+const char *memo_store_sd_error_name(void)
+{
+    return (s_sd_err == ESP_OK) ? "" : esp_err_to_name(s_sd_err);
+}
+
+int memo_store_sd_error_code(void)
+{
+    return (int)s_sd_err;
+}
+
+int memo_store_sd_errno(void)
+{
+    return s_sd_errno;
+}
+
+/* SD 마운트에 실패한 esp_err_t를 사람이 읽을 수 있는 원인 힌트로 */
+const char *memo_store_sd_error_hint(void)
+{
+    if (s_on_sd) {
+        return "정상 (SD카드 마운트됨)";
+    }
+    if (s_sd_err == ESP_OK) {
+        return "SD카드가 없거나 아직 마운트하지 않았습니다";
+    }
+    switch (s_sd_err) {
+    case ESP_FAIL:
+        return "ESP_FAIL — exFAT/포맷 불일치(또는 카드 초기화 실패) 의심. FAT32로 포맷하세요";
+    case ESP_ERR_TIMEOUT:
+        return "ESP_ERR_TIMEOUT — 카드 없음/접촉 불량 의심 (카드를 다시 꽂아 보세요)";
+    case ESP_ERR_INVALID_STATE:
+        return "ESP_ERR_INVALID_STATE — SD 드라이버 상태 이상";
+    case ESP_ERR_NO_MEM:
+        return "ESP_ERR_NO_MEM — 메모리 부족으로 마운트 실패";
+    default:
+        return "SD카드 마운트 실패";
+    }
+}
 
 /* v0.4.8: 왜 저장에 실패했는지 화면·웹에서 바로 보이게 남긴다 */
 static void set_err(const char *fmt, ...)
@@ -136,10 +180,15 @@ static bool mount_sd(void)
 {
     errno = 0;
     esp_err_t err = bsp_sdcard_mount();
+    s_sd_errno = errno;
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "SD카드 마운트 실패 (%s) — SPIFFS로 폴백", esp_err_to_name(err));
+        s_sd_err = err;
+        ESP_LOGW(TAG, "SD카드 마운트 실패 (%s, errno %d, %s) — SPIFFS로 폴백", esp_err_to_name(err),
+                 s_sd_errno, memo_store_sd_error_hint());
         return false;
     }
+    s_sd_err = ESP_OK;
+    s_sd_errno = 0;
     snprintf(s_dir, sizeof(s_dir), "%s", BSP_SD_MOUNT_POINT);
     s_on_sd = true;
     s_usage_ms = 0;
@@ -165,6 +214,8 @@ bool memo_store_init(void)
     if (mount_sd()) {
         s_mounted = true;
         s_last_err[0] = '\0';
+        /* v0.6.6: /sdcard/{sounds,tts,bg,logs} 폴더 준비 (실패해도 메모 저장은 기존대로) */
+        sd_store_init();
         uint64_t total = 0, freeb = 0;
         if (storage_usage(&total, &freeb, true)) {
             ESP_LOGI(TAG, "SD카드 마운트 완료: %s 전체 %uMB / 남음 %uMB", s_dir,
@@ -226,10 +277,11 @@ bool memo_store_cache_path(const char *name, char *out, size_t out_len)
     return true;
 }
 
-/* 디렉터리에서 메모 id를 오름차순으로 모은다. 반환값 = 개수 */
-static int scan_ids(int *ids, int cap)
+/* v0.6.6: SD카드 메모를 1000건까지 보관하면서 ids[32] 고정 배열을 없앴다.
+ *  디렉터리를 한 번 훑어 개수와 가장 오래된(min)·가장 최근(max) id만 구한다. */
+static int count_minmax(int *min_id, int *max_id)
 {
-    int n = 0;
+    int n = 0, mn = 0, mx = 0;
     if (!s_mounted) {
         return 0;
     }
@@ -238,31 +290,46 @@ static int scan_ids(int *ids, int cap)
         return 0;
     }
     struct dirent *de;
-    while ((de = readdir(d)) != NULL && n < cap) {
+    while ((de = readdir(d)) != NULL) {
         unsigned long id = 0;
         char ext[8] = {0};
-        if (sscanf(de->d_name, "memo_%lu.%7s", &id, ext) == 2 && id > 0 && strcmp(ext, "wav") == 0) {
-            ids[n++] = (int)id;
+        if (sscanf(de->d_name, "memo_%lu.%7s", &id, ext) == 2 && id > 0 && id <= 0x7fffffffUL &&
+            strcmp(ext, "wav") == 0) {
+            n++;
+            if (mn == 0 || (int)id < mn) {
+                mn = (int)id;
+            }
+            if ((int)id > mx) {
+                mx = (int)id;
+            }
         }
     }
     closedir(d);
-    /* 작은 수라 단순 정렬 */
-    for (int i = 1; i < n; i++) {
-        const int v = ids[i];
-        int j = i - 1;
-        while (j >= 0 && ids[j] > v) {
-            ids[j + 1] = ids[j];
-            j--;
-        }
-        ids[j + 1] = v;
+    if (min_id != NULL) {
+        *min_id = mn;
+    }
+    if (max_id != NULL) {
+        *max_id = mx;
     }
     return n;
 }
 
+/* 웹 /api/info가 0.8초마다 부르므로 3초 캐시한다 (저장하면 바로 무효화) */
+static int s_count_ms = 0;
+static int s_count_val = 0;
+
 int memo_store_count(void)
 {
-    int ids[32];
-    return scan_ids(ids, 32);
+    if (!s_mounted) {
+        return 0;
+    }
+    const int now_ms = (int)(esp_timer_get_time() / 1000);
+    if (s_count_ms != 0 && (now_ms - s_count_ms) < USAGE_CACHE_MS && now_ms >= s_count_ms) {
+        return s_count_val;
+    }
+    s_count_val = count_minmax(NULL, NULL);
+    s_count_ms = now_ms;
+    return s_count_val;
 }
 
 static int max_files(void)
@@ -283,15 +350,49 @@ static void remove_memo(int id)
 
 bool memo_store_get(int index, memo_info_t *out)
 {
-    if (out == NULL || index < 0) {
+    if (out == NULL || index < 0 || index >= MEMO_WEB_LIST_MAX || !s_mounted) {
         return false;
     }
-    int ids[32];
-    const int n = scan_ids(ids, 32);
+    /* index 0 = 가장 최근. 디렉터리를 훑으며 최신 (index+1)개의 id만 내림차순으로 유지한다
+     *  (메모가 1000건이어도 배열이 30개면 된다 — 큰 지역 배열 없음). */
+    const int k = index + 1;
+    int best[MEMO_WEB_LIST_MAX];
+    int n = 0;
+    DIR *d = opendir(s_dir);
+    if (d == NULL) {
+        return false;
+    }
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        unsigned long id = 0;
+        char ext[8] = {0};
+        if (sscanf(de->d_name, "memo_%lu.%7s", &id, ext) != 2 || id == 0 || id > 0x7fffffffUL ||
+            strcmp(ext, "wav") != 0) {
+            continue;
+        }
+        const int v = (int)id;
+        if (n < k) {
+            int j = n - 1;
+            while (j >= 0 && best[j] < v) {
+                best[j + 1] = best[j];
+                j--;
+            }
+            best[j + 1] = v;
+            n++;
+        } else if (v > best[k - 1]) {
+            int j = k - 2;
+            while (j >= 0 && best[j] < v) {
+                best[j + 1] = best[j];
+                j--;
+            }
+            best[j + 1] = v;
+        }
+    }
+    closedir(d);
     if (index >= n) {
         return false;
     }
-    const int id = ids[n - 1 - index]; /* 0 = 가장 최근 */
+    const int id = best[index];
     memset(out, 0, sizeof(*out));
     out->id = id;
 
@@ -316,12 +417,11 @@ bool memo_store_get(int index, memo_info_t *out)
 static void drop_oldest(int count)
 {
     for (int k = 0; k < count; k++) {
-        int ids[32];
-        const int n = scan_ids(ids, 32);
-        if (n <= 0) {
+        int min_id = 0;
+        if (count_minmax(&min_id, NULL) <= 0 || min_id <= 0) {
             break;
         }
-        remove_memo(ids[0]);
+        remove_memo(min_id);
     }
 }
 
@@ -352,39 +452,41 @@ int memo_store_save(const uint8_t *wav, size_t len, const char *text)
     const int max_keep = max_files();
     const int max_attempts = 3; /* 첫 시도 + 재시도 2회 */
     for (int attempt = 0; attempt < max_attempts; attempt++) {
-        int ids[32];
-        int n = scan_ids(ids, 32);
-        /* 오래된 것부터 지워 자리 확보 */
-        while (n >= max_keep) {
-            remove_memo(ids[0]);
-            for (int i = 1; i < n; i++) {
-                ids[i - 1] = ids[i];
-            }
-            n--;
+        int min_id = 0, max_id = 0;
+        int n = count_minmax(&min_id, &max_id);
+        /* 오래된 것부터 지워 자리 확보 (SD카드는 1000건까지 보관) */
+        while (n >= max_keep && min_id > 0) {
+            remove_memo(min_id);
+            n = count_minmax(&min_id, &max_id);
         }
 
-        /* 남은 공간이 모자라면 오래된 메모를 더 지워 확보한다 (여유분 256KB) */
+        /* 남은 공간이 모자라면 오래된 메모를 더 지워 확보한다.
+         * v0.6.6: SD카드는 "저장 뒤 50MB는 남겨 둔다" — 그 밑으로 떨어질 때만 오래된 것부터 정리.
+         *         SPIFFS는 예전처럼 256KB 여유분(MEMO_SPACE_HEADROOM)을 지킨다. */
         uint64_t total = 0, freeb = 0;
         if (storage_usage(&total, &freeb, true)) {
-            const uint64_t need = (uint64_t)len + MEMO_SPACE_HEADROOM;
-            for (int guard = 0; guard < 8 && n > 0 && freeb < need; guard++) {
-                remove_memo(ids[0]);
-                for (int i = 1; i < n; i++) {
-                    ids[i - 1] = ids[i];
-                }
-                n--;
+            const uint64_t need =
+                (uint64_t)len + (s_on_sd ? (uint64_t)MEMO_SD_MIN_FREE : (uint64_t)MEMO_SPACE_HEADROOM);
+            for (int guard = 0; guard < 64 && n > 0 && min_id > 0 && freeb < need; guard++) {
+                remove_memo(min_id);
+                n = count_minmax(&min_id, &max_id);
                 if (!storage_usage(&total, &freeb, true)) {
                     break;
                 }
             }
             if (total > 0 && freeb < need) {
-                set_err("저장 공간 부족 (%uKB 필요 / %uKB 남음)", (unsigned)(need / 1024),
-                        (unsigned)(freeb / 1024));
+                if (s_on_sd) {
+                    set_err("SD카드 여유 공간 부족 (%uKB 필요 / %uKB 남음 — 최소 50MB 유지)",
+                            (unsigned)(need / 1024), (unsigned)(freeb / 1024));
+                } else {
+                    set_err("저장 공간 부족 (%uKB 필요 / %uKB 남음)", (unsigned)(need / 1024),
+                            (unsigned)(freeb / 1024));
+                }
                 return -1;
             }
         }
 
-        const int next_id = (n > 0) ? ids[n - 1] + 1 : 1;
+        const int next_id = (max_id > 0) ? max_id + 1 : 1;
 
         char path[96];
         if (!memo_store_path(next_id, "wav", path, sizeof(path))) {
@@ -431,6 +533,7 @@ int memo_store_save(const uint8_t *wav, size_t len, const char *text)
             memo_store_set_text(next_id, text);
         }
         s_usage_ms = 0; /* 저장 뒤 남은 용량은 다시 잰다 */
+        s_count_ms = 0;
         s_last_err[0] = '\0';
         ESP_LOGI(TAG, "음성메모 저장: id=%d, %u바이트 (%s, 남은 공간 %uKB, 시도 %d회)", next_id,
                  (unsigned)len, s_on_sd ? "SD카드" : "SPIFFS", (unsigned)(memo_store_free_bytes() / 1024),

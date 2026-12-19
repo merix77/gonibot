@@ -59,6 +59,8 @@ bool voice_record_cancel(void);
 bool voice_play_memo_index(int index); /* 0 = 가장 최근 메모 */
 bool voice_play_dingdong(void);
 bool voice_play_briefing(void);
+/* v0.6.6: 커스텀 알람음(/sdcard/sounds/alarm.wav) 테스트 재생 — 없으면 기본 딩동 */
+bool voice_play_alarm_sound_test(void);
 
 bool voice_hotword_set(bool on); /* OpenAI 키 없으면 켤 수 없음(false) */
 bool voice_hotword_get(void);

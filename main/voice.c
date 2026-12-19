@@ -29,6 +29,7 @@
 #include "memo_store.h"
 #include "oai_key.h"
 #include "power.h"
+#include "sd_store.h"
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
@@ -86,6 +87,7 @@ typedef enum {
     CMD_PLAY_MEMO,
     CMD_DINGDONG,
     CMD_BRIEFING,
+    CMD_ALARM_SOUND_TEST, /* v0.6.6: 커스텀 알람음 테스트 재생 */
     CMD_KEY_PRESS,
 } voice_cmd_t;
 
@@ -307,6 +309,12 @@ bool voice_play_dingdong(void)
 bool voice_play_briefing(void)
 {
     return send_cmd(CMD_BRIEFING, 0);
+}
+
+/* v0.6.6: 커스텀 알람음(/sdcard/sounds/alarm.wav) 테스트 재생 — 없으면 기본 딩동 */
+bool voice_play_alarm_sound_test(void)
+{
+    return send_cmd(CMD_ALARM_SOUND_TEST, 0);
 }
 
 bool voice_hotword_get(void)
@@ -774,6 +782,7 @@ static void do_alarm_command(const char *heard, const char *tag)
         ui_voice_qa(heard, reply, 6000);
     }
     ESP_LOGI(TAG, "알람 명령: \"%.120s\" → \"%.120s\" → \"%s\"", heard, tag, reply);
+    sd_log("ALARM", "명령 \"%.70s\" → \"%.80s\"", heard, reply);
 }
 
 /* 알람 반복 사이 대기 — 100ms 조각으로 나누어 끄기 요청(alarm_ring_stop)에 빨리 반응한다 */
@@ -794,6 +803,20 @@ static bool alarm_wait_ms(int ms)
         vTaskDelay(pdMS_TO_TICKS(chunk));
     }
     return alarm_ring_stop_requested();
+}
+
+/* v0.6.6: 커스텀 알람음 — SD카드에 /sdcard/sounds/alarm.wav가 있으면 기본 딩동 대신 그 WAV를
+ *  재생하고, 없거나 재생에 실패하면 예전처럼 딩동으로 폴백한다. voice 태스크에서만 부른다. */
+static bool alarm_sound_play(void)
+{
+    if (memo_store_on_sd() && sd_alarm_sound_exists()) {
+        const char *p = sd_alarm_sound_path();
+        if (p != NULL && audio_play_wav_file(p)) {
+            return true;
+        }
+        ESP_LOGW(TAG, "커스텀 알람음 재생 실패 → 딩동 폴백: %s", audio_last_error());
+    }
+    return audio_play_dingdong();
 }
 
 /* v0.6.5: 알람 울림 — 화면(UI_MODE_ALARM) + 딩동 + TTS("고니 님, 오전 9시 50분 알람입니다!")를
@@ -833,6 +856,8 @@ static void do_alarm_ring(int slot)
     st_set_state("playing", false); /* KITT 스캐너 활발 모드 */
     ui_show_alarm(hhmm, desc);
     ESP_LOGI(TAG, "알람 울림 시작: slot=%d kind=%d %s — \"%s\"", slot, it.kind, hhmm, speech);
+    sd_log("ALARM", "울림 시작 slot=%d %s — %s%s", slot, hhmm, desc,
+           (memo_store_on_sd() && sd_alarm_sound_exists()) ? " (커스텀 알람음)" : " (기본 딩동)");
 
     /* 볼륨: 0%(음소거)는 존중하고, 1~59%면 울림 동안만 60%로 올려 확실히 들리게 (NVS vol은 그대로) */
     const int vol0 = audio_volume_get();
@@ -856,7 +881,7 @@ static void do_alarm_ring(int slot)
             timed_out = true;
             break;
         }
-        audio_play_dingdong();
+        alarm_sound_play();
         if (alarm_ring_stop_requested()) {
             break;
         }
@@ -891,6 +916,7 @@ static void do_alarm_ring(int slot)
     st_set_state("idle", false);
     ui_return_to_clock();
     ESP_LOGI(TAG, "알람 종료: slot=%d (%s)", slot, stopped ? "사용자가 끔" : (timed_out ? "2분 시간 초과" : "종료"));
+    sd_log("ALARM", "울림 종료 slot=%d (%s)", slot, stopped ? "사용자가 끔" : (timed_out ? "2분 시간 초과" : "종료"));
 }
 
 /* ---------- v0.6.4: 음성 브리핑 명령 · 연속 대화 ---------- */
@@ -1109,6 +1135,7 @@ static void conversation_followup_loop(int turn)
         }
         ui_post_note("답변 완료");
         ESP_LOGI(TAG, "연속 답변 %d턴: \"%.120s\"", turn, answer);
+        sd_log("CHAT", "후속%d Q \"%.50s\" → A \"%.70s\"", turn, text, answer);
         turn++;
     }
     /* 안전 상한(CONV_MAX_TURNS)에 닿았다 */
@@ -1222,10 +1249,12 @@ static void do_record_cmd(int max_sec, bool from_wake)
         st_set_error(why[0] != '\0' ? why : "메모 저장 실패");
         ui_post_note("메모 저장 실패");
         done = "저장 실패";
+        sd_log("ERR", "메모 저장 실패: %.80s", why[0] != '\0' ? why : "사유 없음");
     } else {
         st_set_memo_id(id);
         ui_post_note((text[0] != '\0') ? "메모 저장됨" : "녹음 저장됨");
         done = (text[0] != '\0') ? "메모 저장했어요" : "녹음 저장했어요";
+        sd_log("MEMO", "저장 id=%d %uKB, STT=\"%.60s\"", id, (unsigned)(wav_len / 1024), text);
     }
 
     st_set_record_sec(0);
@@ -1283,6 +1312,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
             } else {
                 ui_post_note("답변 완료");
                 ESP_LOGI(TAG, "즉석 답변: \"%.120s\" (TTS ok)", answer);
+                sd_log("CHAT", "Q \"%.50s\" → A \"%.70s\"", text, answer);
                 /* v0.6.4: 바로 시계로 돌아가지 않고 후속 말을 짧게 기다리며 직접 들어 준다 */
                 conversation_followup_loop(2);
             }
@@ -1293,6 +1323,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
         st_set_state("idle", false);
         ui_voice_listen_done("답변 실패", 2500);
         ESP_LOGW(TAG, "즉석 답변 실패: %s", aerr[0] != '\0' ? aerr : "(사유 없음)");
+        sd_log("ERR", "답변 실패: %.80s", aerr[0] != '\0' ? aerr : "사유 없음");
         return;
     }
 
@@ -1363,6 +1394,7 @@ static bool do_briefing(void)
         st_set_error("브리핑이 없습니다");
     }
     st_set_state("idle", false);
+    sd_log("BRIEF", "브리핑 재생 %s%s", ok ? "성공" : "실패: ", ok ? "" : audio_last_error());
     return ok;
 }
 
@@ -1592,6 +1624,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
             ESP_LOGI(TAG, "호출어 감지: \"%s\" (%dms 녹음)", text, total * 1000 / AUDIO_REC_RATE);
             st_set_heard(text, true);
             st_set_error("");
+            sd_log("WAKE", "호출어 감지: \"%.80s\"", text);
             do_record_cmd(VOICE_WAKE_REC_SEC, true);
             return false; /* 다음 루프에서 마이크를 다시 연다 */
         } else {
@@ -1642,6 +1675,13 @@ static void handle_msg(const voice_msg_t *m)
     case CMD_BRIEFING:
         do_briefing();
         break;
+    case CMD_ALARM_SOUND_TEST:
+        st_set_state("playing", false);
+        if (!alarm_sound_play()) {
+            st_set_error(audio_last_error());
+        }
+        st_set_state("idle", false);
+        break;
     default:
         break; /* STOP/CANCEL은 녹음 루프가 직접 처리한다 */
     }
@@ -1649,9 +1689,26 @@ static void handle_msg(const voice_msg_t *m)
 
 /* ---------- 태스크 ---------- */
 
+/* v0.6.6: 부팅·재부팅 준비 직후 짧은 "삐빅" 비프음 1회.
+ *  볼륨이 0%(음소거)이면 울리지 않는다 — 기존 볼륨 설정을 그대로 존중한다. */
+static void boot_beep_once(void)
+{
+    if (audio_volume_get() <= 0) {
+        return;
+    }
+    vTaskDelay(pdMS_TO_TICKS(150)); /* 코드드/태스크가 자리 잡을 짧은 여유 */
+    if (audio_volume_get() <= 0) {
+        return;
+    }
+    audio_play_beep(1568, 60);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    audio_play_beep(2093, 110);
+}
+
 static void voice_task(void *arg)
 {
     (void)arg;
+    boot_beep_once();
     while (true) {
         /* v0.6.5: 보드 자체 알람 확인 — 도래한 알람이 있으면 지금 울리게 한다.
          *  상시 호출어 감시 중에는 hotword_monitor_loop가 30ms마다 alarm_has_due()를 보고 빠져나오고,
@@ -1881,6 +1938,11 @@ void voice_init(void)
 
     /* 버퍼: /storage 메모 + 녹음/호출어 PSRAM */
     memo_store_init();
+    if (memo_store_on_sd()) {
+        sd_log("BOOT", "v%s 부팅 — SD카드 마운트됨 (%uMB 중 %uMB 남음), 메모 %d건", FW_VERSION,
+               (unsigned)(memo_store_total_bytes() / (1024 * 1024)),
+               (unsigned)(memo_store_free_bytes() / (1024 * 1024)), memo_store_count());
+    }
 
     const size_t rec_bytes = 44 + (size_t)AUDIO_REC_RATE * 2 * AUDIO_REC_MAX_SEC;
     const size_t wake_bytes =

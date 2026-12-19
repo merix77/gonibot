@@ -24,6 +24,7 @@ idf_component_register(
         "voice.c"
         "closing.c"
         "alarm.c"
+        "sd_store.c"
         "fonts/gonibot_font_clock184.c"
         "fonts/gonibot_font_date24.c"
         "fonts/gonibot_font_weather22.c"

@@ -19,6 +19,7 @@
 
 #include "app_config.h"
 #include "oai_key.h"
+#include "sd_store.h"
 #include "timesync.h"
 
 static const char *TAG = "audio";
@@ -911,23 +912,70 @@ bool audio_tts_speak(const char *text)
     /* v0.4.13: 브리핑 목소리 끊김 제거.
      *  예전에는 TTS HTTP 응답을 실시간으로 재생(wav_stream_play)해서 Wi-Fi가 잠깐 출렁여도
      *  I2S 버퍼가 비어 뚝뚝 끊겼다. 이제 TTS WAV 전체(30~40초 ≈ 1.8MB)를 PSRAM에 먼저 받은 뒤
-     *  audio_play_wav_memory()로 메모리에서 매끄럽게 재생하고 버퍼를 해제한다. */
+     *  audio_play_wav_memory()로 메모리에서 매끄럽게 재생하고 버퍼를 해제한다.
+     * v0.6.6: SD카드가 있으면 같은 문구의 TTS WAV를 /sdcard/tts/tts_<해시>_<길이>.wav에 캐시해
+     *  두 번째부터는 OpenAI TTS API를 부르지 않고 SD카드에서 바로 재생한다 (크레딧 절약).
+     *  SD카드가 없거나 캐시 파일이 없으면 예전 그대로 TTS API로 받는다. */
     uint8_t *buf = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
     if (buf == NULL) {
         set_err("브리핑 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
         return false;
     }
     size_t len = 0;
-    if (!audio_tts_wav_buffer(text, buf, AUDIO_WAV_BUF_MAX, &len)) {
-        heap_caps_free(buf);
-        return false;
+    bool from_cache = false;
+    char cpath[96] = "";
+    if (text != NULL && text[0] != '\0' && sd_store_ready()) {
+        const size_t tlen = strlen(text);
+        const uint32_t h = sd_tts_hash(text, tlen);
+        if (sd_tts_cache_path(h, tlen, cpath, sizeof(cpath))) {
+            FILE *cf = fopen(cpath, "rb");
+            if (cf != NULL) {
+                long sz = -1;
+                if (fseek(cf, 0, SEEK_END) == 0) {
+                    sz = ftell(cf);
+                }
+                if (sz >= 64 && (size_t)sz <= AUDIO_WAV_BUF_MAX) {
+                    rewind(cf);
+                    if (fread(buf, 1, (size_t)sz, cf) == (size_t)sz && memcmp(buf, "RIFF", 4) == 0) {
+                        len = (size_t)sz;
+                        from_cache = true;
+                    }
+                }
+                fclose(cf);
+                if (!from_cache) {
+                    remove(cpath); /* 깨진 캐시 파일은 지우고 새로 받는다 */
+                }
+            }
+        }
     }
-    if (len >= AUDIO_WAV_BUF_MAX) {
-        ESP_LOGW(TAG, "TTS WAV가 버퍼 상한(%uKB)에 닿아 뒷부분이 잘렸습니다",
-                 (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+    if (!from_cache) {
+        if (!audio_tts_wav_buffer(text, buf, AUDIO_WAV_BUF_MAX, &len)) {
+            heap_caps_free(buf);
+            return false;
+        }
+        if (len >= AUDIO_WAV_BUF_MAX) {
+            ESP_LOGW(TAG, "TTS WAV가 버퍼 상한(%uKB)에 닿아 뒷부분이 잘렸습니다",
+                     (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+        }
+        ESP_LOGI(TAG, "TTS WAV %uKB 받음 → 메모리 재생", (unsigned)(len / 1024));
+    } else {
+        ESP_LOGI(TAG, "TTS SD 캐시 재생: %s (%uKB) — API 호출 없음", cpath, (unsigned)(len / 1024));
     }
-    ESP_LOGI(TAG, "TTS WAV %uKB 받음 → 메모리 재생", (unsigned)(len / 1024));
     const bool ok = audio_play_wav_memory(buf, len);
+    /* 처음 받은 WAV는 재생을 마친 뒤 SD카드에 저장해 다음부터 API 없이 재생한다 (재생 지연 없음) */
+    if (ok && !from_cache && cpath[0] != '\0' && len >= 64 && len <= SD_TTS_MAX_BYTES &&
+        memcmp(buf, "RIFF", 4) == 0) {
+        FILE *cf = fopen(cpath, "wb");
+        if (cf != NULL) {
+            const size_t w = fwrite(buf, 1, len, cf);
+            const int ce = fclose(cf);
+            if (w == len && ce == 0) {
+                sd_tts_cache_saved();
+            } else {
+                remove(cpath);
+            }
+        }
+    }
     heap_caps_free(buf);
     return ok;
 }

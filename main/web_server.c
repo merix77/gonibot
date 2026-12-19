@@ -40,6 +40,7 @@
 #include "oai_key.h"
 #include "ota_github.h"
 #include "power.h"
+#include "sd_store.h"
 #include "screen_rot.h"
 #include "status_client.h"
 #include "timesync.h"
@@ -392,6 +393,29 @@ static esp_err_t api_rotate_post(httpd_req_t *req)
 }
 
 /* ---------- 상태 ---------- */
+/* v0.6.6: SD카드 진단·활용 상태 (마운트 실패 esp_err_t 이름·코드·errno·힌트 포함) */
+static cJSON *sd_to_json(void)
+{
+    cJSON *sd = cJSON_CreateObject();
+    cJSON_AddBoolToObject(sd, "mounted", memo_store_mounted());
+    cJSON_AddBoolToObject(sd, "on_sd", memo_store_on_sd());
+    cJSON_AddBoolToObject(sd, "ready", sd_store_ready());
+    cJSON_AddStringToObject(sd, "err_name", memo_store_sd_error_name());
+    cJSON_AddNumberToObject(sd, "err_code", memo_store_sd_error_code());
+    cJSON_AddNumberToObject(sd, "errno", memo_store_sd_errno());
+    cJSON_AddStringToObject(sd, "err_hint", memo_store_sd_error_hint());
+    cJSON_AddNumberToObject(sd, "total_kb", (double)(memo_store_total_bytes() / 1024));
+    cJSON_AddNumberToObject(sd, "free_kb", (double)(memo_store_free_bytes() / 1024));
+    cJSON_AddBoolToObject(sd, "alarm_sound", sd_alarm_sound_exists());
+    cJSON_AddNumberToObject(sd, "alarm_sound_size", (double)sd_alarm_sound_size());
+    cJSON_AddBoolToObject(sd, "bg_exists", sd_bg_exists());
+    cJSON_AddBoolToObject(sd, "bg_on", sd_bg_on_get());
+    cJSON_AddNumberToObject(sd, "bg_size", (double)sd_bg_size());
+    cJSON_AddNumberToObject(sd, "log_size", (double)sd_log_size());
+    cJSON_AddNumberToObject(sd, "tts_files", sd_tts_cache_count());
+    return sd;
+}
+
 static esp_err_t api_info_get(httpd_req_t *req)
 {
     power_info_t p;
@@ -453,6 +477,8 @@ static esp_err_t api_info_get(httpd_req_t *req)
         cJSON_AddBoolToObject(o, "ntfy_topic_set", ntfy_eff[0] != '\0'); /* v0.6.0: 피클 명령 토픽 설정됨 */
     }
     cJSON_AddItemToObject(o, "status", status_to_json());
+    /* v0.6.6: SD카드 진단(SD카드 활용 4종 상태 포함) */
+    cJSON_AddItemToObject(o, "sd", sd_to_json());
 
     /* v0.6.5: 보드 자체 알람·타이머 목록 (target 빠른 순) */
     {
@@ -1032,9 +1058,16 @@ static esp_err_t api_memos_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "free_kb", (double)(memo_store_free_bytes() / 1024));
     cJSON_AddNumberToObject(o, "total_kb", (double)(memo_store_total_bytes() / 1024));
     cJSON_AddStringToObject(o, "last_error", memo_store_last_error());
+    /* v0.6.6: SD카드에 1000건까지 쌓여도 웹 목록은 최신 MEMO_WEB_LIST_MAX(30)건만 보여 준다 */
+    cJSON_AddStringToObject(o, "sd_error", memo_store_sd_error_name());
+    cJSON_AddStringToObject(o, "sd_error_hint", memo_store_sd_error_hint());
     cJSON *arr = cJSON_AddArrayToObject(o, "memos");
     const int n = memo_store_count();
-    for (int i = 0; i < n; i++) {
+    const int shown = (n < MEMO_WEB_LIST_MAX) ? n : MEMO_WEB_LIST_MAX;
+    cJSON_AddNumberToObject(o, "total", n);
+    cJSON_AddNumberToObject(o, "shown", shown);
+    cJSON_AddNumberToObject(o, "limit", MEMO_WEB_LIST_MAX);
+    for (int i = 0; i < shown; i++) {
         memo_info_t info;
         if (!memo_store_get(i, &info)) {
             continue;
@@ -1083,6 +1116,251 @@ static esp_err_t api_memo_get(httpd_req_t *req)
     const esp_err_t err = httpd_resp_send(req, (const char *)buf, (ssize_t)len);
     heap_caps_free(buf);
     return err;
+}
+
+/* ---------- v0.6.6: SD카드 활용 4종 (로그·알람음·배경·TTS 캐시 상태) ---------- */
+
+/* 요청 본문을 SD카드 파일로 스트리밍 저장한다. 성공하면 받은 바이트 수, 실패하면 -1 + err */
+static int recv_to_file(httpd_req_t *req, const char *path, size_t max_bytes, char *err, size_t errlen)
+{
+    const int total = (int)req->content_len;
+    if (total <= 0) {
+        snprintf(err, errlen, "Content-Length가 필요합니다");
+        return -1;
+    }
+    if ((size_t)total > max_bytes) {
+        snprintf(err, errlen, "파일이 너무 큽니다 (최대 %uKB)", (unsigned)(max_bytes / 1024));
+        return -1;
+    }
+    FILE *fp = fopen(path, "wb");
+    if (fp == NULL) {
+        snprintf(err, errlen, "SD카드에 파일을 열지 못했습니다");
+        return -1;
+    }
+    char *buf = (char *)malloc(2048);
+    if (buf == NULL) {
+        fclose(fp);
+        remove(path);
+        snprintf(err, errlen, "메모리 부족");
+        return -1;
+    }
+    int remaining = total;
+    int written = 0;
+    while (remaining > 0) {
+        const int want = (remaining < 2048) ? remaining : 2048;
+        const int r = httpd_req_recv(req, buf, (size_t)want);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            break;
+        }
+        if (fwrite(buf, 1, (size_t)r, fp) != (size_t)r) {
+            break;
+        }
+        written += r;
+        remaining -= r;
+    }
+    fclose(fp);
+    free(buf);
+    if (written != total) {
+        remove(path);
+        snprintf(err, errlen, "업로드가 중간에 끊겼습니다 (%d/%d바이트)", written, total);
+        return -1;
+    }
+    return written;
+}
+
+/* GET /api/sd/log?max=16384[&dl=1] — 오프라인 로그 최근 부분 보기/다운로드 */
+static esp_err_t api_sd_log_get(httpd_req_t *req)
+{
+    if (!sd_store_ready()) {
+        return send_err(req, "SD카드가 없습니다 (SPIFFS 폴백 중)");
+    }
+    static const char *keys[] = {"max"};
+    int max = query_int(req, keys, 1, 16384);
+    if (max <= 0 || max > 65536) {
+        max = 16384;
+    }
+    int dl = 0;
+    char query[64];
+    char val[8];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "dl", val, sizeof(val)) == ESP_OK) {
+        dl = atoi(val);
+    }
+    size_t len = 0;
+    char *buf = sd_log_read_tail((size_t)max, &len);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (dl) {
+        httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"gonibot.log\"");
+    }
+    if (buf == NULL) {
+        return httpd_resp_sendstr(req, "(로그가 비어 있거나 SD카드 로그 파일이 없습니다)\n");
+    }
+    const esp_err_t err = httpd_resp_send(req, buf, (ssize_t)len);
+    heap_caps_free(buf);
+    return err;
+}
+
+/* POST /api/sd/log/clear — 오프라인 로그 비우기 */
+static esp_err_t api_sd_log_clear_post(httpd_req_t *req)
+{
+    if (!sd_store_ready()) {
+        return send_err(req, "SD카드가 없습니다 (SPIFFS 폴백 중)");
+    }
+    const bool ok = sd_log_clear();
+    if (ok) {
+        sd_log("LOG", "로그 비움 (웹)");
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "로그 파일을 지우지 못했습니다");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/sd/alarm-sound — 커스텀 알람음 WAV 업로드 (본문 = WAV, 최대 2MB) */
+static esp_err_t api_sd_alarm_sound_post(httpd_req_t *req)
+{
+    if (!sd_store_ready()) {
+        return send_err(req, "SD카드가 없습니다 (SPIFFS 폴백 중)");
+    }
+    char err[96] = "";
+    const int got = recv_to_file(req, SD_ALARM_TMP, SD_ALARM_MAX_BYTES, err, sizeof(err));
+    if (got < 0) {
+        return send_err(req, err);
+    }
+    if (got <= 44) {
+        remove(SD_ALARM_TMP);
+        return send_err(req, "WAV 파일이 너무 작습니다");
+    }
+    char werr[96] = "";
+    if (!sd_wav_validate_file(SD_ALARM_TMP, werr, sizeof(werr))) {
+        remove(SD_ALARM_TMP);
+        return send_err(req, werr);
+    }
+    if (!sd_alarm_sound_install()) {
+        return send_err(req, "알람음 파일을 저장하지 못했습니다");
+    }
+    sd_log("SD", "커스텀 알람음 업로드 %d바이트 (/sdcard/sounds/alarm.wav)", got);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "size", got);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/sd/alarm-sound/delete — 커스텀 알람음 삭제 (기본 딩동으로 복귀) */
+static esp_err_t api_sd_alarm_sound_delete_post(httpd_req_t *req)
+{
+    if (!sd_store_ready()) {
+        return send_err(req, "SD카드가 없습니다 (SPIFFS 폴백 중)");
+    }
+    const bool existed = sd_alarm_sound_exists();
+    sd_alarm_sound_remove();
+    if (existed) {
+        sd_log("SD", "커스텀 알람음 삭제 → 기본 딩동");
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "existed", existed);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/sd/alarm-sound/test — 커스텀 알람음 테스트 재생 (없으면 딩동) */
+static esp_err_t api_sd_alarm_sound_test_post(httpd_req_t *req)
+{
+    const bool ok = voice_play_alarm_sound_test();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddBoolToObject(o, "custom", sd_alarm_sound_exists());
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "audio queue full");
+    }
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/sd/bg/upload — 480×480 RGB565(460,800바이트) 배경 이미지 업로드 */
+static esp_err_t api_sd_bg_upload_post(httpd_req_t *req)
+{
+    if (!sd_store_ready()) {
+        return send_err(req, "SD카드가 없습니다 (SPIFFS 폴백 중)");
+    }
+    if (req->content_len != SD_BG_BYTES) {
+        return send_err(req, "480x480 RGB565(460800바이트)만 받습니다");
+    }
+    char err[96] = "";
+    const int got = recv_to_file(req, SD_BG_TMP, SD_BG_BYTES, err, sizeof(err));
+    if (got != SD_BG_BYTES) {
+        remove(SD_BG_TMP);
+        return send_err(req, err[0] != '\0' ? err : "배경 업로드 실패");
+    }
+    if (!sd_bg_install()) {
+        return send_err(req, "배경 파일을 저장하지 못했습니다");
+    }
+    sd_bg_on_set(true);
+    ui_wallpaper_refresh();
+    sd_log("BG", "탁상시계 배경 업로드 %d바이트 → 적용", got);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "bytes", got);
+    cJSON_AddBoolToObject(o, "on", true);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/sd/bg?on=0|1 — 배경 적용/기본 검정으로 복귀 */
+static esp_err_t api_sd_bg_post(httpd_req_t *req)
+{
+    if (!sd_store_ready()) {
+        return send_err(req, "SD카드가 없습니다 (SPIFFS 폴백 중)");
+    }
+    static const char *keys[] = {"on"};
+    const int on = query_int(req, keys, 1, -1);
+    if (on != 0 && on != 1) {
+        return send_err(req, "on=0|1 required");
+    }
+    if (on == 1 && !sd_bg_exists()) {
+        return send_err(req, "배경 이미지가 없습니다. 먼저 업로드하세요");
+    }
+    const bool saved = sd_bg_on_set(on != 0);
+    ui_wallpaper_refresh();
+    sd_log("BG", "탁상시계 배경 %s", on ? "적용" : "기본 검정으로 복귀");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", saved);
+    cJSON_AddBoolToObject(o, "on", on != 0);
+    cJSON_AddBoolToObject(o, "exists", sd_bg_exists());
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+/* POST /api/sd/bg/delete — 배경 이미지 삭제 */
+static esp_err_t api_sd_bg_delete_post(httpd_req_t *req)
+{
+    if (!sd_store_ready()) {
+        return send_err(req, "SD카드가 없습니다 (SPIFFS 폴백 중)");
+    }
+    sd_bg_remove();
+    sd_bg_on_set(false);
+    ui_wallpaper_refresh();
+    sd_log("BG", "탁상시계 배경 삭제 → 기본 검정");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
 }
 
 /* ---------- .bin 업로드 OTA ---------- */
@@ -1194,7 +1472,7 @@ void web_server_start(void)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 40;
+    cfg.max_uri_handlers = 48; /* v0.6.6: SD카드 활용 API 8개 추가 (40 → 48) */
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 15;
@@ -1237,6 +1515,14 @@ void web_server_start(void)
         {.uri = "/api/voice/play", .method = HTTP_POST, .handler = api_voice_play_post},
         {.uri = "/api/memos", .method = HTTP_GET, .handler = api_memos_get},
         {.uri = "/api/memo", .method = HTTP_GET, .handler = api_memo_get},
+        {.uri = "/api/sd/log", .method = HTTP_GET, .handler = api_sd_log_get},
+        {.uri = "/api/sd/log/clear", .method = HTTP_POST, .handler = api_sd_log_clear_post},
+        {.uri = "/api/sd/alarm-sound", .method = HTTP_POST, .handler = api_sd_alarm_sound_post},
+        {.uri = "/api/sd/alarm-sound/delete", .method = HTTP_POST, .handler = api_sd_alarm_sound_delete_post},
+        {.uri = "/api/sd/alarm-sound/test", .method = HTTP_POST, .handler = api_sd_alarm_sound_test_post},
+        {.uri = "/api/sd/bg/upload", .method = HTTP_POST, .handler = api_sd_bg_upload_post},
+        {.uri = "/api/sd/bg", .method = HTTP_POST, .handler = api_sd_bg_post},
+        {.uri = "/api/sd/bg/delete", .method = HTTP_POST, .handler = api_sd_bg_delete_post},
         {.uri = "/api/ota", .method = HTTP_POST, .handler = api_ota_post},
         {.uri = "/api/ota/github", .method = HTTP_POST, .handler = api_ota_github_post},
         {.uri = "/api/reboot", .method = HTTP_POST, .handler = api_reboot_post},

@@ -78,3 +78,7 @@ bool ui_show_volume_osd(int vol);
 /* v0.6.5: 알람 울림 화면 — 큰 시각(hhmm "09:50") + 설명(desc "오전 9시 50분 알람") + "버튼이나 화면을 누르면 꺼져요".
  * 화면을 누르면 alarm_ring_stop()을 부르고 탁상시계로 돌아간다. 음성 태스크에서 불러도 안전하다. */
 bool ui_show_alarm(const char *hhmm, const char *desc);
+
+/* v0.6.6: SD카드 배경 이미지(/sdcard/bg/wallpaper.bin)를 탁상시계 뒤에 적용하거나
+ *  꺼서 기존 검은 시계 화면으로 되돌린다. 다른 태스크(웹·부팅)에서 불러도 안전하다. */
+bool ui_wallpaper_refresh(void);

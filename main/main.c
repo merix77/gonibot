@@ -30,6 +30,7 @@
 #include "deskclock.h"
 #include "eye.h"
 #include "power.h"
+#include "sd_store.h"
 #include "screen_rot.h"
 #include "status_client.h"
 #include "timesync.h"
@@ -101,6 +102,8 @@ static void status_timer_cb(lv_timer_t *t)
         if (!s_was_connected) {
             s_was_connected = true;
             ESP_LOGI(TAG, "Wi-Fi 연결됨 → SNTP 시각 재요청");
+            /* v0.6.6: 오프라인 로그에 Wi-Fi 연결·IP를 남긴다 (상태가 바뀔 때만 — 매초 루프 아님) */
+            sd_log("WIFI", "연결됨 SSID=%s IP=%s RSSI=%d", wifi_mgr_ssid(), wifi_mgr_ip(), wifi_mgr_rssi());
         }
         if (!timesync_valid()) {
             timesync_kick();
@@ -183,6 +186,10 @@ void app_main(void)
     /* v0.4.0: 음성(스피커/마이크·음성메모·호출어)과 QMI8658 자동 회전 */
     voice_init();
     autorot_start();
+
+    /* v0.6.6: SD카드에 저장된 탁상시계 배경 이미지가 있으면 적용 (없거나 꺼져 있으면 기존 검은 화면 그대로) */
+    ui_wallpaper_refresh();
+    sd_log("BOOT", "준비 완료 v%s", FW_VERSION);
 
     ESP_LOGI(TAG, "준비 완료 (v%s)", FW_VERSION);
 }

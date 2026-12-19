@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.6.5"
+#define FW_VERSION "0.6.6"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -44,6 +44,7 @@
 #define NVS_KEY_HOTWORD   "hotword" /* v0.4.0: 상시 호출어 (v0.4.16부터 호출어는 "아리야"/"아리아", 없으면 OFF) */
 #define NVS_KEY_BRIEF_HASH "brief_hash" /* v0.4.0: 마지막으로 읽어 준 브리핑 해시 */
 #define NVS_KEY_ALARMS    "alarms" /* v0.6.5: 보드 자체 알람·타이머 슬롯 blob (최대 8개, 재부팅 후 유지) */
+#define NVS_KEY_BG_ON     "bg_on"  /* v0.6.6: 탁상시계 배경 이미지(/sdcard/bg/wallpaper.bin) 적용 ON/OFF */
 
 /* v0.4.0 — 자동 회전 (QMI8658 6축 IMU, 주소 0x6B, 공유 I2C GPIO14/15)
  * v0.4.7: 기본값 ON. 화면 방향을 직접 고르면(auto off) NVS "auto_rot2"=0 으로 저장된다. */
@@ -112,7 +113,9 @@
 #define MEMO_MOUNT_POINT "/storage"
 #define MEMO_DIR         MEMO_MOUNT_POINT
 #define MEMO_MAX_FILES   3 /* v0.4.13: 4 → 3 (SPIFFS 여유 확보 — ENOSPC 방지) */
-#define MEMO_MAX_FILES_SD 20 /* v0.5.0: SD카드는 용량이 넉넉해 최근 20건까지 보관 */
+#define MEMO_MAX_FILES_SD 1000 /* v0.5.0: SD카드는 최근 20건 → v0.6.6: 1000건까지 보관(사실상 무제한, 여유 50MB 밑이면 오래된 것 정리) */
+#define MEMO_SD_MIN_FREE (50 * 1024 * 1024) /* v0.6.6: SD카드 메모 저장 뒤 이만큼은 남겨 둔다 (부족하면 오래된 메모부터 정리) */
+#define MEMO_WEB_LIST_MAX 30 /* v0.6.6: 웹 제어판 메모 목록에 보여 줄 최신 건수 */
 #define MEMO_TEXT_MAX    512
 #define MEMO_SPACE_HEADROOM (256 * 1024) /* v0.4.13: 8KB → 256KB (저장 전 여유 바이트, SPIFFS GC 고려) */
 

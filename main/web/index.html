@@ -86,6 +86,10 @@
   .btnlink{display:inline-block;font-size:13px;font-weight:600;color:var(--fg);background:var(--card2);
     border:1px solid var(--line);border-radius:10px;padding:7px 11px;text-decoration:none}
   .btnlink:hover{border-color:#3d3d49;background:#22222b}
+  .logbox{white-space:pre-wrap;word-break:break-word;background:var(--card2);border:1px solid var(--line);
+    border-radius:12px;padding:10px;font-size:11.5px;line-height:1.5;max-height:260px;overflow:auto;
+    margin-top:8px;display:none;font-family:ui-monospace,Menlo,Consolas,monospace}
+  .sdsep{height:1px;background:var(--line);margin:14px 0 10px}
 </style>
 </head>
 <body>
@@ -159,6 +163,40 @@
       보드가 직접 저장하고 정각에 화면과 소리로 울립니다. 울릴 때는 가운데 PWR·옆 버튼·화면 터치로 끕니다.
     </div>
   </div>
+  <div class="card">
+    <h2>SD카드 활용 (128GB)</h2>
+    <div class="row"><span>SD카드</span><b id="sdState">-</b></div>
+    <div class="muted" id="sdDiag" style="margin-top:4px"></div>
+    <div class="muted" id="sdUsage" style="margin-top:4px"></div>
+    <div class="sdsep"></div>
+    <div class="row"><span>커스텀 알람음</span><b id="sdAlarmState" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <label class="file" for="sdAlarmFile">알람음 WAV 올리기 (16/24kHz 모노 16bit PCM · 최대 2MB)</label>
+    <input type="file" id="sdAlarmFile" accept=".wav,audio/wav">
+    <div class="btns" style="margin-top:8px">
+      <button class="mini" id="btnSdAlarmTest">테스트 재생</button>
+      <button class="mini danger" id="btnSdAlarmDel">알람음 삭제</button>
+    </div>
+    <div class="muted" id="sdAlarmMsg" style="margin-top:6px">알람·타이머가 울릴 때 기본 딩동 대신 이 소리를 먼저 재생합니다.</div>
+    <div class="sdsep"></div>
+    <div class="row"><span>탁상시계 배경</span><b id="sdBgState" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <label class="file" for="sdBgFile">배경 이미지 올리기 (480×480으로 자동 변환)</label>
+    <input type="file" id="sdBgFile" accept="image/*">
+    <div class="btns" style="margin-top:8px">
+      <button class="mini" id="btnSdBgToggle">배경 적용: -</button>
+      <button class="mini danger" id="btnSdBgDel">배경 삭제</button>
+    </div>
+    <div class="muted" id="sdBgMsg" style="margin-top:6px">배경이 없거나 꺼져 있으면 기존 검은 탁상시계 화면 그대로입니다.</div>
+    <div class="sdsep"></div>
+    <div class="row"><span>오프라인 로그</span><b id="sdLogInfo" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="btns" style="margin-top:6px">
+      <button class="mini primary" id="btnSdLogView">최근 로그 보기</button>
+      <a class="btnlink" id="linkSdLogDl" href="/api/sd/log?dl=1" target="_blank">로그 다운로드</a>
+      <button class="mini danger" id="btnSdLogClear">로그 비우기</button>
+    </div>
+    <pre class="logbox" id="sdLogBox"></pre>
+    <div class="muted" id="sdLogMsg" style="margin-top:6px">부팅·Wi-Fi·SD·알람·호출어·브리핑·대화·오류 기록이 /sdcard/logs/gonibot.log에 쌓입니다 (1MB마다 이전 로그 .1로 이동).</div>
+  </div>
+
 
   <div class="card">
     <h2>화면 방향 · 자동 회전</h2>
@@ -332,7 +370,7 @@
   </div>
 
   <div class="foot">
-    고니봇 v0.6.3 · 이 페이지는 고니봇이 직접 제공합니다.<br>
+    고니봇 v0.6.6 · 이 페이지는 고니봇이 직접 제공합니다.<br>
     같은 Wi-Fi에서 표시된 IP 또는 <b>http://gonibot.local</b> 로 접속할 수 있습니다.
   </div>
 </div>
@@ -408,7 +446,9 @@ function renderInfo(i){
     if (v0.storage === 'sdcard') {
       setText($('#stStorage'), 'SD카드 인식됨 · 여유 ' + kb(v0.memo_free_kb) + ' / ' + kb(v0.memo_total_kb));
     } else if (v0.storage === 'spiffs') {
-      setText($('#stStorage'), 'SD카드 없음 · SPIFFS 폴백 · 남은 ' + kb(v0.memo_free_kb));
+      const sd0 = i.sd || {};
+      setText($('#stStorage'), 'SD카드 없음' + (sd0.err_name ? ' (' + sd0.err_name + ')' : '') +
+        ' · SPIFFS 폴백 · 남은 ' + kb(v0.memo_free_kb));
     } else {
       setText($('#stStorage'), '없음 (SD카드·SPIFFS 마운트 실패)');
     }
@@ -421,6 +461,7 @@ function renderInfo(i){
   renderRotate(i.rotate);
   renderVoice(i);
   renderAlarms(i.alarms || [], !!i.alarm_ringing);
+  renderSd(i);
 
   if (i.color) {
     document.querySelectorAll('.sw').forEach(el => el.classList.toggle('on', el.dataset.color === i.color));
@@ -553,6 +594,41 @@ async function loadMemos(){
       };
     });
   }catch(e){}
+}
+
+/* v0.6.6: SD카드 진단·활용 4종 상태 */
+function renderSd(i){
+  const sd = i.sd;
+  if (!sd) return;
+  const kb = n => (n == null ? '-' : (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + 'GB' : (n >= 1024 ? Math.round(n / 1024) + 'MB' : n + 'KB')));
+  const st = $('#sdState');
+  if (sd.on_sd) {
+    setText(st, '인식됨 (FAT32)');
+    st.style.color = '#4A9EFF';
+    setText($('#sdDiag'), '탁상시계 SD 표시: 파란색 · SD 활용 폴더 ' + (sd.ready ? '준비됨' : '준비 안 됨'));
+    setText($('#sdUsage'), '여유 ' + kb(sd.free_kb) + ' / 전체 ' + kb(sd.total_kb) + ' · TTS 캐시 ' + (sd.tts_files || 0) + '개');
+  } else {
+    setText(st, '인식 안 됨 (SPIFFS 폴백)');
+    st.style.color = '#FF4D4F';
+    const en = sd.err_name ? ('마운트 오류: ' + sd.err_name + ' (코드 ' + sd.err_code + (sd.errno ? ', errno ' + sd.errno : '') + ')') : '마운트 오류 정보 없음';
+    setText($('#sdDiag'), en + (sd.err_hint ? ' — ' + sd.err_hint : ''));
+    setText($('#sdUsage'), '탁상시계 SD 표시: 빨간색 · SD카드가 없으면 SPIFFS에 메모 3건만 보관합니다');
+  }
+  setText($('#sdAlarmState'), sd.alarm_sound ? ('커스텀 알람음 사용 중 (' + Math.round((sd.alarm_sound_size || 0) / 1024) + 'KB)') : '기본 딩동');
+  setText($('#sdBgState'), sd.bg_exists ? ('이미지 있음 (' + Math.round((sd.bg_size || 0) / 1024) + 'KB) · ' + (sd.bg_on ? '적용 중' : '꺼짐')) : '이미지 없음 (기본 검정)');
+  const bg = $('#btnSdBgToggle');
+  if (bg) {
+    const on = !!(sd.bg_on && sd.bg_exists);
+    bg.textContent = '배경 ' + (on ? '적용됨 → 기본 검정으로' : '기본 검정 → 배경 적용');
+    bg.classList.toggle('primary', on);
+  }
+  setText($('#sdLogInfo'), sd.log_size ? (Math.round(sd.log_size / 1024) + 'KB / 1MB') : (sd.ready ? '비어 있음' : '-'));
+  const ready = !!sd.ready;
+  ['#btnSdAlarmTest','#btnSdAlarmDel','#btnSdBgToggle','#btnSdBgDel','#btnSdLogView','#btnSdLogClear'].forEach(sel => {
+    const el = $(sel); if (el) el.disabled = !ready;
+  });
+  const dl = $('#linkSdLogDl');
+  if (dl) { dl.style.pointerEvents = ready ? '' : 'none'; dl.style.opacity = ready ? '' : '.45'; }
 }
 
 function fmtKst(epoch){
@@ -787,6 +863,130 @@ async function deleteSlot(slot, ssid){
   $('#wifiMsg').textContent = j.ok ? '슬롯을 비웠습니다.' : '실패: ' + (j.error || '');
   refresh();
 }
+
+/* v0.6.6: SD카드 활용 4종 버튼 */
+function sdReadyMsg(el){
+  if (info.sd && info.sd.ready) return true;
+  setText(el, 'SD카드가 인식되지 않았습니다. (상태: ' + ((info.sd && info.sd.err_name) || '미인식') + ')');
+  return false;
+}
+
+$('#sdAlarmFile').onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (!sdReadyMsg($('#sdAlarmMsg'))) { e.target.value = ''; return; }
+  if (f.size > 2 * 1024 * 1024){ setText($('#sdAlarmMsg'), '파일이 너무 큽니다 (최대 2MB)'); e.target.value = ''; return; }
+  setText($('#sdAlarmMsg'), '알람음 올리는 중… (' + Math.round(f.size / 1024) + 'KB)');
+  try{
+    const r = await fetch('/api/sd/alarm-sound', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:f});
+    const j = await r.json().catch(()=>({}));
+    if (r.ok && j.ok) setText($('#sdAlarmMsg'), '커스텀 알람음 저장 완료 (' + Math.round((j.size || 0) / 1024) + 'KB) — [테스트 재생]으로 확인하세요.');
+    else setText($('#sdAlarmMsg'), '실패: ' + (j.error || ('HTTP ' + r.status)));
+  }catch(err){ setText($('#sdAlarmMsg'), '업로드 실패 (연결 확인)'); }
+  e.target.value = '';
+  refresh();
+};
+$('#btnSdAlarmTest').onclick = async () => {
+  if (!sdReadyMsg($('#sdAlarmMsg'))) return;
+  await postJson('/api/sd/alarm-sound/test', $('#sdAlarmMsg'),
+    (info.sd && info.sd.alarm_sound) ? '커스텀 알람음을 기기 스피커로 재생합니다.' : '커스텀 알람음이 없어 기본 딩동을 재생합니다.');
+};
+$('#btnSdAlarmDel').onclick = async () => {
+  if (!sdReadyMsg($('#sdAlarmMsg'))) return;
+  if (!confirm('커스텀 알람음을 삭제하고 기본 딩동으로 되돌릴까요?')) return;
+  try{
+    const r = await fetch('/api/sd/alarm-sound/delete', {method:'POST'});
+    const j = await r.json().catch(()=>({}));
+    setText($('#sdAlarmMsg'), (r.ok && j.ok) ? (j.existed ? '삭제했습니다. 이제 기본 딩동으로 울립니다.' : '커스텀 알람음이 없습니다.') : ('실패: ' + (j.error || ('HTTP ' + r.status))));
+  }catch(err){ setText($('#sdAlarmMsg'), '요청 실패'); }
+  refresh();
+};
+
+/* 웹 브라우저에서 이미지를 480×480으로 자르고 RGB565(작은 바이트 먼저)로 바꿔 올린다 */
+function imageToRgb565(file){
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      try{
+        URL.revokeObjectURL(url);
+        const W = 480, H = 480;
+        const c = document.createElement('canvas'); c.width = W; c.height = H;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+        const sc = Math.max(W / img.width, H / img.height);
+        const w = img.width * sc, h = img.height * sc;
+        ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+        const d = ctx.getImageData(0, 0, W, H).data;
+        const out = new Uint8Array(W * H * 2);
+        for (let i = 0, j = 0; i < d.length; i += 4){
+          const v = ((d[i] >> 3) << 11) | ((d[i+1] >> 2) << 5) | (d[i+2] >> 3);
+          out[j++] = v & 0xff; out[j++] = (v >> 8) & 0xff;
+        }
+        resolve(out);
+      }catch(err){ reject(err); }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('이미지를 읽지 못했습니다')); };
+    img.src = url;
+  });
+}
+
+$('#sdBgFile').onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (!sdReadyMsg($('#sdBgMsg'))) { e.target.value = ''; return; }
+  setText($('#sdBgMsg'), '배경 이미지 변환 중…');
+  try{
+    const raw = await imageToRgb565(f);
+    setText($('#sdBgMsg'), '올리는 중… (' + Math.round(raw.length / 1024) + 'KB)');
+    const r = await fetch('/api/sd/bg/upload', {method:'POST', headers:{'Content-Type':'application/octet-stream'}, body: raw});
+    const j = await r.json().catch(()=>({}));
+    if (r.ok && j.ok){ setText($('#sdBgMsg'), '배경 저장 완료 — 탁상시계에 적용했습니다.'); refresh(); }
+    else setText($('#sdBgMsg'), '실패: ' + (j.error || ('HTTP ' + r.status)));
+  }catch(err){ setText($('#sdBgMsg'), '배경 업로드 실패: ' + (err && err.message ? err.message : '연결 확인')); }
+  e.target.value = '';
+};
+$('#btnSdBgToggle').onclick = async () => {
+  if (!sdReadyMsg($('#sdBgMsg'))) return;
+  const on = (info.sd && info.sd.bg_on && info.sd.bg_exists) ? 0 : 1;
+  try{
+    const r = await fetch('/api/sd/bg?on=' + on, {method:'POST'});
+    const j = await r.json().catch(()=>({}));
+    if (r.ok && j.ok){ setText($('#sdBgMsg'), on ? '탁상시계 배경을 적용했습니다.' : '기본 검정 시계 화면으로 되돌렸습니다.'); refresh(); }
+    else setText($('#sdBgMsg'), '실패: ' + (j.error || ('HTTP ' + r.status)));
+  }catch(err){ setText($('#sdBgMsg'), '요청 실패'); }
+};
+$('#btnSdBgDel').onclick = async () => {
+  if (!sdReadyMsg($('#sdBgMsg'))) return;
+  if (!confirm('탁상시계 배경 이미지를 삭제하고 기본 검정 화면으로 되돌릴까요?')) return;
+  try{
+    const r = await fetch('/api/sd/bg/delete', {method:'POST'});
+    const j = await r.json().catch(()=>({}));
+    setText($('#sdBgMsg'), (r.ok && j.ok) ? '배경을 삭제하고 기본 검정 화면으로 되돌렸습니다.' : ('실패: ' + (j.error || ('HTTP ' + r.status))));
+  }catch(err){ setText($('#sdBgMsg'), '요청 실패'); }
+  refresh();
+};
+
+$('#btnSdLogView').onclick = async () => {
+  if (!sdReadyMsg($('#sdLogMsg'))) return;
+  const box = $('#sdLogBox');
+  box.style.display = 'block';
+  box.textContent = '로그를 불러오는 중…';
+  try{
+    const r = await fetch('/api/sd/log?max=32768', {cache:'no-store'});
+    const t = await r.text();
+    box.textContent = t || '(비어 있음)';
+    box.scrollTop = box.scrollHeight;
+    setText($('#sdLogMsg'), r.ok ? '최근 로그를 표시했습니다.' : ('실패: HTTP ' + r.status));
+  }catch(err){ box.textContent = ''; box.style.display = 'none'; setText($('#sdLogMsg'), '로그를 불러오지 못했습니다'); }
+};
+$('#btnSdLogClear').onclick = async () => {
+  if (!sdReadyMsg($('#sdLogMsg'))) return;
+  if (!confirm('SD카드의 오프라인 로그를 비울까요?')) return;
+  await postJson('/api/sd/log/clear', $('#sdLogMsg'), '로그를 비웠습니다.');
+  $('#sdLogBox').style.display = 'none';
+  refresh();
+};
 
 $('#btnReboot').onclick = async () => {
   if (!confirm('고니봇을 재부팅할까요?')) return;

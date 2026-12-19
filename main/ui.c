@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "bsp/esp-bsp.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "lvgl.h"
 
@@ -28,6 +29,8 @@
 #include "deskclock.h"
 #include "eye.h"
 #include "fonts/gonibot_fonts.h"
+#include "memo_store.h"
+#include "sd_store.h"
 #include "voice.h"
 #include "wifi_mgr.h"
 
@@ -40,14 +43,30 @@ static lv_obj_t *s_clock;
 static lv_obj_t *s_face;
 static lv_obj_t *s_alert;
 static lv_obj_t *s_check; /* v0.5.0: 퇴근 전 마감 체크 화면 */
-static lv_obj_t *s_alarm; /* v0.6.5: 알람 울림 화면 */
-static lv_obj_t *s_alarm_time;
-static lv_obj_t *s_alarm_lbl;
-static lv_obj_t *s_alarm_hint;
+/* v0.6.6: 알람 울림 표시 — 탁상시계 화면은 그대로 두고 화면 바깥 테두리만 굵게 깜빡이는 오버레이.
+ *  이전(v0.6.5)의 주황 바탕 전체 화면은 없앴다. 테두리 안쪽은 완전 투명(시계·날짜·날씨·배지 그대로 보임). */
+static lv_obj_t *s_alarm;      /* 화면 전체를 덮는 투명 터치 영역 (누르면 알람 끄기) */
+static lv_obj_t *s_alarm_bar[4]; /* 위·아래·왼·오른 테두리 막대 4개 */
+static int s_alarm_col_idx = 0;  /* 지금 테두리 색 순번 (ALARM_BLINK_COLS) */
+#define ALARM_BORDER_W   14      /* 테두리 굵기 (px) */
+#define ALARM_BLINK_MS   900     /* 색이 바뀌는 간격 — 너무 빠르지 않게 0.9초(눈 편한 속도, 사용자 요청) */
+/* v0.6.6: 알람 테두리 색 순환 — 빨강 → 주황 → 노랑 → 초록 → 파랑 → 보라 (사용자 지정) */
+static const uint32_t s_alarm_blink_cols[] = {0xFF3B30, 0xFF9500, 0xFFD60A, 0x34C759, 0x007AFF, 0xAF52DE};
+#define ALARM_BLINK_N ((int)(sizeof(s_alarm_blink_cols) / sizeof(s_alarm_blink_cols[0])))
 
 static lv_obj_t *s_lbl_link;
 static lv_obj_t *s_lbl_bat;
 static lv_obj_t *s_lbl_ver;
+static lv_obj_t *s_lbl_sd; /* v0.6.6: SD카드 인식 표시 — 파랑(마운트됨)/빨강(안 됨) 작은 "SD" */
+static int8_t s_sd_lbl_on = -1; /* 마지막 SD 표시 색 상태 (0/1, -1 = 첫 적용) */
+
+/* v0.6.6: 탁상시계 배경 이미지 (/sdcard/bg/wallpaper.bin, 480x480 RGB565) — 시계 레이어 맨 뒤에 깔고
+ *  어두운 반투명 막을 한 겹 덮는다. 꺼 두거나 파일이 없으면 두 객체 모두 만들어지지 않아
+ *  기존 검은 탁상시계 화면과 1px도 다르지 않다. */
+static lv_obj_t *s_wall;
+static lv_obj_t *s_wall_dim;
+static uint8_t *s_wall_buf;
+static lv_image_dsc_t s_wall_dsc;
 static lv_obj_t *s_listen_lbl; /* 큰 눈 모드 아래 음성 상태 문구 (v0.4.0) */
 static lv_obj_t *s_heard_lbl;  /* v0.5.0: 즉석 음성 비서 — 들은 말 (화면 위쪽 작은 회색 줄) */
 static lv_obj_t *s_rec_btn;    /* 시계 화면 [녹음] 버튼 (v0.4.0) */
@@ -79,7 +98,8 @@ static void apply_mode(void)
     if (s_clock == NULL || s_face == NULL || s_alert == NULL || s_check == NULL) {
         return;
     }
-    lv_obj_set_hidden(s_clock, s_mode != UI_MODE_CLOCK);
+    /* v0.6.6: 알람 울림 중에도 탁상시계 화면은 그대로 보인다 (테두리만 깜빡임) */
+    lv_obj_set_hidden(s_clock, s_mode != UI_MODE_CLOCK && s_mode != UI_MODE_ALARM);
     lv_obj_set_hidden(s_face, s_mode != UI_MODE_FACE);
     lv_obj_set_hidden(s_alert, s_mode != UI_MODE_ALERT);
     lv_obj_set_hidden(s_check, s_mode != UI_MODE_CHECK);
@@ -229,6 +249,32 @@ static lv_obj_t *make_layer(lv_obj_t *parent)
     return o;
 }
 
+static void alarm_strips_color(int idx)
+{
+    if (idx < 0 || idx >= ALARM_BLINK_N) {
+        idx = 0;
+    }
+    s_alarm_col_idx = idx;
+    const uint32_t col = s_alarm_blink_cols[idx];
+    for (int i = 0; i < 4; i++) {
+        if (s_alarm_bar[i] != NULL) {
+            lv_obj_set_style_bg_color(s_alarm_bar[i], lv_color_hex(col), 0);
+            lv_obj_set_hidden(s_alarm_bar[i], false);
+        }
+    }
+}
+
+/* v0.6.6: 알람 테두리 깜빡임 — 알람 울림 화면일 때만 900ms마다 테두리 막대 4개의 색을 다음 색으로 바꾼다
+ *  (빨강 → 주황 → 노랑 → 초록 → 파랑 → 보라 순환, 띠 영역만 갱신) */
+static void alarm_blink_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_alarm == NULL || s_mode != UI_MODE_ALARM || lv_obj_is_hidden(s_alarm)) {
+        return;
+    }
+    alarm_strips_color((s_alarm_col_idx + 1) % ALARM_BLINK_N);
+}
+
 void ui_init(void)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -281,43 +327,44 @@ void ui_init(void)
     eye_init(s_face);
     lv_obj_set_hidden(s_face, true);
 
-    /* v0.6.5: 알람 울림 화면 (처음에는 숨김) — 큰 눈·알림 위를 덮고, 화면 아무 곳이나 누르면 꺼진다.
-     *  배경은 어두운 주황 + 주황 테두리, 맨 위 시각은 탁상시계와 같은 clock184, 설명은 alert22, 안내는 hint16.
-     *  상단 상태줄·소리 크기 바(s_osd)는 이 레이어 뒤에 만들어져 그대로 위에 뜼다. */
+    /* v0.6.6: 알람 울림 오버레이 (처음에는 숨김) — 탁상시계 화면 위에 화면 바깥 테두리만 굵게 깜빡인다.
+     *  안쪽은 완전 투명이라 큰 시계·날짜·날씨·배지가 그대로 보이고, 화면 아무 곳이나 누르면 꺼진다.
+     *  상단 상태줄·소리 크기 바(s_osd)는 이 레이어 뒤에 만들어져 그대로 위에 뜬다. */
     s_alarm = lv_obj_create(scr);
     lv_obj_set_scrollable(s_alarm, false);
     lv_obj_set_clickable(s_alarm, true);
     lv_obj_set_style_radius(s_alarm, 0, 0);
-    lv_obj_set_style_bg_color(s_alarm, lv_color_hex(0x1A0C00), 0);
-    lv_obj_set_style_bg_opa(s_alarm, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_alarm, 4, 0);
-    lv_obj_set_style_border_color(s_alarm, lv_color_hex(0xFF9C33), 0);
+    lv_obj_set_style_bg_opa(s_alarm, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_alarm, 0, 0);
     lv_obj_set_style_pad_all(s_alarm, 0, 0);
     lv_obj_set_style_shadow_width(s_alarm, 0, 0);
     lv_obj_set_size(s_alarm, 480, 480);
     lv_obj_set_pos(s_alarm, 0, 0);
     lv_obj_add_event_cb(s_alarm, alarm_layer_cb, LV_EVENT_CLICKED, NULL);
-    s_alarm_time = lv_label_create(s_alarm);
-    lv_obj_set_style_text_font(s_alarm_time, &gonibot_font_clock184, 0);
-    lv_obj_set_style_text_color(s_alarm_time, lv_color_hex(0xFFC247), 0);
-    lv_obj_set_clickable(s_alarm_time, false);
-    lv_label_set_text(s_alarm_time, "--:--");
-    lv_obj_align(s_alarm_time, LV_ALIGN_TOP_MID, 0, 58);
-    s_alarm_lbl = lv_label_create(s_alarm);
-    lv_obj_set_style_text_font(s_alarm_lbl, &gonibot_font_alert22, 0);
-    lv_obj_set_style_text_color(s_alarm_lbl, lv_color_hex(0xFFC247), 0);
-    lv_obj_set_style_text_align(s_alarm_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_clickable(s_alarm_lbl, false);
-    lv_obj_set_width(s_alarm_lbl, LISTEN_LBL_W);
-    lv_label_set_long_mode(s_alarm_lbl, LV_LABEL_LONG_MODE_WRAP);
-    lv_label_set_text(s_alarm_lbl, "");
-    lv_obj_align(s_alarm_lbl, LV_ALIGN_TOP_MID, 0, 282);
-    s_alarm_hint = lv_label_create(s_alarm);
-    lv_obj_set_style_text_font(s_alarm_hint, &gonibot_font_hint16, 0);
-    lv_obj_set_style_text_color(s_alarm_hint, lv_color_hex(0xC8B89A), 0);
-    lv_obj_set_clickable(s_alarm_hint, false);
-    lv_label_set_text(s_alarm_hint, "버튼이나 화면을 누르면 꺼져요");
-    lv_obj_align(s_alarm_hint, LV_ALIGN_BOTTOM_MID, 0, -30);
+    {
+        /* 위·아래·왼·오른 테두리 막대 — 한꺼번에 480x480 전체를 다시 보내지 않고 테두리 띠만 갱신되게 나눴다 */
+        static const int16_t bar_xywh[4][4] = {
+            {0, 0, 480, ALARM_BORDER_W},                              /* 위 */
+            {0, 480 - ALARM_BORDER_W, 480, ALARM_BORDER_W},           /* 아래 */
+            {0, ALARM_BORDER_W, ALARM_BORDER_W, 480 - 2 * ALARM_BORDER_W}, /* 왼 */
+            {480 - ALARM_BORDER_W, ALARM_BORDER_W, ALARM_BORDER_W, 480 - 2 * ALARM_BORDER_W}, /* 오른 */
+        };
+        for (int i = 0; i < 4; i++) {
+            lv_obj_t *bar = lv_obj_create(s_alarm);
+            lv_obj_set_scrollable(bar, false);
+            lv_obj_set_clickable(bar, false);
+            lv_obj_set_style_radius(bar, 0, 0);
+            lv_obj_set_style_bg_color(bar, lv_color_hex(s_alarm_blink_cols[0]), 0);
+            lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(bar, 0, 0);
+            lv_obj_set_style_pad_all(bar, 0, 0);
+            lv_obj_set_style_shadow_width(bar, 0, 0);
+            lv_obj_set_size(bar, bar_xywh[i][2], bar_xywh[i][3]);
+            lv_obj_set_pos(bar, bar_xywh[i][0], bar_xywh[i][1]);
+            s_alarm_bar[i] = bar;
+        }
+        lv_timer_create(alarm_blink_timer_cb, ALARM_BLINK_MS, NULL);
+    }
     lv_obj_set_hidden(s_alarm, true);
 
     /* 큰 눈 아래 음성 상태 문구 (v0.4.0: "듣고 있어요" 등)
@@ -358,6 +405,14 @@ void ui_init(void)
     lv_obj_set_style_text_color(s_lbl_ver, lv_color_hex(0x5A5A5A), 0);
     lv_label_set_text(s_lbl_ver, "v" FW_VERSION);
     lv_obj_align(s_lbl_ver, LV_ALIGN_TOP_MID, 0, 12);
+
+    /* v0.6.6: SD카드 인식 표시 — 상단 왼쪽 Wi-Fi 상태(SETUP 포함)와 가운데 버전 사이 빈 자리에 작게.
+     *  항상 보이며, SD카드가 마운트되면 파란색(#4A9EFF), 아니면 빨간색(#FF4D4F)으로 바뀐다. */
+    s_lbl_sd = lv_label_create(scr);
+    lv_obj_set_style_text_font(s_lbl_sd, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_sd, lv_color_hex(memo_store_on_sd() ? 0x4A9EFF : 0xFF4D4F), 0);
+    lv_label_set_text(s_lbl_sd, "SD");
+    lv_obj_set_pos(s_lbl_sd, 72, 12);
 
     /* 상단 오른쪽: 배터리 */
     s_lbl_bat = lv_label_create(scr);
@@ -422,6 +477,15 @@ void ui_set_link(int state)
 {
     char buf[40];
     uint32_t color;
+    if (s_lbl_sd != NULL) {
+        /* v0.6.6: SD카드 인식 표시 — 마운트됨 = 파랑, 안 됨 = 빨강 (항상 표시) */
+        const bool on_sd = memo_store_on_sd();
+        const uint32_t col = on_sd ? 0x4A9EFF : 0xFF4D4F;
+        if (s_sd_lbl_on != (int8_t)(on_sd ? 1 : 0)) {
+            s_sd_lbl_on = on_sd ? 1 : 0;
+            lv_obj_set_style_text_color(s_lbl_sd, lv_color_hex(col), 0);
+        }
+    }
     switch (state) {
     case 2:
         snprintf(buf, sizeof(buf), "OK");
@@ -1092,15 +1156,10 @@ bool ui_voice_qa(const char *heard, const char *answer, uint32_t hold_ms)
 
 static void ui_alarm_apply(const char *hhmm, const char *desc)
 {
+    (void)hhmm;
+    (void)desc;
     if (s_alarm == NULL) {
         return;
-    }
-    if (s_alarm_time != NULL) {
-        lv_label_set_text(s_alarm_time, (hhmm != NULL && hhmm[0] != '\0') ? hhmm : "--:--");
-        lv_obj_align(s_alarm_time, LV_ALIGN_TOP_MID, 0, 58);
-    }
-    if (s_alarm_lbl != NULL) {
-        lv_label_set_text(s_alarm_lbl, (desc != NULL) ? desc : "");
     }
     /* 예약된 음성 복귀 타이머를 무효화하고 큰 눈 상태 문구를 숨긴다 */
     s_listening = false;
@@ -1112,6 +1171,9 @@ static void ui_alarm_apply(const char *hhmm, const char *desc)
         lv_obj_set_hidden(s_heard_lbl, true);
     }
     ui_set_mode(UI_MODE_ALARM);
+    lv_obj_move_foreground(s_alarm);
+    /* 테두리 색 순환을 처음(빨강)부터 다시 시작한다 */
+    alarm_strips_color(0);
     lv_obj_move_foreground(s_alarm);
     s_last_touch = lv_tick_get();
 }
@@ -1146,6 +1208,122 @@ bool ui_show_alarm(const char *hhmm, const char *desc)
     lv_unlock();
     if (r != LV_RESULT_OK) {
         free(c);
+        return false;
+    }
+    return true;
+}
+
+
+/* ---------- v0.6.6: 대기화면 커스텀 배경 ---------- */
+
+/* LVGL 락을 잡은 상태에서 부른다. buf가 NULL이면 배경을 지우고 기존 검은 화면으로 되돌린다. */
+static void wallpaper_apply_locked(uint8_t *buf)
+{
+    if (s_wall != NULL) {
+        lv_image_cache_drop(&s_wall_dsc);
+        lv_obj_delete(s_wall);
+        s_wall = NULL;
+    }
+    if (s_wall_dim != NULL) {
+        lv_obj_delete(s_wall_dim);
+        s_wall_dim = NULL;
+    }
+    uint8_t *old = s_wall_buf;
+    s_wall_buf = buf;
+    if (buf != NULL && s_clock != NULL) {
+        memset(&s_wall_dsc, 0, sizeof(s_wall_dsc));
+        s_wall_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        s_wall_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+        s_wall_dsc.header.w = SD_BG_W;
+        s_wall_dsc.header.h = SD_BG_H;
+        s_wall_dsc.header.stride = SD_BG_W * 2;
+        s_wall_dsc.data_size = SD_BG_BYTES;
+        s_wall_dsc.data = buf;
+
+        s_wall = lv_image_create(s_clock);
+        lv_obj_set_pos(s_wall, 0, 0);
+        lv_obj_set_size(s_wall, SD_BG_W, SD_BG_H);
+        lv_image_set_src(s_wall, &s_wall_dsc);
+        lv_obj_move_to_index(s_wall, 0);
+
+        /* 어두운 막(검정 60%) — 큰 시계·날짜·날씨가 배경 위에서도 잘 보이게 */
+        s_wall_dim = lv_obj_create(s_clock);
+        lv_obj_set_scrollable(s_wall_dim, false);
+        lv_obj_set_clickable(s_wall_dim, false);
+        lv_obj_set_style_radius(s_wall_dim, 0, 0);
+        lv_obj_set_style_border_width(s_wall_dim, 0, 0);
+        lv_obj_set_style_pad_all(s_wall_dim, 0, 0);
+        lv_obj_set_style_shadow_width(s_wall_dim, 0, 0);
+        lv_obj_set_style_bg_color(s_wall_dim, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(s_wall_dim, LV_OPA_60, 0);
+        lv_obj_set_size(s_wall_dim, SD_BG_W, SD_BG_H);
+        lv_obj_set_pos(s_wall_dim, 0, 0);
+        lv_obj_move_to_index(s_wall_dim, 1);
+    }
+    if (old != NULL) {
+        heap_caps_free(old);
+    }
+    if (s_clock != NULL) {
+        lv_obj_invalidate(s_clock);
+    }
+}
+
+typedef struct {
+    uint8_t *buf;
+} wall_async_t;
+
+static void wallpaper_async_cb(void *arg)
+{
+    wall_async_t *w = (wall_async_t *)arg;
+    wallpaper_apply_locked(w->buf);
+    free(w);
+}
+
+/* SD카드의 배경 설정(NVS "bg_on")과 파일을 보고 탁상시계 배경을 다시 적용한다.
+ * 파일 읽기(460KB)는 LVGL 락 밖에서 하고, 화면 반영만 락 안에서 한다. 다른 태스크(웹)에서 불러도 안전. */
+bool ui_wallpaper_refresh(void)
+{
+    const bool want = sd_bg_on_get() && sd_bg_exists();
+    uint8_t *buf = NULL;
+    if (want) {
+        buf = (uint8_t *)heap_caps_malloc(SD_BG_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (buf == NULL) {
+            ESP_LOGW(TAG, "배경 이미지 버퍼 할당 실패 (%uKB)", (unsigned)(SD_BG_BYTES / 1024));
+            return false;
+        }
+        FILE *fp = fopen(SD_BG_FILE, "rb");
+        const size_t r = (fp != NULL) ? fread(buf, 1, SD_BG_BYTES, fp) : 0;
+        if (fp != NULL) {
+            fclose(fp);
+        }
+        if (r != SD_BG_BYTES) {
+            ESP_LOGW(TAG, "배경 이미지 읽기 실패 (%u/%u바이트)", (unsigned)r, (unsigned)SD_BG_BYTES);
+            heap_caps_free(buf);
+            buf = NULL;
+        }
+    }
+    if (ui_lock(500)) {
+        wallpaper_apply_locked(buf);
+        ui_unlock();
+        ESP_LOGI(TAG, "탁상시계 배경 %s", (buf != NULL) ? "적용" : "기본 검정");
+        return true;
+    }
+    wall_async_t *w = (wall_async_t *)malloc(sizeof(*w));
+    if (w == NULL) {
+        if (buf != NULL) {
+            heap_caps_free(buf);
+        }
+        return false;
+    }
+    w->buf = buf;
+    lv_lock();
+    const lv_result_t r = lv_async_call(wallpaper_async_cb, w);
+    lv_unlock();
+    if (r != LV_RESULT_OK) {
+        free(w);
+        if (buf != NULL) {
+            heap_caps_free(buf);
+        }
         return false;
     }
     return true;
