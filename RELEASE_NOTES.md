@@ -1,3 +1,43 @@
+## 고니봇 v0.9.4 — AI 두뇌·귀 최신 모델 (gpt-5.4-mini · Gemini 무료 gemini-helium · gpt-transcribe · Groq)
+
+“대화 수준이 좀 낮다 / 돈 안 드는 모델 없나 / Gemini가 좋을 것 같다 / 최적의 성능으로 올려 달라”는 요청에 맞춰 **AI 두뇌(LLM)와 듣기(STT)만** 최신·최적 모델로 올린 버전입니다. v0.9.3의 SD 6종(음성 메모·TTS 캐시·블랙박스·효과음·SD 이사·PIN 백업)과 v0.9.2·v0.9.1·v0.9.0·v0.8.0 기능은 손대지 않았습니다.
+
+### 1. 두뇌 — OpenAI `gpt-4o-mini` → `gpt-5.4-mini` (기본)
+- gpt-4o-mini(2027-01-14 종료 예정) 대신 `gpt-5.4-mini`를 기본으로 씁니다. 추론 모델이라
+  - 출력 상한은 `max_tokens`가 아니라 **`max_completion_tokens`(400)**,
+  - thinking은 **`reasoning_effort:"none"`**으로 꺼서 예전처럼 2~3문장으로 바로 답합니다(느려짐·토큰 낭비 방지),
+  - **temperature는 보내지 않습니다**(추론 모델에서 미지원이면 400이 나므로).
+- `v1/chat/completions` 응답 모양(`choices[0].message.content`)이 그대로라 `[PICKLE]`·`[MEM_SAVE:]`·`[MEM_DEL:]`·`[ALARM_…]` 태그, 64KB 시트 프롬프트, 대화 히스토리, 블랙박스 아카이브가 모두 그대로 동작합니다.
+
+### 2. 두뇌 — Gemini 무료 `gemini-helium` 선택 (`main/ai_engine.c/.h` 신규)
+- Google AI Studio 키를 웹에 넣고 두뇌를 Gemini로 고르면 **무료 티어 `gemini-helium`**(2026-12-18 GA)으로 답합니다. Google의 **OpenAI 호환 엔드포인트**(`https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`)를 써서 요청·응답 모양이 같습니다.
+- Gemini 3·4는 thinking을 완전히 끌 수 없어 **`reasoning_effort:"minimal"`(거의 끄기)**을 보내고, 출력 상한을 **2048토큰**으로 넉넉히 잡아 thinking 때문에 빈 문자열이 오는 경우를 막았습니다.
+- **자동 선택**: `llm_prov`가 비어 있고 Gemini 키만 저장돼 있으면 자동으로 Gemini를 씁니다(OpenAI 키가 없어도 대화 가능).
+- **안전망**: Gemini가 429(한도)·네트워크·키 오류로 실패하고 OpenAI 키가 있으면 **조용히 `gpt-5.4-mini`로 1회 폴백**합니다. 모델 ID를 직접 넣어 `reasoning_effort`를 거부당하면(HTTP 400) 그 파라미터 없이 한 번 더 시도합니다.
+
+### 3. 듣기 — `whisper-1` → `gpt-transcribe`, Groq `whisper-large-v3-turbo`(선택)
+- OpenAI STT는 `gpt-transcribe`(권장 모델, 2027-02-26 종료 예정인 whisper-1 대체)로 바꿨습니다. 응답은 같은 `{"text":…}`라 기존 파서·태그·메모·호출어 처리가 그대로입니다.
+- `gpt-transcribe`는 `language` 대신 `languages`를 받으므로 `language` 필드를 보내지 않고, 본 명령에는 기존 한국어 힌트(`prompt`)를 그대로 넣어 언어를 잡습니다.
+- Groq 키를 넣으면 `https://api.groq.com/openai/v1/audio/transcriptions`의 **`whisper-large-v3-turbo`**(무료 티어·초고속·한국어 우수)로 바뀌고, 그때는 `language=ko`를 보냅니다.
+- 말하기(TTS)는 **OpenAI `tts-1`과 v0.9.3 SD TTS 캐시 그대로**입니다. OpenAI 키 없이 Gemini·Groq만 쓰면 아리가 답을 **화면에만** 보여 줍니다(6초 유지).
+
+### 4. 웹 제어판 「🧠 AI 엔진 설정」 카드 (`POST /api/ai`)
+- 두뇌 선택(자동 · OpenAI gpt-5.4-mini · Gemini gemini-helium), Gemini API 키, Groq API 키(선택), 모델 ID 직접 지정.
+- 지금 조합 배지: `두뇌: Gemini 무료 (gemini-helium) · 듣기: Groq 무료 (whisper-large-v3-turbo) · 말하기: OpenAI TTS (tts-1)`, 최근 호출 성공/실패/폴백 횟수.
+- 키는 응답·화면에 다시 나오지 않고 **`저장됨 (끝 4자리)`**로만 표시합니다. NVS 키는 `llm_prov`·`gem_key`·`groq_key`·`llm_model`(15자 이하)이고 기존 `oai_key`·`s0_ssid` 등은 그대로입니다.
+
+### 5. PIN 암호화 백업 확장 (`secrets_store.c/.h`)
+- 평문 JSON에 `gem_key`·`groq_key`·`llm_prov`·`llm_model`을 더했습니다. 파일 형식(`GBSEC1`·`ver 1`)은 그대로라 **예전 v0.9.3 백업도 에러 없이** 기존 키만 복원합니다(새 필드는 있을 때만 적용). 평문 상한 4KB → 6KB.
+- JSON 직렬화·해석을 **순수 구간**으로 옮겨 호스트 단위 시험에서 build→parse 왕복과 구 백업 하위 호환을 직접 확인합니다.
+
+### 6. 음성 게이트 정리
+- STT가 필요한 곳(상시 호출어 켜기/복원, 알람 음성 끄기, 이어 듣기, 녹음 변환, 대화)은 `oai_key` 대신 **`ai_engine_stt_ready()`/`ai_engine_chat_ready()`**를 봅니다. 말하기(TTS)·브리핑·호출 응답 캐시는 지금처럼 OpenAI 키가 필요합니다.
+
+### 검증
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(CMake 소스 목록 확인 포함).
+- 호스트 단위 시험 10종 전부 통과 — 기존 9종 + 신규 `ai_engine_test.py`(두뇌 선택·모델 기본값·요청 JSON이 실제 올바른 JSON인지·STT multipart 머리말 45항목), `secrets_test.py`에 v0.9.4 백업 왕복·v0.9.3 백업 하위 호환 16항목 추가.
+- 실기 확인: 웹 🧠 카드에서 두뇌·키 저장, "아리야" → 질문 → TTS 답변, Gemini 선택 시 응답 품질/속도, Groq 키 사용 시 호출어 오인식 변화.
+
 ## 고니봇 v0.9.3 — SD카드 음성 메모 · TTS 오프라인 캐시 · 블랙박스 아카이브 · 효과음 팩 · SD 이사(PIN 암호화)
 
 SD카드를 “녹음기·타임머신·효과음 저장소·이사 디스크”로 쓰는 버전입니다. **v0.9.2의 아리 장기 기억(ari_memory.json)·v0.9.1의 알람 딩-동 2연속과 음성 끄기·v0.9.0의 시트 4곳 전체 JSON·v0.8.0의 VAD 2.8초·이어 듣기·바지-인**은 손대지 않았습니다.

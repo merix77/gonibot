@@ -9,6 +9,8 @@
 
 | 바꾸고 싶은 것 | 바로 열 파일 | 비고 |
 |---|---|---|
+| **AI 두뇌(LLM)·듣기(STT) 바꾸기 (v0.9.4)** | `main/ai_engine.c/.h`(신규), `main/audio.c`(`audio_chat_answer`, `audio_stt_wav`), `main/app_config.h`(`OAI_CHAT_MODEL`·`GEM_*`·`GROQ_*`·`NVS_KEY_LLM_*`) | 두뇌 OpenAI `gpt-5.4-mini`(max_completion_tokens 400·reasoning none·temperature 미전송) / Gemini `gemini-helium`(OpenAI 호환 `/v1beta/openai/chat/completions`, max_tokens 2048·reasoning minimal) · 듣기 `gpt-transcribe`(language 미전송) / Groq `whisper-large-v3-turbo`(language=ko) · 순수 구간이 요청 JSON·STT multipart 머리말을 만든다(호스트 시험) |
+| **AI 엔진 설정 카드·키 (v0.9.4)** | `main/web/index.html`(🧠 AI 엔진 설정), `main/web_server.c`(`api_ai_post`, `ai_status_json`) | `POST /api/ai {prov, gem_key, groq_key, model}` · `/api/info`의 `ai` 객체(prov·model·stt_prov·gem_tail·groq_tail·chat_ok/chat_fail/fallback_ok) · NVS `llm_prov`·`gem_key`·`groq_key`·`llm_model` · 키는 끝 4자리만 표시 |
 | **버전 번호 · 주기 · 감도 상수** | `main/app_config.h`, `VERSION` | `AUTOROT_*`, `VOICE_*`, `AUDIO_MIC_GAIN_DB` 등 |
 | **자동 회전 방향·각도 매핑** | `main/autorot.c`, `main/qmi8658.c` | 정방향 `ay ≈ +1.0g → 0°` (v0.4.7 실측 보정) |
 | **화면 회전·DMA 전송·캐시 동기화** | `main/screen_rot.c` | 부팅 시 48KB 내부 DMA 버퍼 영구 확보, `auto_rot2` NVS |
@@ -42,6 +44,7 @@
 | **v0.9.3 커스텀 효과음 팩** | `main/sound_pack.c/.h`(신규), `main/voice.c`(알람·호출·딩동), `main/web_server.c`, `main/web/index.html` | `/sdcard/sounds/*.wav` · NVS `snd_alarm`/`snd_chime`/`snd_wake` · 실패 시 v0.9.1 `audio_play_alarm_chime`/`audio_play_dingdong` 폴백 · v0.6.6 `alarm.wav` 호환 · `/api/sounds*` |
 | **v0.9.3 SD 이사 프로필** | `main/profile_store.c/.h`(신규), `main/main.c`(`profile_boot_sync`), `main/web_server.c` | `/sdcard/gonibot_profile.json` — 볼륨·자동 회전·방향·반전·호출어·배경·효과음 선택(비민감만) · NVS `prof_ok` 없으면 새 보드로 보고 자동 적용 · `/api/profile*` |
 | **v0.9.3 PIN 암호화 비밀 백업** | `main/secrets_store.c/.h`(신규, mbedtls), `main/web_server.c`, `main/web/index.html` | `/sdcard/gonibot_secrets.enc` — `"GBSEC1\0\0"`+iter(4BE)+salt(16)+iv(12)+tag(16)+ct · PBKDF2-HMAC-SHA256 20000회 → AES-256-GCM · PIN 미저장 · 틀리면 NVS 그대로 · 5회 실패 30초 잠금 · `/api/secrets/*` |
+| **v0.9.4 AI 두뇌·듣기 최신 모델** | `main/ai_engine.c/.h`(신규), `main/audio.c`, `main/voice.c`, `main/web_server.c`, `main/web/index.html`, `main/secrets_store.c/.h` | `gpt-4o-mini`→`gpt-5.4-mini` · Gemini 무료 `gemini-helium`(OpenAI 호환) · `whisper-1`→`gpt-transcribe` · Groq `whisper-large-v3-turbo` · Gemini 실패 시 400이면 reasoning 없이 1회 재시도, 그래도 실패하면 OpenAI 1회 폴백 · `ai_stt_ready()`/`ai_chat_ready()`로 음성 게이트 교체(말하기는 `oai_key` 그대로) · PIN 백업에 gem_key·groq_key·llm_prov·llm_model(구 백업 하위 호환) |
 | **v0.9.2 아리 장기 기억 (말로 저장·삭제 · 웹 카드)** | `main/memory_store.c/.h`(신규), `main/audio.c`, `main/web_server.c`, `main/web/index.html`, `main/main.c`, `main/app_config.h` | `/sdcard/ari_memory.json`(SD 없으면 `/storage/ari_memory.json`) · 100건 × 200B UTF-8 · `.tmp`→rename · `mem_store_format_prompt()` 최신순 · `chat_sys_append_data()` 맨 앞 주입 · `[MEM_SAVE: ...]`/`[MEM_DEL: ...]` → `mem_store_apply_tags()` · `/api/memories`(GET·POST) · `/api/memories/del` · 웹 「🧠 아리 장기 기억」 카드 |
 | **웹 제어판 UI · REST API** | `main/web/index.html`, `main/web_server.c` | `/api/info`, `/api/autorot`, `/api/voice/*` 등 |
 | **GitHub OTA 업데이트** | `main/ota_github.c`, `docs/manifest.json` | 302 리다이렉트 4KB 버퍼, `gonibot-app.bin` |
@@ -113,7 +116,7 @@
     - SD카드는 최대 20건(`MEMO_MAX_FILES_SD`), SPIFFS는 3건(`MEMO_MAX_FILES`)과 256KB 여유·ENOSPC 재시도(v0.4.13)를 유지합니다.
 
 17. **즉석 음성 비서 (v0.5.0)**:
-    - `voice.c` `do_record_cmd()`에서 `from_wake && text[0] && oai_key_is_set()`일 때만 `audio_chat_answer()`(`gpt-4o-mini`, `OAI_CHAT_URL`) → `audio_tts_speak(answer)` 경로를 탑니다. 녹음은 지금처럼 메모로도 저장됩니다.
+    - `voice.c` `do_record_cmd()`에서 `from_wake && text[0] && ai_engine_chat_ready()`일 때만 `audio_chat_answer()` → `audio_tts_speak(answer)` 경로를 탑니다. 두뇌·듣기는 `ai_engine.c`가 정하고(v0.9.4: `gpt-5.4-mini` 또는 Gemini `gemini-helium`, 듣기는 `gpt-transcribe` 또는 Groq), 말하기는 `tts-1`입니다. 녹음은 지금처럼 메모로도 저장됩니다.
     - chat 요청/응답 버퍼(`CHAT_BODY_MAX`/`CHAT_RESP_MAX` 각 4096B)는 `audio.c`의 PSRAM 힙 할당(`audio_bufs_ensure`)입니다 — voice 태스크(10KB) 스택에 두지 마세요.
     - 시스템 프롬프트(`CHAT_SYSTEM_KO`)의 정육 규칙(1근=600g, 판매가 기준 마진율, `"즉, ○○ 팔면 △△원 남고, 판매가 기준 마진율은 약 □%"`)을 바꿀 때는 사용자 지침(원가→판매가→단위당 남는 금액→마진율→원가 대비 수익률)을 그대로 유지하세요.
     - `stt_is_prompt_echo()`는 v0.5.0에서 완화했습니다 — 정육 용어 2개 이상이 겹친다고 지우면 "삼겹살 목살 마진 계산해줘" 같은 진짜 질문이 막히므로, 힌트 문장의 절반 이상(5개) 또는 `알람→계산서→납품` 순서일 때만 메아리로 봅니다.

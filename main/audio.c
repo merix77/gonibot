@@ -18,6 +18,7 @@
 #include "nvs.h"
 
 #include "app_config.h"
+#include "ai_engine.h"
 #include "memory_store.h"
 #include "oai_key.h"
 #include "sd_store.h"
@@ -33,7 +34,7 @@ static const char *TAG = "audio";
 #define WAV_DATA_UNKNOWN 0xFFFFFFFFu
 #define TONE_BUF_SAMPLES 2048
 #define TTS_BODY_MAX     2200 /* v0.4.13: 1800 → 2200 (briefing_text 1024바이트 + JSON 머리말) */
-#define STT_PREFIX_MAX   640   /* v0.4.8: prompt(한국어 힌트) 필드 추가로 384 → 640 */
+#define STT_PREFIX_MAX   1024  /* v0.9.4: model·response_format·language(Groq)·prompt를 모두 담는다 (640 → 1024) */
 #define STT_RESP_MAX     2048
 /* v0.6.5: 즉석 음성 비서 시스템 프롬프트(현재 한국 시각 + 알람 태그 규칙 포함) 최대 바이트.
  *        PSRAM 힙(s_chat_sys)에 잡는다 — voice 태스크 스택에 두지 않는다.
@@ -1176,10 +1177,10 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
     return ok;
 }
 
-/* ---------- OpenAI Whisper STT (WAV → 텍스트) ---------- */
+/* ---------- OpenAI gpt-transcribe / Groq whisper-large-v3-turbo STT (WAV → 텍스트) ---------- */
 
-#define STT_BOUNDARY "----gonibotBoundary7MA4YWxkTrZu0gW"
-
+/* v0.9.4: 듣기 엔진은 ai_engine.c가 고른다 — groq_key가 있으면 Groq(무료·초고속), 없으면 OpenAI gpt-transcribe.
+ *  응답은 둘 다 {"text":"..."}라 아래 파서는 그대로 쓴다. */
 bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_len, char *err_out,
                    size_t err_len, const char *prompt)
 {
@@ -1201,10 +1202,20 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
         }
         return false;
     }
-    char key[OAI_KEY_MAX + 1];
-    if (!oai_key_get(key, sizeof(key))) {
+    ai_stt_conf_t sc;
+    char key[AI_KEY_MAX + 1];
+    key[0] = '\0';
+    ai_stt_conf_fill(&sc, ai_engine_groq_set());
+    if (sc.groq) {
+        if (!ai_engine_get_groq_key(key, sizeof(key))) {
+            if (err_out != NULL) {
+                snprintf(err_out, err_len, "Groq 키 없음");
+            }
+            return false;
+        }
+    } else if (!oai_key_get(key, sizeof(key))) {
         if (err_out != NULL) {
-            snprintf(err_out, err_len, "OpenAI 키 없음");
+            snprintf(err_out, err_len, "음성인식 키 없음 (OpenAI 또는 Groq)");
         }
         return false;
     }
@@ -1214,43 +1225,22 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
      *  v0.4.8은 무조건 STT_PROMPT_KO를 넣었는데, 가게 소음·작은 잡음에서
      *  Whisper가 힌트 첫 단어를 그대로 메아리로 반환해 저절로 녹음이 시작되는 오탐이 있었다. */
     const char *prompt_part = (prompt != NULL && prompt[0] != '\0') ? prompt : NULL;
-    static const char prefix_head[] =
-        "--" STT_BOUNDARY "\r\n"
-        "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
-        OAI_STT_MODEL "\r\n"
-        "--" STT_BOUNDARY "\r\n"
-        "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
-        "ko\r\n";
-    static const char prefix_file[] =
-        "--" STT_BOUNDARY "\r\n"
-        "Content-Disposition: form-data; name=\"file\"; filename=\"memo.wav\"\r\n"
-        "Content-Type: audio/wav\r\n\r\n";
-    int prefix_len;
-    if (prompt_part != NULL) {
-        prefix_len = snprintf(prefix, STT_PREFIX_MAX,
-                              "%s"
-                              "--" STT_BOUNDARY "\r\n"
-                              "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n"
-                              "%s\r\n"
-                              "%s",
-                              prefix_head, prompt_part, prefix_file);
-    } else {
-        prefix_len = snprintf(prefix, STT_PREFIX_MAX, "%s%s", prefix_head, prefix_file);
-    }
-    if (prefix_len <= 0 || prefix_len >= STT_PREFIX_MAX) {
+    const size_t prefix_sz = ai_stt_prefix_build(prefix, STT_PREFIX_MAX, &sc, prompt_part);
+    if (prefix_sz == 0) {
         if (err_out != NULL) {
             snprintf(err_out, err_len, "STT 요청 준비 실패");
         }
         memset(key, 0, sizeof(key));
         return false;
     }
-    static const char suffix[] = "\r\n--" STT_BOUNDARY "--\r\n";
+    const int prefix_len = (int)prefix_sz;
+    static const char suffix[] = "\r\n--" AI_STT_BOUNDARY "--\r\n";
     const int suffix_len = (int)(sizeof(suffix) - 1);
     const long total = (long)prefix_len + (long)len + (long)suffix_len;
 
     esp_http_client_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.url = OAI_STT_URL;
+    cfg.url = sc.url;
     cfg.method = HTTP_METHOD_POST;
     cfg.crt_bundle_attach = esp_crt_bundle_attach;
     cfg.timeout_ms = 60000;
@@ -1267,12 +1257,12 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
         return false;
     }
 
-    char auth[OAI_KEY_MAX + 16];
+    char auth[AI_KEY_MAX + 16];
     snprintf(auth, sizeof(auth), "Bearer %s", key);
     memset(key, 0, sizeof(key));
     esp_http_client_set_header(cli, "Authorization", auth);
     memset(auth, 0, sizeof(auth));
-    esp_http_client_set_header(cli, "Content-Type", "multipart/form-data; boundary=" STT_BOUNDARY);
+    esp_http_client_set_header(cli, "Content-Type", "multipart/form-data; boundary=" AI_STT_BOUNDARY);
 
     bool ok = false;
     char *resp = s_stt_resp;
@@ -1281,7 +1271,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
 
     if (esp_http_client_open(cli, (int)total) != ESP_OK) {
         if (err_out != NULL) {
-            snprintf(err_out, err_len, "OpenAI 연결 실패");
+            snprintf(err_out, err_len, "음성인식 연결 실패");
         }
         goto done;
     }
@@ -1314,6 +1304,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
         got += r;
     }
     resp[got] = '\0';
+    ai_engine_note_stt(status == 200);
 
     {
         cJSON *root = cJSON_Parse(resp);
@@ -1357,7 +1348,7 @@ done:
     return ok;
 }
 
-/* ---------- v0.5.0: 보드 내 즉석 음성 비서 (OpenAI Chat gpt-4o-mini) ----------
+/* ---------- v0.5.0: 보드 내 즉석 음성 비서 (두뇌: OpenAI gpt-5.4-mini / Gemini gemini-helium) ----------
  *
  *  "아리야"로 깨워 말한 질문을 여기로 보내 1~2문장 답을 받는다.
  *  정육 원가·마진 계산 규칙(1근=600g, 원가 → 판매가 → 단위당 남는 금액 → 판매가 기준 마진율
@@ -1560,6 +1551,129 @@ static void chat_hist_push(const char *role, const char *text)
     s_chat_hist_n++;
 }
 
+/* ---------- 두뇌(LLM) 호출 헬퍼 (v0.9.4) ----------
+ *  두뇌는 OpenAI gpt-5.4-mini 또는 Gemini gemini-helium(OpenAI 호환)이고 응답 모양이 같아
+ *  요청 본문은 ai_engine.c의 ai_chat_body_build(), 응답 해석은 아래 chat_take_answer()가 맡는다. */
+
+/* 요청을 보내고 응답 본문을 resp에 담는다. 전송까지 성공하면 true(HTTP 상태는 *status_out). */
+static bool chat_http_call(const char *url, const char *key, const char *body, int body_len, char *resp,
+                           int resp_cap, int *status_out, char *err_out, size_t err_len)
+{
+    if (status_out != NULL) {
+        *status_out = 0;
+    }
+    esp_http_client_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = url;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.timeout_ms = 30000;
+    cfg.buffer_size = HTTP_BUF;
+    cfg.buffer_size_tx = HTTP_BUF;
+    cfg.max_redirection_count = 5;
+    cfg.user_agent = "gonibot/" FW_VERSION;
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (cli == NULL) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "HTTP 클라이언트 생성 실패");
+        }
+        return false;
+    }
+
+    char auth[AI_KEY_MAX + 16];
+    snprintf(auth, sizeof(auth), "Bearer %s", key);
+    esp_http_client_set_header(cli, "Authorization", auth);
+    memset(auth, 0, sizeof(auth));
+    esp_http_client_set_header(cli, "Content-Type", "application/json");
+
+    bool ok = false;
+    resp[0] = '\0';
+    if (esp_http_client_open(cli, body_len) != ESP_OK) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "AI 연결 실패");
+        }
+        goto done;
+    }
+    if (!http_write_all(cli, body, body_len)) {
+        if (err_out != NULL) {
+            snprintf(err_out, err_len, "질문 전송 실패");
+        }
+        goto done;
+    }
+    esp_http_client_fetch_headers(cli);
+    {
+        const int status = esp_http_client_get_status_code(cli);
+        if (status_out != NULL) {
+            *status_out = status;
+        }
+        int got = 0;
+        while (got < resp_cap - 1) {
+            const int r = esp_http_client_read(cli, resp + got, resp_cap - 1 - got);
+            if (r <= 0) {
+                break;
+            }
+            got += r;
+        }
+        resp[got] = '\0';
+    }
+    ok = true;
+
+done:
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    return ok;
+}
+
+/* 응답 JSON에서 답을 꺼내 정리한다(마크다운 제거 · [MEM_SAVE]/[MEM_DEL] 태그 실행).
+ *  성공하면 answer_out에 본문이 들어 있고 true. */
+static bool chat_take_answer(char *resp, int status, char *answer_out, size_t answer_len, char *err_out,
+                             size_t err_len)
+{
+    cJSON *root = cJSON_Parse(resp);
+    bool ok = false;
+    if (status == 200 && root != NULL) {
+        const cJSON *choices = cJSON_GetObjectItemCaseSensitive(root, "choices");
+        const cJSON *c0 = cJSON_IsArray(choices) ? cJSON_GetArrayItem(choices, 0) : NULL;
+        const cJSON *msg = (c0 != NULL) ? cJSON_GetObjectItemCaseSensitive(c0, "message") : NULL;
+        const cJSON *content = (msg != NULL) ? cJSON_GetObjectItemCaseSensitive(msg, "content") : NULL;
+        if (cJSON_IsString(content) && content->valuestring != NULL && content->valuestring[0] != '\0') {
+            copy_utf8(answer_out, answer_len, content->valuestring);
+            chat_clean_text(answer_out);
+            /* v0.9.2: [MEM_SAVE: ...] / [MEM_DEL: ...] 태그를 실행하고 지운다 — 남은 본문만 TTS·화면·히스토리로 */
+            mem_store_apply_tags(answer_out);
+            ok = (answer_out[0] != '\0');
+            if (!ok && err_out != NULL) {
+                snprintf(err_out, err_len, "빈 답변");
+            }
+        } else if (err_out != NULL) {
+            snprintf(err_out, err_len, "응답에 답이 없습니다");
+        }
+    } else {
+        char emsg[96] = "";
+        if (root != NULL) {
+            const cJSON *je = cJSON_GetObjectItemCaseSensitive(root, "error");
+            if (cJSON_IsObject(je)) {
+                const cJSON *jm = cJSON_GetObjectItemCaseSensitive(je, "message");
+                if (cJSON_IsString(jm) && jm->valuestring != NULL) {
+                    snprintf(emsg, sizeof(emsg), "%s", jm->valuestring);
+                }
+            }
+        }
+        if (err_out != NULL) {
+            if (emsg[0] != '\0') {
+                snprintf(err_out, err_len, "답변 HTTP %d: %s", status, emsg);
+            } else {
+                snprintf(err_out, err_len, "답변 HTTP %d", status);
+            }
+        }
+        ESP_LOGW(TAG, "Chat 실패 HTTP %d (본문 %u바이트)", status, (unsigned)strlen(resp));
+    }
+    if (root != NULL) {
+        cJSON_Delete(root);
+    }
+    return ok;
+}
+
 bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len, char *err_out,
                        size_t err_len)
 {
@@ -1584,26 +1698,21 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
         }
         return false;
     }
-    char key[OAI_KEY_MAX + 1];
-    if (!oai_key_get(key, sizeof(key))) {
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "OpenAI 키 없음");
-        }
-        return false;
-    }
 
-    char *body = s_chat_body;
-    int n = snprintf(body, CHAT_BODY_MAX,
-                     "{\"model\":\"%s\",\"max_tokens\":%d,\"temperature\":0.3,\"messages\":["
-                     "{\"role\":\"system\",\"content\":\"",
-                     OAI_CHAT_MODEL, OAI_CHAT_MAX_TOKENS);
-    if (n <= 0 || n >= CHAT_BODY_MAX - 64) {
-        memset(key, 0, sizeof(key));
+    /* v0.9.4: 두뇌(OpenAI gpt-5.4-mini / Gemini gemini-helium)와 모델 ID는 ai_engine이 정한다.
+     *  llm_model을 직접 넣었으면 그 모델을, 비어 있으면 provider 기본 모델을 쓴다. */
+    const ai_prov_t prov = ai_engine_chat_provider();
+    char key[AI_KEY_MAX + 1];
+    key[0] = '\0';
+    if (!ai_engine_chat_key_get(prov, key, sizeof(key))) {
         if (err_out != NULL) {
-            snprintf(err_out, err_len, "질문이 너무 깁니다");
+            snprintf(err_out, err_len, "%s 키 없음", (prov == AI_PROV_GEMINI) ? "Gemini" : "OpenAI");
         }
         return false;
     }
+    char model_ov[AI_MODEL_MAX];
+    ai_engine_get_model(model_ov, sizeof(model_ov));
+
     /* v0.6.5: 시스템 프롬프트에 지금 한국 시각(요일 포함)을 채워 넣는다 — "9시 50분", "내일 아침 7시", "10분 뒤" 계산용.
      *        CHAT_SYSTEM_KO는 %04d-%02d-%02d %02d:%02d %s(요일) 자리표시자를 가진 서식 문자열이다.
      *        결과는 PSRAM의 s_chat_sys에 쓴다(voice 태스크 10KB 스택 보호). */
@@ -1622,150 +1731,79 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
         }
         chat_sys_append_data(s_chat_sys, CHAT_SYS_MAX, &sl, question);
     }
-    n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 64, s_chat_sys);
-    int m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"}");
-    if (m <= 0 || n + m >= CHAT_BODY_MAX - 16) {
-        memset(key, 0, sizeof(key));
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "요청 준비 실패");
-        }
-        return false;
+
+    /* v0.6.4: 최근 대화(최대 6개 user/assistant 메시지)를 이어 넣는다 — 포인터 배열만 스택에 둔다. */
+    const char *hist_roles[CHAT_HIST_MAX];
+    const char *hist_texts[CHAT_HIST_MAX];
+    int hist_n = 0;
+    for (int i = 0; i < s_chat_hist_n && i < CHAT_HIST_MAX; i++) {
+        hist_roles[i] = s_chat_hist[i].role;
+        hist_texts[i] = s_chat_hist[i].text;
+        hist_n++;
     }
-    n += m;
-    /* v0.6.4: 최근 대화(최대 6개 user/assistant 메시지)를 이어 붙인다. 남는 공간이 없으면 거기서 끊는다. */
-    for (int i = 0; i < s_chat_hist_n; i++) {
-        const size_t rem = CHAT_BODY_MAX - (size_t)n;
-        m = snprintf(body + n, rem, ",{\"role\":\"%s\",\"content\":\"", s_chat_hist[i].role);
-        if (rem < 64 || m <= 0 || (size_t)m >= rem - 32) {
-            break;
-        }
-        n += m;
-        n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 16, s_chat_hist[i].text);
-        m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"}");
-        if (m <= 0) {
-            break;
-        }
-        n += m;
-    }
-    m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, ",{\"role\":\"user\",\"content\":\"");
-    if (m <= 0 || n + m >= CHAT_BODY_MAX - 16) {
-        memset(key, 0, sizeof(key));
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "요청 준비 실패");
-        }
-        return false;
-    }
-    n += m;
-    n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 8, question);
-    m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"}]}");
-    if (m <= 0 || n + m >= CHAT_BODY_MAX) {
+
+    ai_chat_conf_t conf;
+    ai_chat_conf_fill(&conf, prov, model_ov, false);
+    int body_len = ai_chat_body_build(s_chat_body, CHAT_BODY_MAX, &conf, s_chat_sys, hist_roles, hist_texts,
+                                      hist_n, question);
+    if (body_len <= 0) {
         memset(key, 0, sizeof(key));
         if (err_out != NULL) {
             snprintf(err_out, err_len, "요청이 너무 깁니다");
         }
         return false;
     }
-    n += m;
-    const int body_len = n;
 
-    esp_http_client_config_t cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.url = OAI_CHAT_URL;
-    cfg.method = HTTP_METHOD_POST;
-    cfg.crt_bundle_attach = esp_crt_bundle_attach;
-    cfg.timeout_ms = 30000;
-    cfg.buffer_size = HTTP_BUF;
-    cfg.buffer_size_tx = HTTP_BUF;
-    cfg.max_redirection_count = 5;
-    cfg.user_agent = "gonibot/" FW_VERSION;
-    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
-    if (cli == NULL) {
-        memset(key, 0, sizeof(key));
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "HTTP 클라이언트 생성 실패");
+    int status = 0;
+    bool transport = chat_http_call(conf.url, key, s_chat_body, body_len, s_chat_resp, CHAT_RESP_MAX, &status,
+                                   err_out, err_len);
+    bool ok = transport && chat_take_answer(s_chat_resp, status, answer_out, answer_len, err_out, err_len);
+    bool fallback = false;
+
+    /* 모델을 직접 바꿔 reasoning_effort를 거부당했을 때(HTTP 400) — 같은 두뇌로 한 번만, 없이 재시도 */
+    if (!ok && transport && status == 400 && conf.reasoning_effort != NULL) {
+        ai_chat_conf_fill(&conf, prov, model_ov, true);
+        body_len = ai_chat_body_build(s_chat_body, CHAT_BODY_MAX, &conf, s_chat_sys, hist_roles, hist_texts,
+                                      hist_n, question);
+        if (body_len > 0) {
+            transport = chat_http_call(conf.url, key, s_chat_body, body_len, s_chat_resp, CHAT_RESP_MAX,
+                                       &status, err_out, err_len);
+            ok = transport && chat_take_answer(s_chat_resp, status, answer_out, answer_len, err_out, err_len);
+            ESP_LOGW(TAG, "%s가 reasoning_effort를 거부 → 없이 재시도 (%s)", ai_prov_name(prov),
+                     ok ? "성공" : "실패");
         }
-        return false;
     }
-
-    char auth[OAI_KEY_MAX + 16];
-    snprintf(auth, sizeof(auth), "Bearer %s", key);
     memset(key, 0, sizeof(key));
-    esp_http_client_set_header(cli, "Authorization", auth);
-    memset(auth, 0, sizeof(auth));
-    esp_http_client_set_header(cli, "Content-Type", "application/json");
 
-    bool ok = false;
-    char *resp = s_chat_resp;
-    int got = 0;
-    resp[0] = '\0';
-
-    if (esp_http_client_open(cli, body_len) != ESP_OK) {
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "OpenAI 연결 실패");
-        }
-        goto done;
-    }
-    if (!http_write_all(cli, body, body_len)) {
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "질문 전송 실패");
-        }
-        goto done;
-    }
-    esp_http_client_fetch_headers(cli);
-    const int status = esp_http_client_get_status_code(cli);
-    while (got < CHAT_RESP_MAX - 1) {
-        const int r = esp_http_client_read(cli, resp + got, CHAT_RESP_MAX - 1 - got);
-        if (r <= 0) {
-            break;
-        }
-        got += r;
-    }
-    resp[got] = '\0';
-
-    {
-        cJSON *root = cJSON_Parse(resp);
-        if (status == 200 && root != NULL) {
-            const cJSON *choices = cJSON_GetObjectItemCaseSensitive(root, "choices");
-            const cJSON *c0 = cJSON_IsArray(choices) ? cJSON_GetArrayItem(choices, 0) : NULL;
-            const cJSON *msg = (c0 != NULL) ? cJSON_GetObjectItemCaseSensitive(c0, "message") : NULL;
-            const cJSON *content = (msg != NULL) ? cJSON_GetObjectItemCaseSensitive(msg, "content") : NULL;
-            if (cJSON_IsString(content) && content->valuestring != NULL && content->valuestring[0] != '\0') {
-                copy_utf8(answer_out, answer_len, content->valuestring);
-                chat_clean_text(answer_out);
-                /* v0.9.2: [MEM_SAVE: ...] / [MEM_DEL: ...] 태그를 실행하고 지운다 — 남은 본문만 TTS·화면·히스토리로 */
-                mem_store_apply_tags(answer_out);
-                ok = (answer_out[0] != '\0');
-                if (!ok && err_out != NULL) {
-                    snprintf(err_out, err_len, "빈 답변");
-                }
-            } else if (err_out != NULL) {
-                snprintf(err_out, err_len, "응답에 답이 없습니다");
-            }
-        } else {
-            char emsg[96] = "";
-            if (root != NULL) {
-                const cJSON *je = cJSON_GetObjectItemCaseSensitive(root, "error");
-                if (cJSON_IsObject(je)) {
-                    const cJSON *jm = cJSON_GetObjectItemCaseSensitive(je, "message");
-                    if (cJSON_IsString(jm) && jm->valuestring != NULL) {
-                        snprintf(emsg, sizeof(emsg), "%s", jm->valuestring);
-                    }
-                }
-            }
-            if (err_out != NULL) {
-                if (emsg[0] != '\0') {
-                    snprintf(err_out, err_len, "답변 HTTP %d: %s", status, emsg);
+    /* Gemini 실패(429 한도·네트워크·키 오류)인데 OpenAI 키가 있으면 조용히 gpt-5.4-mini로 1회 폴백 */
+    if (!ok && prov == AI_PROV_GEMINI) {
+        char okey[AI_KEY_MAX + 1];
+        okey[0] = '\0';
+        if (oai_key_get(okey, sizeof(okey))) {
+            ai_chat_conf_t fb;
+            ai_chat_conf_fill(&fb, AI_PROV_OPENAI, NULL, false);
+            const int fb_len = ai_chat_body_build(s_chat_body, CHAT_BODY_MAX, &fb, s_chat_sys, hist_roles,
+                                                  hist_texts, hist_n, question);
+            if (fb_len > 0) {
+                int fb_status = 0;
+                char fb_err[128] = "";
+                const bool fbt = chat_http_call(fb.url, okey, s_chat_body, fb_len, s_chat_resp, CHAT_RESP_MAX,
+                                                &fb_status, fb_err, sizeof(fb_err));
+                if (fbt && chat_take_answer(s_chat_resp, fb_status, answer_out, answer_len, fb_err,
+                                            sizeof(fb_err))) {
+                    ok = true;
+                    fallback = true;
+                    ESP_LOGW(TAG, "Gemini 실패 → OpenAI %s 폴백 성공", fb.model);
+                    sd_log("두뇌 Gemini 실패 → OpenAI %s 폴백 (HTTP %d)", fb.model, fb_status);
                 } else {
-                    snprintf(err_out, err_len, "답변 HTTP %d", status);
+                    ESP_LOGW(TAG, "Gemini·OpenAI 폴백 모두 실패 (%s)", fb_err);
                 }
             }
-            ESP_LOGW(TAG, "Chat 실패 HTTP %d (본문 %d바이트)", status, got);
-        }
-        if (root != NULL) {
-            cJSON_Delete(root);
+            memset(okey, 0, sizeof(okey));
         }
     }
 
+    ai_engine_note_chat(ok, fallback);
     if (ok) {
         /* v0.6.4: 성공한 일반 답변만 대화 맥락에 남긴다([PICKLE] 표시답은 맥락에 넣지 않는다)
          * v0.6.5: 알람 태그답([ALARM_...])도 맥락에 넣지 않는다 */
@@ -1773,16 +1811,13 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
             chat_hist_push("user", question);
             chat_hist_push("assistant", answer_out);
         }
-        ESP_LOGI(TAG, "Chat 답변 %u바이트 (히스토리 %d개)", (unsigned)strlen(answer_out), s_chat_hist_n);
+        ESP_LOGI(TAG, "Chat 답변 %u바이트 (히스토리 %d개, %s%s)", (unsigned)strlen(answer_out), s_chat_hist_n,
+                 ai_prov_name(conf.prov), fallback ? "→openai 폴백" : "");
     }
-
-done:
-    esp_http_client_close(cli);
-    esp_http_client_cleanup(cli);
     return ok;
 }
 
-/* v0.6.5: gpt-4o-mini 답이 보드 자체 알람·타이머 태그([ALARM_SET] [ALARM_TIMER] [ALARM_LIST] [ALARM_CANCEL])인지 확인한다.
+/* v0.6.5: 두뇌 답이 보드 자체 알람·타이머 태그([ALARM_SET] [ALARM_TIMER] [ALARM_LIST] [ALARM_CANCEL])인지 확인한다.
  *  피클([PICKLE])과 같이 앞뒤의 공백·따옴표·백틱·여는 대괄호는 봐준다. */
 bool audio_chat_is_alarm(const char *answer)
 {
@@ -1811,7 +1846,7 @@ bool audio_chat_is_alarm(const char *answer)
 
 /* ---------- v0.6.0: 고니봇 → 피클 직접 명령 (ntfy.sh) ---------- */
 
-/* gpt-4o-mini 답이 피클 실행 명령 표시([PICKLE])로 시작하는지 확인한다.
+/* 두뇌 답이 피클 실행 명령 표시([PICKLE])로 시작하는지 확인한다.
  * 모델이 앞뒤에 공백·따옴표·백틱을 붙여도 잡는다. */
 bool audio_chat_is_pickle(const char *answer)
 {

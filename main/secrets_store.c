@@ -14,6 +14,8 @@
  */
 #include "secrets_store.h"
 
+#include "app_config.h" /* v0.9.4: AI_KEY_MAX·AI_MODEL_MAX — 순수 구간에서도 쓴다 */
+
 #include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -271,6 +273,154 @@ bool secs_json_str(const char *json, const char *key, char *out, size_t cap)
     return true;
 }
 
+/* v0.9.4: 백업 평문 JSON 구조체와 직렬화 — 호스트 단위 시험을 위해 순수 구간에 둔다. */
+
+typedef struct {
+    int slot;
+    char ssid[SECS_SSID_MAX];
+    char pass[SECS_PASS_MAX];
+} secs_wifi_t;
+
+typedef struct {
+    secs_wifi_t wifi[SECS_MAX_WIFI];
+    int wifi_n;
+    char oai_key[OAI_KEY_MAX + 1];
+    char st_url[SECS_URL_MAX];
+    char ntfy_topic[SECS_TOPIC_MAX];
+    /* v0.9.4 — AI 두뇌·듣기 키와 선택 (예전 백업 파일에는 없어도 그대로 동작한다) */
+    char gem_key[AI_KEY_MAX + 1];
+    char groq_key[AI_KEY_MAX + 1];
+    char llm_prov[16];
+    char llm_model[AI_MODEL_MAX];
+    /* v0.9.4: 새 필드가 백업 JSON에 있었는지 (예전 백업에는 없어 NVS를 건드리지 않는다) */
+    bool has_gem;
+    bool has_groq;
+    bool has_prov;
+    bool has_model;
+} secs_data_t;
+
+/* 순수 구간 전용 0 지우기 (컴파일러가 지우지 못하게 volatile) */
+static void secs_wipe(void *p, size_t n)
+{
+    if (p == NULL) {
+        return;
+    }
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) {
+        *v++ = 0;
+    }
+}
+
+/* 평문 JSON 직렬화 (메모리 전용) */
+static size_t build_plain(const secs_data_t *d, char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return 0;
+    }
+    char eo[420];
+    char eu[460];
+    char et[200];
+    char eg[420];
+    char er[420];
+    char ep[24];
+    char em[140];
+    secs_json_escape(eo, sizeof(eo), d->oai_key);
+    secs_json_escape(eu, sizeof(eu), d->st_url);
+    secs_json_escape(et, sizeof(et), d->ntfy_topic);
+    secs_json_escape(eg, sizeof(eg), d->gem_key);
+    secs_json_escape(er, sizeof(er), d->groq_key);
+    secs_json_escape(ep, sizeof(ep), d->llm_prov);
+    secs_json_escape(em, sizeof(em), d->llm_model);
+    size_t o = 0;
+    /* v0.9.4: ver는 1 그대로 — gem_key·groq_key·llm_prov·llm_model은 추가 필드라
+     *  예전(v0.9.3) 백업 파일과 v0.9.3 펌웨어가 이 파일을 읽어도 문제가 없다. */
+    int n = snprintf(out, cap,
+                     "{\"ver\":1,\"oai_key\":\"%s\",\"st_url\":\"%s\",\"ntfy_topic\":\"%s\","
+                     "\"gem_key\":\"%s\",\"groq_key\":\"%s\",\"llm_prov\":\"%s\",\"llm_model\":\"%s\","
+                     "\"wifi\":[",
+                     eo, eu, et, eg, er, ep, em);
+    if (n <= 0 || (size_t)n >= cap) {
+        return 0;
+    }
+    o = (size_t)n;
+    for (int i = 0; i < d->wifi_n; i++) {
+        char es[160];
+        char epw[300];
+        secs_json_escape(es, sizeof(es), d->wifi[i].ssid);
+        secs_json_escape(epw, sizeof(epw), d->wifi[i].pass);
+        n = snprintf(out + o, cap - o, "%s{\"slot\":%d,\"ssid\":\"%s\",\"pass\":\"%s\"}", i ? "," : "",
+                     d->wifi[i].slot, es, epw);
+        if (n <= 0 || (size_t)n >= cap - o) {
+            secs_wipe(epw, sizeof(epw));
+            return 0;
+        }
+        secs_wipe(epw, sizeof(epw));
+        o += (size_t)n;
+    }
+    n = snprintf(out + o, cap - o, "]}");
+    if (n <= 0 || (size_t)n >= cap - o) {
+        return 0;
+    }
+    o += (size_t)n;
+    return o;
+}
+
+
+/* v0.9.4: 평문 JSON → secs_data_t (파일·NVS를 건드리지 않는 순수 구간 — 호스트 시험 대상).
+ *  예전(v0.9.3) 백업에는 gem_key·groq_key·llm_prov·llm_model이 없는데, 그때는 has_*가 false로 남아
+ *  복원할 때 NVS를 건드리지 않는다(하위 호환). */
+bool secs_parse_plain(const char *json, secs_data_t *d)
+{
+    if (json == NULL || d == NULL) {
+        return false;
+    }
+    memset(d, 0, sizeof(*d));
+    secs_json_str(json, "oai_key", d->oai_key, sizeof(d->oai_key));
+    secs_json_str(json, "st_url", d->st_url, sizeof(d->st_url));
+    secs_json_str(json, "ntfy_topic", d->ntfy_topic, sizeof(d->ntfy_topic));
+    d->has_gem = secs_json_str(json, "gem_key", d->gem_key, sizeof(d->gem_key));
+    d->has_groq = secs_json_str(json, "groq_key", d->groq_key, sizeof(d->groq_key));
+    d->has_prov = secs_json_str(json, "llm_prov", d->llm_prov, sizeof(d->llm_prov));
+    d->has_model = secs_json_str(json, "llm_model", d->llm_model, sizeof(d->llm_model));
+
+    const char *p = secs_find_key(json, "wifi");
+    if (p != NULL && *p == '[') {
+        p++;
+        while (d->wifi_n < SECS_MAX_WIFI) {
+            const char *ob = strchr(p, '{');
+            if (ob == NULL) {
+                break;
+            }
+            const char *oe = strchr(ob, '}');
+            if (oe == NULL) {
+                break;
+            }
+            char seg[480];
+            size_t sl = (size_t)(oe - ob) + 1;
+            if (sl >= sizeof(seg)) {
+                sl = sizeof(seg) - 1;
+            }
+            memcpy(seg, ob, sl);
+            seg[sl] = '\0';
+            int slot = -1;
+            char ssid[SECS_SSID_MAX] = "";
+            char pass[SECS_PASS_MAX] = "";
+            secs_json_int(seg, "slot", &slot);
+            secs_json_str(seg, "ssid", ssid, sizeof(ssid));
+            secs_json_str(seg, "pass", pass, sizeof(pass));
+            if (slot >= 0 && slot < 16 && ssid[0] != '\0') {
+                d->wifi[d->wifi_n].slot = slot;
+                snprintf(d->wifi[d->wifi_n].ssid, sizeof(d->wifi[d->wifi_n].ssid), "%s", ssid);
+                snprintf(d->wifi[d->wifi_n].pass, sizeof(d->wifi[d->wifi_n].pass), "%s", pass);
+                d->wifi_n++;
+            }
+            secs_wipe(pass, sizeof(pass));
+            p = oe + 1;
+        }
+    }
+    return true;
+}
+
 /* ==== SECS_PURE_END ==== */
 
 /* ==== SECS_DEVICE_BEGIN ==== */
@@ -285,7 +435,7 @@ bool secs_json_str(const char *json, const char *key, char *out, size_t cap)
 #include "mbedtls/md.h"
 #include "mbedtls/pkcs5.h"
 
-#include "app_config.h"
+#include "ai_engine.h"
 #include "memo_store.h"
 #include "oai_key.h"
 #include "sd_store.h"
@@ -316,19 +466,6 @@ static void set_err(const char *fmt, ...)
     ESP_LOGW(TAG, "%s", s_last_err);
 }
 
-typedef struct {
-    int slot;
-    char ssid[SECS_SSID_MAX];
-    char pass[SECS_PASS_MAX];
-} secs_wifi_t;
-
-typedef struct {
-    secs_wifi_t wifi[SECS_MAX_WIFI];
-    int wifi_n;
-    char oai_key[OAI_KEY_MAX + 1];
-    char st_url[SECS_URL_MAX];
-    char ntfy_topic[SECS_TOPIC_MAX];
-} secs_data_t;
 
 static void secure_zero(void *p, size_t n)
 {
@@ -407,97 +544,38 @@ static void gather(secs_data_t *d)
     if (!oai_key_get(d->oai_key, sizeof(d->oai_key))) {
         d->oai_key[0] = '\0';
     }
-}
-
-/* 평문 JSON 직렬화 (메모리 전용) */
-static size_t build_plain(const secs_data_t *d, char *out, size_t cap)
-{
-    if (out == NULL || cap == 0) {
-        return 0;
+    /* v0.9.4: Gemini·Groq 키와 두뇌 선택·모델 지정 (없으면 빈 문자열) */
+    if (!ai_engine_get_gem_key(d->gem_key, sizeof(d->gem_key))) {
+        d->gem_key[0] = '\0';
     }
-    char eo[420];
-    char eu[460];
-    char et[200];
-    secs_json_escape(eo, sizeof(eo), d->oai_key);
-    secs_json_escape(eu, sizeof(eu), d->st_url);
-    secs_json_escape(et, sizeof(et), d->ntfy_topic);
-    size_t o = 0;
-    int n = snprintf(out, cap, "{\"ver\":1,\"oai_key\":\"%s\",\"st_url\":\"%s\",\"ntfy_topic\":\"%s\",\"wifi\":[",
-                     eo, eu, et);
-    if (n <= 0 || (size_t)n >= cap) {
-        return 0;
+    if (!ai_engine_get_groq_key(d->groq_key, sizeof(d->groq_key))) {
+        d->groq_key[0] = '\0';
     }
-    o = (size_t)n;
-    for (int i = 0; i < d->wifi_n; i++) {
-        char es[160];
-        char ep[300];
-        secs_json_escape(es, sizeof(es), d->wifi[i].ssid);
-        secs_json_escape(ep, sizeof(ep), d->wifi[i].pass);
-        n = snprintf(out + o, cap - o, "%s{\"slot\":%d,\"ssid\":\"%s\",\"pass\":\"%s\"}", i ? "," : "",
-                     d->wifi[i].slot, es, ep);
-        if (n <= 0 || (size_t)n >= cap - o) {
-            secure_zero(ep, sizeof(ep));
-            return 0;
-        }
-        secure_zero(ep, sizeof(ep));
-        o += (size_t)n;
-    }
-    n = snprintf(out + o, cap - o, "]}");
-    if (n <= 0 || (size_t)n >= cap - o) {
-        return 0;
-    }
-    o += (size_t)n;
-    return o;
+    ai_engine_get_provider_raw(d->llm_prov, sizeof(d->llm_prov));
+    ai_engine_get_model(d->llm_model, sizeof(d->llm_model));
 }
 
 /* 복원: 평문 JSON → NVS (wifi_mgr·oai_key·status_client) */
 static bool apply_plain(const char *json)
 {
-    secs_data_t d;
-    memset(&d, 0, sizeof(d));
-    secs_json_str(json, "oai_key", d.oai_key, sizeof(d.oai_key));
-    secs_json_str(json, "st_url", d.st_url, sizeof(d.st_url));
-    secs_json_str(json, "ntfy_topic", d.ntfy_topic, sizeof(d.ntfy_topic));
-
-    const char *p = secs_find_key(json, "wifi");
-    if (p != NULL && *p == '[') {
-        p++;
-        while (d.wifi_n < SECS_MAX_WIFI) {
-            const char *ob = strchr(p, '{');
-            if (ob == NULL) {
-                break;
-            }
-            const char *oe = strchr(ob, '}');
-            if (oe == NULL) {
-                break;
-            }
-            char seg[480];
-            size_t sl = (size_t)(oe - ob) + 1;
-            if (sl >= sizeof(seg)) {
-                sl = sizeof(seg) - 1;
-            }
-            memcpy(seg, ob, sl);
-            seg[sl] = '\0';
-            int slot = -1;
-            char ssid[SECS_SSID_MAX] = "";
-            char pass[SECS_PASS_MAX] = "";
-            secs_json_int(seg, "slot", &slot);
-            secs_json_str(seg, "ssid", ssid, sizeof(ssid));
-            secs_json_str(seg, "pass", pass, sizeof(pass));
-            if (slot >= 0 && slot < WIFI_MAX_SLOTS && ssid[0] != '\0') {
-                d.wifi[d.wifi_n].slot = slot;
-                snprintf(d.wifi[d.wifi_n].ssid, sizeof(d.wifi[d.wifi_n].ssid), "%s", ssid);
-                snprintf(d.wifi[d.wifi_n].pass, sizeof(d.wifi[d.wifi_n].pass), "%s", pass);
-                d.wifi_n++;
-            }
-            secure_zero(pass, sizeof(pass));
-            p = oe + 1;
+    /* v0.9.4: JSON 해석은 순수 함수(secs_parse_plain)로 분리 — 호스트 시험에서 그대로 확인한다. */
+    static secs_data_t d;
+    if (!secs_parse_plain(json, &d)) {
+        return false;
+    }
+    /* 슬롯 번호는 wifi_mgr 범위로 한 번 더 좁힌다(파일이 손상돼도 엉뚱한 슬롯에 쓰지 않게). */
+    for (int i = 0; i < d.wifi_n; i++) {
+        if (d.wifi[i].slot < 0 || d.wifi[i].slot >= WIFI_MAX_SLOTS) {
+            d.wifi[i].ssid[0] = '\0';
         }
     }
 
     /* Wi-Fi 슬롯 복원 (wifi_mgr_slot_set 이 NVS 저장) */
     int restored_wifi = 0;
     for (int i = 0; i < d.wifi_n; i++) {
+        if (d.wifi[i].ssid[0] == '\0') {
+            continue;
+        }
         if (wifi_mgr_slot_set(d.wifi[i].slot, d.wifi[i].ssid, d.wifi[i].pass) == ESP_OK) {
             restored_wifi++;
         }
@@ -511,8 +589,23 @@ static bool apply_plain(const char *json)
     if (d.ntfy_topic[0] != '\0') {
         status_client_set_ntfy_topic(d.ntfy_topic);
     }
-    ESP_LOGI(TAG, "암호화 백업 복원: Wi-Fi %d개 · API 키 %s · 상태 URL %s · ntfy %s", restored_wifi,
-             d.oai_key[0] ? "있음" : "없음", d.st_url[0] ? "있음" : "없음", d.ntfy_topic[0] ? "있음" : "없음");
+    /* v0.9.4: Gemini·Groq 키와 두뇌 선택 — 백업에 그 필드가 있을 때만(예전 백업은 없음) */
+    if (d.has_gem) {
+        ai_engine_set_gem_key(d.gem_key);
+    }
+    if (d.has_groq) {
+        ai_engine_set_groq_key(d.groq_key);
+    }
+    if (d.has_prov) {
+        ai_engine_set_provider(d.llm_prov);
+    }
+    if (d.has_model) {
+        ai_engine_set_model(d.llm_model);
+    }
+    ESP_LOGI(TAG, "암호화 백업 복원: Wi-Fi %d개 · OpenAI 키 %s · 상태 URL %s · ntfy %s · Gemini 키 %s · Groq 키 %s · 두뇌 %s",
+             restored_wifi, d.oai_key[0] ? "있음" : "없음", d.st_url[0] ? "있음" : "없음",
+             d.ntfy_topic[0] ? "있음" : "없음", d.gem_key[0] ? "있음" : "없음",
+             d.groq_key[0] ? "있음" : "없음", d.llm_prov[0] ? d.llm_prov : "자동");
     sd_log("SEC", "암호화 백업 복원: Wi-Fi %d개 (API 키·URL·토픽은 값을 남기지 않음)", restored_wifi);
     secure_zero(&d, sizeof(d));
     return true;

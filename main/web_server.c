@@ -33,6 +33,7 @@
 #include "esp_http_server.h"
 
 #include "app_config.h"
+#include "ai_engine.h"
 #include "alarm.h"
 #include "archive_store.h"
 #include "audio.h"
@@ -416,6 +417,111 @@ static esp_err_t api_rotate_post(httpd_req_t *req)
 }
 
 /* ---------- 상태 ---------- */
+
+/* ---------- v0.9.4: AI 두뇌(LLM)·듣기(STT) 엔진 설정 ---------- */
+
+/* /api/info의 "ai" 객체 — 지금 실제로 쓰는 조합과 키 설정 여부(끝 4자리만) */
+static void ai_status_json(cJSON *o)
+{
+    char raw[16] = "";
+    ai_engine_get_provider_raw(raw, sizeof(raw));
+    char model_ov[AI_MODEL_MAX] = "";
+    ai_engine_get_model(model_ov, sizeof(model_ov));
+    const ai_prov_t prov = ai_engine_chat_provider();
+
+    ai_chat_conf_t cc;
+    ai_chat_conf_fill(&cc, prov, model_ov, false);
+    ai_stt_conf_t sc;
+    ai_stt_conf_fill(&sc, ai_engine_groq_set());
+
+    char keybuf[AI_KEY_MAX + 1];
+    char tail[8] = "";
+    keybuf[0] = '\0';
+    if (ai_engine_get_gem_key(keybuf, sizeof(keybuf))) {
+        ai_engine_tail4(keybuf, tail, sizeof(tail));
+        memset(keybuf, 0, sizeof(keybuf));
+    }
+    char gem_tail[8];
+    snprintf(gem_tail, sizeof(gem_tail), "%s", tail);
+    tail[0] = '\0';
+    if (ai_engine_get_groq_key(keybuf, sizeof(keybuf))) {
+        ai_engine_tail4(keybuf, tail, sizeof(tail));
+        memset(keybuf, 0, sizeof(keybuf));
+    }
+
+    ai_stats_t st;
+    ai_engine_stats(&st);
+
+    cJSON *a = cJSON_AddObjectToObject(o, "ai");
+    cJSON_AddStringToObject(a, "prov", ai_prov_name(prov)); /* 지금 쓰는 두뇌 */
+    cJSON_AddStringToObject(a, "prov_raw", raw);            /* 저장된 선택 (""=자동) */
+    cJSON_AddStringToObject(a, "model", cc.model);
+    cJSON_AddStringToObject(a, "model_override", model_ov);
+    cJSON_AddBoolToObject(a, "oai_set", oai_key_is_set());
+    cJSON_AddBoolToObject(a, "gem_set", ai_engine_gem_set());
+    cJSON_AddStringToObject(a, "gem_tail", gem_tail);
+    cJSON_AddBoolToObject(a, "groq_set", ai_engine_groq_set());
+    cJSON_AddStringToObject(a, "groq_tail", tail);
+    cJSON_AddStringToObject(a, "stt_prov", sc.groq ? "groq" : "openai");
+    cJSON_AddStringToObject(a, "stt_model", sc.model);
+    cJSON_AddStringToObject(a, "tts_model", OAI_TTS_MODEL);
+    cJSON_AddBoolToObject(a, "chat_ready", ai_engine_chat_ready());
+    cJSON_AddBoolToObject(a, "stt_ready", ai_engine_stt_ready());
+    cJSON_AddBoolToObject(a, "tts_ready", ai_engine_tts_ready());
+    cJSON_AddNumberToObject(a, "chat_ok", (double)st.chat_ok);
+    cJSON_AddNumberToObject(a, "chat_fail", (double)st.chat_fail);
+    cJSON_AddNumberToObject(a, "fallback_ok", (double)st.fallback_ok);
+}
+
+/* POST /api/ai  {prov?, gem_key?, groq_key?, model?} — v0.9.4 AI 엔진 설정
+ *  없는 필드는 그대로 두고, 빈 문자열은 자동/삭제로 되돌린다. 키 값은 응답·로그에 남기지 않는다. */
+static esp_err_t api_ai_post(httpd_req_t *req)
+{
+    char body[768];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    bool ok = true;
+    char msg[96] = "";
+
+    const cJSON *jprov = cJSON_GetObjectItemCaseSensitive(root, "prov");
+    if (cJSON_IsString(jprov) && jprov->valuestring != NULL && !ai_engine_set_provider(jprov->valuestring)) {
+        ok = false;
+        snprintf(msg, sizeof(msg), "두뇌는 openai·gemini·자동(빈 값) 중 하나여야 합니다");
+    }
+    const cJSON *jgem = cJSON_GetObjectItemCaseSensitive(root, "gem_key");
+    if (cJSON_IsString(jgem) && jgem->valuestring != NULL && !ai_engine_set_gem_key(jgem->valuestring)) {
+        ok = false;
+        snprintf(msg, sizeof(msg), "Gemini 키 형식이 올바르지 않습니다 (20~200자)");
+    }
+    const cJSON *jgroq = cJSON_GetObjectItemCaseSensitive(root, "groq_key");
+    if (cJSON_IsString(jgroq) && jgroq->valuestring != NULL && !ai_engine_set_groq_key(jgroq->valuestring)) {
+        ok = false;
+        snprintf(msg, sizeof(msg), "Groq 키 형식이 올바르지 않습니다 (20~200자)");
+    }
+    const cJSON *jmodel = cJSON_GetObjectItemCaseSensitive(root, "model");
+    if (cJSON_IsString(jmodel) && jmodel->valuestring != NULL && !ai_engine_set_model(jmodel->valuestring)) {
+        ok = false;
+        snprintf(msg, sizeof(msg), "모델 ID는 영문·숫자·. - _ : 만, 1~63자로 입력하세요");
+    }
+    cJSON_Delete(root);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", msg);
+    }
+    ai_status_json(o);
+    const esp_err_t send = send_json(req, o);
+    cJSON_Delete(o);
+    return send;
+}
+
+
 /* v0.6.6: SD카드 진단·활용 상태 (마운트 실패 esp_err_t 이름·코드·errno·힌트 포함) */
 static cJSON *sd_to_json(void)
 {
@@ -515,6 +621,7 @@ static esp_err_t api_info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "vol", audio_volume_get());
     cJSON_AddBoolToObject(o, "oai_key_set", oai_key_is_set());
     cJSON_AddBoolToObject(o, "hotword", voice_hotword_get());
+    ai_status_json(o); /* v0.9.4: 두뇌·듣기·말하기 조합과 키 설정 여부 */
     {
         char ntfy_eff[NTFY_TOPIC_BUF];
         status_client_get_ntfy_topic(ntfy_eff, sizeof(ntfy_eff));
@@ -1023,8 +1130,8 @@ static esp_err_t api_voice_hotword_post(httpd_req_t *req)
     if (on != 0 && on != 1) {
         return send_err(req, "on=0|1 required");
     }
-    if (on == 1 && !oai_key_is_set()) {
-        return send_err(req, "OpenAI 키를 먼저 저장하세요");
+    if (on == 1 && !ai_engine_stt_ready()) {
+        return send_err(req, "음성인식 키(OpenAI 또는 Groq)를 먼저 저장하세요");
     }
     const bool ok = voice_hotword_set(on != 0);
     cJSON *o = cJSON_CreateObject();
@@ -2281,7 +2388,7 @@ void web_server_start(void)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 80; /* v0.9.3: 음성 메모·TTS 캐시·아카이브·효과음·프로필·암호화 백업 API 22개 추가 (52 → 80) */
+    cfg.max_uri_handlers = 82; /* v0.9.4: AI 엔진 설정(/api/ai) 1개 추가 (80 → 82) */
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 15;
@@ -2314,6 +2421,7 @@ void web_server_start(void)
         {.uri = "/api/autorot", .method = HTTP_POST, .handler = api_autorot_post},
         {.uri = "/api/volume", .method = HTTP_POST, .handler = api_volume_post},
         {.uri = "/api/oai_key", .method = HTTP_POST, .handler = api_oai_key_post},
+        {.uri = "/api/ai", .method = HTTP_POST, .handler = api_ai_post},
         {.uri = "/api/voice/status", .method = HTTP_GET, .handler = api_voice_status_get},
         {.uri = "/api/voice/record", .method = HTTP_POST, .handler = api_voice_record_post},
         {.uri = "/api/voice/stop", .method = HTTP_POST, .handler = api_voice_stop_post},

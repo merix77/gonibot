@@ -55,7 +55,7 @@ size_t mem_store_format_prompt(char *buf, size_t len);
 /* 목록 복사(최신순). out은 최대 max개, 복사한 건수를 돌려준다. 웹 API가 쓴다. */
 int mem_store_list(ari_mem_item_t *out, int max);
 
-/* gpt-4o-mini 응답에서 [MEM_SAVE: ...] / [MEM_DEL: ...] 태그를 찾아 실행하고 문자열에서 지운다.
+/* AI 두뇌(gpt-5.4-mini·Gemini) 응답에서 [MEM_SAVE: ...] / [MEM_DEL: ...] 태그를 찾아 실행하고 문자열에서 지운다.
  *  - [MEM_SAVE: 문장] → mem_store_add()
  *  - [MEM_DEL: 검색어] → mem_store_del_match()
  *  태그가 여러 개여도 모두 처리한다. 태그를 지우고 남은 문자열이 비면 짧은 안내 문장을 채운다.

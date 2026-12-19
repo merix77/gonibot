@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.9.3"
+#define FW_VERSION "0.9.4"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -113,19 +113,46 @@
 #define AUDIO_REC_MAX_SEC 10    /* 최대 녹음 길이 (약 10초, PSRAM 320KB) */
 #define VOICE_WAKE_REC_SEC 8    /* "아리야" 호출 후 명령 녹음 최대 길이 */
 
-/* v0.4.0 — OpenAI (키는 웹에서 입력해 NVS "oai_key"에만 저장. 저장소·코드에 절대 넣지 않는다) */
+/* v0.4.0 — OpenAI (키는 웹에서 입력해 NVS "oai_key"에만 저장. 저장소·코드에 절대 넣지 않는다)
+ * v0.9.4: 듣기 모델 whisper-1(2027-02-26 종료 예정) → gpt-transcribe. 응답은 기본 json({"text":...})이라
+ *         기존 파서 그대로 쓴다. gpt-transcribe는 language 대신 languages를 받으므로 language는 보내지 않고
+ *         prompt(한국어 힌트)로 언어를 잡는다. 말하기(TTS)는 tts-1 그대로 — v0.9.3 SD 캐시도 그대로 활용한다. */
 #define OAI_STT_URL   "https://api.openai.com/v1/audio/transcriptions"
 #define OAI_TTS_URL   "https://api.openai.com/v1/audio/speech"
-#define OAI_STT_MODEL "whisper-1"
+#define OAI_STT_MODEL "gpt-transcribe"
 #define OAI_TTS_MODEL "tts-1"
 #define OAI_TTS_VOICE "alloy"
 #define OAI_KEY_MAX   200
 
-/* v0.5.0 — 보드 내 즉석 음성 비서: "아리야" 호출 뒤 말한 내용을 gpt-4o-mini로 답하고 TTS로 읽어 준다.
- *  (정육 원가·마진 계산은 1근=600g, 판매가 기준 마진율 포함 — 시스템 프롬프트는 audio.c) */
+/* v0.5.0 — 보드 내 즉석 음성 비서: "아리야" 호출 뒤 말한 내용을 두뇌(LLM)로 답하고 TTS로 읽어 준다.
+ *  (정육 원가·마진 계산은 1근=600g, 판매가 기준 마진율 포함 — 시스템 프롬프트는 audio.c)
+ * v0.9.4: gpt-4o-mini(2027-01-14 종료 예정) → gpt-5.4-mini. 추론 모델이라
+ *  - temperature는 보내지 않고(미지원 위험), thinking은 reasoning_effort "none"으로 끈다.
+ *  - 상한은 max_tokens가 아니라 max_completion_tokens(추론 토큰 포함)를 쓴다. */
 #define OAI_CHAT_URL   "https://api.openai.com/v1/chat/completions"
-#define OAI_CHAT_MODEL "gpt-4o-mini"
-#define OAI_CHAT_MAX_TOKENS 240
+#define OAI_CHAT_MODEL "gpt-5.4-mini"
+#define AI_CHAT_TOKENS_OAI 400    /* gpt-5.4-mini max_completion_tokens (2~3문장 답변 + 여유) */
+
+/* v0.9.4 — AI 두뇌·듣기 엔진 선택 (main/ai_engine.c/.h)
+ *  - 두뇌: OpenAI gpt-5.4-mini(기본) 또는 Gemini 무료(gemini-helium, OpenAI 호환 엔드포인트).
+ *    Gemini는 2026-12-18 GA. 무료 티어 포함·reasoning_effort "minimal"(거의 끄기)까지 지원하고,
+ *    Gemini 3·4 모델은 thinking을 완전히 끌 수 없어 "minimal"로 둔다(입력은 무료 정책상 학습에 쓰일 수 있음).
+ *  - 듣기: OpenAI gpt-transcribe(기본) 또는 Groq whisper-large-v3-turbo(무료·초고속, groq_key 넣으면 자동).
+ *  - 말하기: OpenAI tts-1 그대로(oai_key 필요).
+ *  - Gemini 호출이 429·네트워크·키 오류로 실패하고 oai_key가 있으면 조용히 gpt-5.4-mini로 1회 폴백한다.
+ *  - 키는 전부 NVS에만 저장하고 웹에는 "설정됨 (끝 4자리)"만 보여 준다. */
+#define NVS_KEY_LLM_PROV  "llm_prov"   /* "openai" | "gemini" (없으면 gem_key 유무로 자동) */
+#define NVS_KEY_GEM_KEY   "gem_key"    /* Gemini API 키 (Google AI Studio) */
+#define NVS_KEY_GROQ_KEY  "groq_key"   /* Groq API 키 (선택 — 있으면 듣기를 Groq로) */
+#define NVS_KEY_LLM_MODEL "llm_model"  /* 모델 ID 직접 지정 (비어 있으면 provider 기본값) */
+#define AI_KEY_MAX   200
+#define AI_MODEL_MAX 64
+#define GEM_CHAT_URL   "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+#define GEM_CHAT_MODEL "gemini-helium"
+#define AI_CHAT_TOKENS_GEM 2048   /* thinking 몫까지 넉넉히 — 작으면 빈 문자열이 올 수 있다 */
+/* 듣기(Groq) — OpenAI 호환 /audio/transcriptions. 무료 티어에서도 whisper-large-v3-turbo를 쓸 수 있고 한국어가 좋다. */
+#define GROQ_STT_URL   "https://api.groq.com/openai/v1/audio/transcriptions"
+#define GROQ_STT_MODEL "whisper-large-v3-turbo"
 
 /* v0.4.0 — 음성메모 저장 (SPIFFS 파티션 "storage")
  * v0.4.8: SPIFFS에는 폴더(mkdir)가 없다(esp_spiffs의 mkdir는 ENOTSUP). 그래서 메모를

@@ -2,6 +2,7 @@
 
 공릉동 정육점 「제일축산」 카운터에서 쓰는 ESP32-S3 데스크 로봇 **고니봇**의 펌웨어입니다.
 
+**v0.9.4**는 AI 두뇌·귀를 최신 모델로 올린 버전입니다 — **`🧠 두뇌`** OpenAI `gpt-4o-mini` → **`gpt-5.4-mini`**(`max_completion_tokens` + `reasoning_effort:"none"`, temperature 미전송), **`Gemini 무료` `gemini-helium`** 선택(Google AI Studio 키만 넣으면 OpenAI 호환 엔드포인트 `/v1beta/openai/chat/completions`로 [PICKLE]/[MEM_SAVE]/[ALARM_…] 태그·64KB 시트 프롬프트 그대로, Gemini 실패 시 OpenAI로 1회 조용히 폴백), **`귀`** `whisper-1` → **`gpt-transcribe`**(+ Groq 키를 넣으면 무료 `whisper-large-v3-turbo`)**, 웹 「🧠 AI 엔진 설정」 카드**(두뇌 선택·Gemini/Groq 키·모델 ID 직접 지정, 키는 끝 4자리만), PIN 암호화 백업에 새 키 4종 추가(구 백업 하위 호환). 말하기는 `tts-1`·SD 캐시 그대로입니다. v0.9.3의 SD 6종·v0.9.2 장기 기억·v0.9.1 알람·v0.9.0 시트 JSON·v0.8.0 대화 개선은 그대로입니다.
 **v0.9.3**은 SD카드를 녹음기·타임머신·효과음 저장소·이사 디스크로 쓰는 버전입니다 — **`🎙️ 음성 녹음 메모`**(“아리야, 음성 메모” → 최대 120초 → `/sdcard/voice_memos/*.wav`, 웹 재생/다운로드/삭제), **`⚡ TTS 오프라인 캐시`**(같은 멘트는 API 없이 SD에서 재생, 240B 이하만·2000건/500MB 상한·통계/비우기), **`🕰️ 블랙박스 아카이브`**(날짜별 대화 `archive/chat/*.jsonl`·시세 `archive/prices/*.json`, “어제/지난주/12월 18일” 질문에 그날 기록 참고), **`🔔 커스텀 효과음·알람음`**(`/sdcard/sounds` WAV 업로드·슬롯 선택, 실패 시 v0.9.1 딩-동 2연속 폴백), **`🚚 SD 이사 프로필`**(`gonibot_profile.json` — 비민감 설정만, SD만 새 보드에 꽂으면 기억·음성메모·블랙박스·효과음·캐시는 그대로), **`🔐 PIN 암호화 백업`**(Wi-Fi·API 키를 PIN으로 PBKDF2-SHA256 20,000회 + AES-256-GCM → `gonibot_secrets.enc`, PIN 미저장). v0.9.2 장기 기억·v0.9.1 알람·v0.9.0 시트 JSON·v0.8.0 대화 개선은 그대로입니다.
 **v0.6.5**는 **보드 자체 알람·타이머**("아리야" → "9시 50분에 알람 맞춰줘" → 아리가 직접 저장하고 정각에 화면·소리로 울림)를 더한 버전입니다. v0.6.4의 **음성으로 오늘 브리핑 듣기(“아리야” → “브리핑”) · “아리야” 연속 대화**, v0.6.3의 **가운데 `PWR` 버튼 시계 복귀 · 호출 응답 “네, 주인님! 말씀하세요.” · KITT 스캐너 속도 고정 · mDNS `http://gonibot.local`**, v0.6.2의 **옆면 물리 버튼(`+/KEY`·`BOOT/-`) 볼륨 조절 + 화면 소리 크기 바(OSD) + AI 답변 소리 상향(×3.5)**, v0.6.1의 한글 폰트 2,350자 전체, v0.6.0의 **배지 직행([마감 체크] 버튼 제거) · 시계 터치로 눈 안 넘어감 · AXP2101 충전 전류 상향 · KITT 스캐너 좌우 끝까지 · 고니봇→피클 직접 명령(ntfy)**은 그대로입니다.
 
@@ -239,9 +240,10 @@ main/
   screen_rot.c/.h 화면 방향 0/90/180/270 (flush 픽셀 회전 + 터치 역변환) + 자동 회전 설정
   qmi8658.c/.h   QMI8658 가속도 최소 드라이버 (공유 I2C 버스, 0x6B)
   autorot.c/.h   가속도 기반 자동 회전 태스크 (200ms, 0.6초 유지)
-  audio.c/.h     ES8311 스피커/ES7210 마이크, WAV 버퍼 재생 + 소프트 게인(v0.6.2 ×3.5), 딩동, OpenAI TTS/Whisper STT, Chat(gpt-4o-mini) 즉석 답변, v0.6.0 ntfy 전송, v0.6.2 재생 중 볼륨 즉시 반영
+  audio.c/.h     ES8311 스피커/ES7210 마이크, WAV 버퍼 재생 + 소프트 게인(v0.6.2 ×3.5), 딩동, TTS(tts-1)/STT(gpt-transcribe·Groq), 두뇌별 요청·응답·폴백(v0.9.4, Gemini gemini-helium·gpt-5.4-mini), v0.6.0 ntfy 전송, v0.6.2 재생 중 볼륨 즉시 반영
   memo_store.c/.h SPIFFS /storage/memo_NNNN.wav 음성메모 저장·목록·읽기
   oai_key.c/.h   OpenAI API 키 NVS 보관 (코드/저장소에 넣지 않음)
+  ai_engine.c/.h v0.9.4 AI 두뇌·듣기 엔진 선택 — llm_prov/gem_key/groq_key/llm_model(NVS), 요청 JSON·STT multipart 머리말(순수 구간 = 호스트 시험), Gemini↔OpenAI 폴백
   voice.c/.h     녹음·STT·메모·브리핑·"아리야" 호출어 상태 머신, v0.6.2 물리 버튼 태스크(+/KEY GPIO18 · BOOT/- GPIO0 → 볼륨·길게 녹음), v0.6.3 PWR(GPIO16) 짧게 시계 복귀
   power.c/.h     AXP2101 배터리 + v0.6.0 충전 설정(입력 1000mA · 충전 800mA · chg_en) + v0.6.3 PWR short press 감지/클리어(INTSTS2 0x49 bit3)
   wifi_mgr.c/.h  Wi-Fi 3슬롯 + 스캔 자동 연결 / SoftAP 설정 모드 / v0.6.3 mDNS(gonibot.local)

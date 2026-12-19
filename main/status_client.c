@@ -389,7 +389,7 @@ void status_client_refresh_now(void)
  *    구 1.5KB 스키마(p·d·s 배열/딕셔너리)도 그대로 받아 준다.
  *  - 1차: GitHub Gist API(인증 불필요) 한 번으로 files["gonibot-prices.json"]["content"]를 꺼낸다
  *         — raw CDN 404·캐시 지연을 피한다. 2차 폴백: raw Gist URL 직접 GET (둘 다 PRICES_BODY_MAX=64KB 상한).
- *  - 받은 원문은 PSRAM 64KB 버퍼 2개(현재/수신)를 번갈아 쓰며, gpt-4o-mini 시스템 프롬프트에
+ *  - 받은 원문은 PSRAM 64KB 버퍼 2개(현재/수신)를 번갈아 쓰며, 두뇌(gpt-5.4-mini·Gemini) 시스템 프롬프트에
  *    원문 그대로 들어간다(audio.c). SD카드가 마운트돼 있으면 /sdcard/gonibot_prices.json에 백업한다. */
 static char *s_prices_cur = NULL; /* 최신 원문 (PSRAM 64KB) */
 static char *s_prices_new = NULL; /* 받는 중 버퍼 (PSRAM 64KB) */

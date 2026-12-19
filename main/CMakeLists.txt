@@ -27,6 +27,7 @@ idf_component_register(
         "sound_pack.c"
         "profile_store.c"
         "secrets_store.c"
+        "ai_engine.c"
         "oai_key.c"
         "voice.c"
         "closing.c"

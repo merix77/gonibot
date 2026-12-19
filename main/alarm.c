@@ -6,7 +6,7 @@
  *  - 상대 타이머: "10분" → now + 600초를 목표 epoch로 저장하고 timer_sec에 원래 초를 남긴다.
  *  - 울림: voice.c(음성 태스크)가 alarm_take_due()로 꺼내 소리·화면을 울리고, 버튼·터치·화면은
  *    alarm_ring_stop()으로 중단만 요청한다. 울린 일회성 알람은 alarm_ring_finish()에서 비활성화·저장한다.
- *  - gpt-4o-mini가 돌려준 태그([ALARM_SET] [ALARM_TIMER] [ALARM_LIST] [ALARM_CANCEL]) 해석·실행은
+ *  - AI 두뇌(gpt-5.4-mini·Gemini)가 돌려준 태그([ALARM_SET] [ALARM_TIMER] [ALARM_LIST] [ALARM_CANCEL]) 해석·실행은
  *    alarm_handle_tag()가 맡는다.
  *
  *  메모리: 상태는 static(약 392바이트 BSS). 이 모듈에는 LVGL·큰 버퍼가 없다. */
@@ -594,7 +594,7 @@ void alarm_describe(const alarm_slot_t *it, time_t now, char *out, size_t cap)
     }
 }
 
-/* ---------- gpt-4o-mini 태그 해석·실행 ---------- */
+/* ---------- AI 두뇌 태그 해석·실행 (v0.9.4: gpt-5.4-mini·Gemini 공통) ---------- */
 
 static void rappend(char *buf, size_t cap, const char *fmt, ...)
 {

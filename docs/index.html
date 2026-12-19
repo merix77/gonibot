@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.9.3</div>
+    <div class="tag" id="ver">v0.9.4</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,20 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.9.4 — AI 두뇌·듣기 최신 모델 (Gemini 무료 선택 · gpt-5.4-mini · gpt-transcribe · Groq)</h2>
+    <ul>
+      <li><b>두뇌 최신 모델</b>: 대화·계산을 하던 OpenAI <code>gpt-4o-mini</code>를 <b><code>gpt-5.4-mini</code></b>로 올렸습니다. 추론 모델이라 상한은 <code>max_completion_tokens</code>로 보내고 <code>reasoning_effort:"none"</code>으로 thinking을 꺼서 예전처럼 2~3문장으로 바로 답합니다(느려지거나 토큰만 먹는 일 방지).</li>
+      <li><b>Gemini 무료 선택</b>: Google AI Studio 키만 넣으면 두뇌를 <b><code>gemini-helium</code></b>(2026-12-18 GA, 무료 티어 포함)로 바꿀 수 있습니다. OpenAI 호환 엔드포인트(<code>/v1beta/openai/chat/completions</code>)를 써서 <code>[PICKLE]</code>·<code>[MEM_SAVE]</code>·<code>[ALARM_…]</code> 태그와 64KB 시트 프롬프트가 <b>그대로</b> 동작합니다. Gemini는 thinking을 완전히 끌 수 없어 <code>reasoning_effort:"minimal"</code>(거의 끄기)로 두고, 출력 상한을 2048토큰으로 넉넉히 잡아 빈 답이 오지 않게 했습니다.</li>
+      <li><b>자동 폴백</b>: Gemini가 한도(429)·네트워크·키 오류로 실패하면 <b>OpenAI 키가 있을 때 조용히 <code>gpt-5.4-mini</code>로 한 번 더</b> 답합니다. 모델 ID를 직접 넣어 <code>reasoning_effort</code>를 거부당하면(400) 그 파라미터 없이 한 번 재시도합니다.</li>
+      <li><b>듣기 최신 모델</b>: <code>whisper-1</code> → <b><code>gpt-transcribe</code></b>. 응답은 같은 <code>{"text":…}</code>라 기존 태그·메모·호출어 처리가 그대로입니다. Groq 키를 넣으면 <b><code>whisper-large-v3-turbo</code></b>(무료·초고속·한국어 우수)로 바뀌고, 그때만 <code>language=ko</code>를 보냅니다(gpt-transcribe는 <code>languages</code>만 받아 언어는 prompt 힌트로 잡습니다).</li>
+      <li><b>말하기는 그대로</b>: OpenAI <code>tts-1</code>과 v0.9.3 SD TTS 캐시를 그대로 씁니다. OpenAI 키 없이 Gemini·Groq만 넣으면 아리가 <b>답을 화면에만</b> 보여 줍니다(소리 없음).</li>
+      <li><b>웹 「🧠 AI 엔진 설정」 카드</b>: 두뇌 선택(자동/OpenAI/Gemini)·Gemini 키·Groq 키·모델 ID 직접 지정, 지금 조합 배지, 최근 호출 성공/실패/폴백 횟수. 키는 <b>끝 4자리만</b> 표시하고 <code>POST /api/ai</code>로 저장합니다.</li>
+      <li><b>PIN 암호화 백업 확장</b>: <code>gonibot_secrets.enc</code>에 gem_key·groq_key·llm_prov·llm_model을 더했습니다. 파일 형식(GBSEC1·ver 1)은 그대로라 <b>예전 v0.9.3 백업도 에러 없이 복원</b>됩니다(새 필드는 있을 때만 적용).</li>
+      <li>v0.9.3의 음성 메모·TTS 캐시·블랙박스·효과음·SD 이사·PIN 백업, v0.9.2 장기 기억, v0.9.1 알람, v0.9.0 시트 64KB, v0.8.0 대화 개선은 <b>손대지 않았습니다</b>.</li>
     </ul>
   </div>
 
@@ -331,7 +345,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.9.3 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.9.4 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

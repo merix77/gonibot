@@ -1,7 +1,7 @@
 /* 고니봇 음성 기능 — 녹음·STT·음성메모·브리핑 낭독·"아리야" 호출어
  * (v0.4.0 호출어 "고니야" → v0.4.10 "자비스" → v0.4.16 "아리야/아리아"로 교체
  *  v0.4.11: "차비스" 계열 인식 추가 + 집/가게 적응형 VAD 감도)
- * v0.5.0: "아리야" 호출 뒤 말한 질문은 즉석 음성 비서로 — Whisper STT → gpt-4o-mini 답변
+ * v0.5.0: "아리야" 호출 뒤 말한 질문은 즉석 음성 비서로 — STT(gpt-transcribe/Groq) → 두뇌(gpt-5.4-mini/Gemini) 답변
  *         (정육 원가·마진 계산 포함) → OpenAI TTS로 바로 들려주고, 화면에 들은 말·답 요약을 띄운다.
  *         메모·호출 응답 캐시 저장은 SD카드(/sdcard) 우선, 없으면 SPIFFS(/storage)로 폴백한다. */
 #include "voice.h"
@@ -25,6 +25,7 @@
 #include "nvs.h"
 
 #include "app_config.h"
+#include "ai_engine.h"
 #include "alarm.h"
 #include "audio.h"
 #include "memo_store.h"
@@ -390,8 +391,8 @@ bool voice_hotword_get(void)
 
 bool voice_hotword_set(bool on)
 {
-    if (on && !oai_key_is_set()) {
-        ESP_LOGW(TAG, "상시 호출어는 OpenAI 키를 입력한 뒤 켤 수 있습니다");
+    if (on && !ai_engine_stt_ready()) {
+        ESP_LOGW(TAG, "상시 호출어는 음성인식 키(OpenAI 또는 Groq)를 저장한 뒤 켤 수 있습니다");
         return false;
     }
     nvs_handle_t h;
@@ -817,7 +818,7 @@ static bool stt_is_prompt_echo(const char *text)
     return false;
 }
 
-/* v0.6.0: 고니봇 → 피클 직접 명령. gpt-4o-mini가 [PICKLE]로 분류하면 ntfy 토픽으로 원문을 보내고
+/* v0.6.0: 고니봇 → 피클 직접 명령. AI 두뇌가 [PICKLE]로 분류하면 ntfy 토픽으로 원문을 보내고
  *  "피클에 전달했어요!"를 TTS로 바로 들려준다. 토픽이 없으면 안내만 한다. */
 static void do_pickle_dispatch(const char *heard)
 {
@@ -867,7 +868,7 @@ static void do_pickle_dispatch(const char *heard)
 
 #define ALARM_TTS_TRIES_MAX 2 /* 알람 TTS 문장을 받지 못했을 때 다시 시도하는 최대 횟수 */
 
-/* v0.6.5: gpt-4o-mini가 [ALARM_SET]·[ALARM_TIMER]·[ALARM_LIST]·[ALARM_CANCEL] 태그로 답하면
+/* v0.6.5: AI 두뇌가 [ALARM_SET]·[ALARM_TIMER]·[ALARM_LIST]·[ALARM_CANCEL] 태그로 답하면
  * 피클(ntfy)로 보내지 않고 보드 안 알람 모듈(main/alarm.c)이 실행하고 TTS로 답한다.
  * 예: "네, 오전 9시 50분에 알람 맞출게요." */
 static void do_alarm_command(const char *heard, const char *tag)
@@ -1089,10 +1090,10 @@ static int alarm_voice_capture(void)
  *  2) 유효 발화가 있으면 Whisper STT로 바꿔 끄기 키워드(alarm_voice_stop_match)가 있으면
  *     alarm_ring_stop() + sd_log + 짧은 확인 비프 → true (울림 종료·화면 복귀).
  *  3) 말소리가 없거나 키워드가 아니면 남은 시간만큼 기존처럼 쉬고 false (다음 반복 계속).
- *  oai_key_is_set()이 꺼져 있으면 기존 alarm_wait_ms()로 안전 폴백. */
+ *  듣기 키(OpenAI 또는 Groq)가 없으면 기존 alarm_wait_ms()로 안전 폴백. */
 static bool alarm_wait_voice_or_stop(void)
 {
-    if (!oai_key_is_set() || s_rec_buf == NULL) {
+    if (!ai_engine_stt_ready() || s_rec_buf == NULL) {
         return alarm_wait_ms(ALARM_RING_WAIT_MS);
     }
     if (alarm_wait_ms(120)) {
@@ -1374,7 +1375,7 @@ static bool is_incomplete_utterance(const char *text)
  *  성공(이어 들음)이면 true, PWR 등으로 취소되면 *cancelled=true. */
 static bool relisten_append(char *text, size_t cap, bool *cancelled)
 {
-    if (s_rec_buf == NULL || !oai_key_is_set()) {
+    if (s_rec_buf == NULL || !ai_engine_stt_ready()) {
         return false;
     }
     ui_voice_listen(true, "계속 말씀하세요");
@@ -1570,7 +1571,7 @@ static void conv_history_reset(void)
 
 /* v0.6.4: 답변 TTS를 마친 뒤 후속 말을 자동으로 듣는 연속 대화 루프.
  *  turn은 지금까지 마친 턴 수(첫 질문을 마쳤으면 2턴째부터 듣는다). CONV_MAX_TURNS(8)턴에서 멈춘다.
- *  - 사용자가 이어서 말하면 맥락(audio.c 히스토리)을 그대로 이어 gpt-4o-mini 답변 + TTS.
+ *  - 사용자가 이어서 말하면 맥락(audio.c 히스토리)을 그대로 이어 두뇌 답변 + TTS.
  *  - 후속 대답이 [PICKLE]이면 ntfy로 전달하고 대화를 마친다.
  *  - 말이 없거나(무음·너무 작음·무음 환각) 종료 의사를 보이면 루프를 끝내고 탁상시계로 돌아간다.
  *  - 후속 청취 중 PWR 버튼이 눌리면 key_task가 s_conv_cancel을 세우고 ui_return_to_clock()을 부른다.
@@ -1620,7 +1621,7 @@ static void conversation_followup_loop(int turn)
         const size_t wav_len = 44 + (size_t)samples * 2;
         char text[MEMO_TEXT_MAX] = "";
         char err[128] = "";
-        if (!oai_key_is_set()) {
+        if (!ai_engine_stt_ready()) {
             ui_voice_listen_done(NULL, 800);
             return;
         }
@@ -1940,7 +1941,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
         return;
     }
 
-    if (oai_key_is_set()) {
+    if (ai_engine_stt_ready()) {
         st_set_state("transcribing", false);
         ui_voice_listen(true, "생각 중");
         ui_post_note("음성 변환 중");
@@ -1985,9 +1986,9 @@ static void do_record_cmd(int max_sec, bool from_wake)
     }
 
     /* v0.8.0: 말끝이 추임새·연결어로 끝난 미완성 문장이면 "계속 말씀하세요"로 최대 2번 이어 들어
-     * 앞 텍스트에 이어 붙인다. 이어 들은 결과는 한 문장처럼 gpt-4o-mini로 보낸다. */
+     * 앞 텍스트에 이어 붙인다. 이어 들은 결과는 한 문장처럼 두뇌로 보낸다. */
     bool relisten_cancelled = false;
-    if (from_wake && text[0] != '\0' && oai_key_is_set()) {
+    if (from_wake && text[0] != '\0' && ai_engine_stt_ready()) {
         relisten_if_incomplete(text, sizeof(text), &relisten_cancelled);
         if (relisten_cancelled) {
             ESP_LOGI(TAG, "이어 듣기 취소(PWR 등) → 대화 종료");
@@ -1995,7 +1996,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
         }
     }
 
-    /* v0.6.4: "아리야" 뒤 "브리핑"을 말하면(설정·변경 같은 다른 작업이 아니면) gpt-4o-mini나
+    /* v0.6.4: "아리야" 뒤 "브리핑"을 말하면(설정·변경 같은 다른 작업이 아니면) 두뇌나
      * 피클로 보내지 않고 바로 보드 안의 오늘 브리핑(briefing_text / briefing_audio_url)을 재생한다.
      * BRIEF_AUTOPLAY는 0 그대로다 — 새 브리핑이 와도 혼자 낭독하지 않고 이 음성 명령·웹 버튼으로만 듣는다. */
     if (from_wake && text[0] != '\0' && is_briefing_request(text)) {
@@ -2010,10 +2011,10 @@ static void do_record_cmd(int max_sec, bool from_wake)
     }
 
     /* v0.5.0: "아리야"로 깨어나 말한 질문은 즉석 음성 비서로 답한다.
-     *  STT 글 → OpenAI Chat(gpt-4o-mini, 정육 원가·마진 규칙) → 답을 화면에 띄우고 TTS로 스피커에 읽어 준다.
+     *  STT 글 → 두뇌(OpenAI gpt-5.4-mini 또는 Gemini, 정육 원가·마진 규칙) → 답을 화면에 띄우고 TTS로 스피커에 읽어 준다.
      *  (녹음은 지금처럼 메모로도 저장해 둔다)
      * v0.6.4: 최근 대화 맥락을 이어 답하고, 답변 뒤에는 후속 말을 자동으로 듣는 연속 대화 루프로 넘어간다. */
-    if (from_wake && text[0] != '\0' && oai_key_is_set()) {
+    if (from_wake && text[0] != '\0' && ai_engine_chat_ready()) {
         conv_history_prepare(); /* 3분 경과·명시적 종료면 히스토리 초기화 */
         char answer[512] = ""; /* v0.7.0: 320→512 — 2~3문장 데이터 답변 잘림 방지 */
         char aerr[128] = "";
@@ -2042,7 +2043,16 @@ static void do_record_cmd(int max_sec, bool from_wake)
             bool aborted = false;
             const bool spoke = speak_answer(answer, &aborted);
             st_set_state("idle", false);
-            if (!spoke) {
+            if (!spoke && !ai_engine_tts_ready()) {
+                /* v0.9.4: 두뇌·듣기는 Gemini/Groq(무료)로 돌려도 말하기는 OpenAI TTS라 키가 필요하다.
+                 *  말하기 키가 없으면 답을 화면에만 남기고 대화를 계속하지 않는다(조용히 사라지지 않게 6초 유지). */
+                st_set_error("말하기(TTS) 키가 없어 답을 화면에만 보여 줬어요");
+                ui_post_note("화면에만 표시 (OpenAI TTS 키 없음)");
+                ui_voice_qa(text, answer, 6000);
+                st_set_state("idle", false);
+                archive_chat_append(text, answer);
+                sd_log("답변 화면 표시(TTS 키 없음): \"%.70s\"", answer);
+            } else if (!spoke) {
                 st_set_error(audio_last_error());
                 ui_post_note("답변 소리 재생 실패");
                 ui_voice_qa(text, answer, 4000);
@@ -2221,7 +2231,7 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
     }
     st_set_state("hotword", false);
 
-    while (s_hotword && oai_key_is_set() && wifi_mgr_state() == WIFI_MGR_CONNECTED) {
+    while (s_hotword && ai_engine_stt_ready() && wifi_mgr_state() == WIFI_MGR_CONNECTED) {
         wake_cache_kick(); /* v0.4.8: "네, 말씀하세요" 응답 캐시가 없으면 준비해 둔다 */
         voice_msg_t m;
         if (xQueueReceive(s_q, &m, 0) == pdTRUE) {
@@ -2465,7 +2475,7 @@ static void voice_task(void *arg)
                 continue;
             }
         }
-        if (s_hotword && oai_key_is_set() && s_wake_buf != NULL && s_pre_ring != NULL &&
+        if (s_hotword && ai_engine_stt_ready() && s_wake_buf != NULL && s_pre_ring != NULL &&
             wifi_mgr_state() == WIFI_MGR_CONNECTED) {
             voice_msg_t pending;
             if (hotword_monitor_loop(&pending)) {
@@ -2723,7 +2733,7 @@ void voice_init(void)
                  (unsigned)rec_bytes, (unsigned)wake_bytes, (unsigned)ring_bytes);
     }
 
-    /* 상시 호출어 설정 복원 — OpenAI 키가 없으면 꺼 둔다 */
+    /* 상시 호출어 설정 복원 — 듣기 키(OpenAI 또는 Groq)가 없으면 꺼 둔다 */
     uint8_t hw = 0;
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
@@ -2732,7 +2742,7 @@ void voice_init(void)
         }
         nvs_close(h);
     }
-    s_hotword = (hw != 0) && oai_key_is_set();
+    s_hotword = (hw != 0) && ai_engine_stt_ready();
 
     /* v0.6.2: 물리 버튼 태스크 — 볼륨 변경 때 NVS "vol"을 쓰므로 스택을 내부 RAM에 둔다 (4KB). */
     if (xTaskCreate(key_task, "btn", 4096, NULL, 4, &s_key_task) != pdPASS) {
@@ -2744,8 +2754,10 @@ void voice_init(void)
         s_voice_task = NULL;
         return;
     }
-    ESP_LOGI(TAG, "음성 기능 시작 (볼륨 %d%%, OpenAI 키 %s, 상시 호출어 %s, 저장소 %s, 메모 %d개, 남은 공간 %uKB)",
-             audio_volume_get(), oai_key_is_set() ? "있음" : "없음", s_hotword ? "ON" : "OFF",
+    ESP_LOGI(TAG, "음성 기능 시작 (볼륨 %d%%, 두뇌 %s 키 %s, 듣기 키 %s, 상시 호출어 %s, 저장소 %s, 메모 %d개, 남은 공간 %uKB)",
+             audio_volume_get(), ai_prov_name(ai_engine_chat_provider()),
+             ai_engine_chat_ready() ? "있음" : "없음", ai_engine_stt_ready() ? "있음" : "없음",
+             s_hotword ? "ON" : "OFF",
              memo_store_on_sd() ? "SD카드" : "SPIFFS", memo_store_count(),
              (unsigned)(memo_store_free_bytes() / 1024));
     /* v0.4.8: "네, 말씀하세요!" 응답 캐시를 미리 준비해 둔다 (키·Wi-Fi가 준비된 뒤 동작) */

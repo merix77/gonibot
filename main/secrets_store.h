@@ -17,6 +17,8 @@
  *   - 평문 JSON은 메모리에서만 만들고 절대 SD·로그에 남기지 않는다.
  *   - 잘못된 PIN/변조는 GCM 태그 검증에서 거부되고 NVS 기존 값은 그대로 둔다.
  *   - PIN 5회 연속 실패하면 30초 동안 더 시도하지 않는다(무차별 대입 완화).
+ *   - v0.9.4: gem_key·groq_key·llm_prov·llm_model 필드를 더한다. 예전(v0.9.3) 백업에 그 필드가
+ *     없어도 에러 없이 기존 키만 복원한다(하위 호환, ver는 1 그대로).
  */
 
 #define SECS_FILE       "/sdcard/gonibot_secrets.enc"
@@ -31,7 +33,7 @@
 #define SECS_TAG_LEN    16
 #define SECS_KEY_LEN    32
 #define SECS_HEADER_LEN (SECS_MAGIC_LEN + 4 + SECS_SALT_LEN + SECS_IV_LEN + SECS_TAG_LEN) /* 56 */
-#define SECS_PLAIN_MAX  (4 * 1024)
+#define SECS_PLAIN_MAX  (6 * 1024) /* v0.9.4: Gemini·Groq 키와 두뇌 선택 필드 추가 (4KB → 6KB) */
 #define SECS_MAX_WIFI   3
 #define SECS_SSID_MAX   33
 #define SECS_PASS_MAX   65

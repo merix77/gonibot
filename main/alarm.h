@@ -51,7 +51,7 @@ bool alarm_ring_stop_requested(void);
 volatile bool *alarm_ring_stop_ptr(void); /* audio.c 재생 도중 즉시 중단 플래그용 */
 void alarm_ring_finish(int slot);      /* 울림 종료: 일회성 알람 비활성화 + NVS 저장 + 울림 상태 해제 */
 
-/* gpt-4o-mini가 돌려준 [ALARM_...] 태그를 실행하고 TTS로 읽을 답을 reply에 만든다 */
+/* AI 두뇌(gpt-5.4-mini·Gemini)가 돌려준 [ALARM_...] 태그를 실행하고 TTS로 읽을 답을 reply에 만든다 */
 bool alarm_handle_tag(const char *tag, time_t now, char *reply, size_t reply_len);
 
 /* 표시·발음 도우미 (KST) */

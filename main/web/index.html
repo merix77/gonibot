@@ -149,7 +149,7 @@
     <div class="row"><span>지금 쓰는 토픽</span><b id="ntfyCur" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
     <div class="muted" id="ntfyMsg" style="margin-top:8px">
       v0.6.0: “아리야”로 깨워 명령을 말했을 때 알람·세금계산서·납품·매출 기록·메일/시트 작업처럼 피클이 실행해야 할 일이면
-      gpt-4o-mini가 [PICKLE]로 골라 이 토픽으로 원문을 보내고 “피클에 전달했어요!”라고 답합니다.
+      AI 두뇌(gpt-5.4-mini 또는 Gemini)가 [PICKLE]로 골라 이 토픽으로 원문을 보내고 “피클에 전달했어요!”라고 답합니다.
     </div>
   </div>
 
@@ -367,7 +367,7 @@
     </div>
     <div class="muted" style="margin-top:8px">
       보드 위쪽 KEY3 버튼, 시계 화면의 [녹음] 버튼, 또는 이 버튼으로 16kHz WAV를 10초까지 녹음해 기기에 저장합니다.
-      OpenAI 키가 저장돼 있으면 Whisper로 글자로 바꿔 메모에 붙입니다.
+      음성인식 키(OpenAI gpt-transcribe 또는 Groq whisper-large-v3-turbo)가 있으면 글자로 바꿔 메모에 붙입니다.
     </div>
 
     <div style="height:14px"></div>
@@ -375,9 +375,9 @@
       <button class="mini" id="btnHotword">상시 호출어 "아리야": -</button>
     </div>
     <div class="muted" id="hotMsg" style="margin-top:8px">
-      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 Whisper로 확인해 "아리야"·"아리아"·"알리야"·"하리야"·"Aria"가 들어 있을 때만 큰 눈("네, 주인님! 말씀하세요.")으로 깨어나
-      "네, 주인님! 말씀하세요."라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. OpenAI 키가 필요하고 호출어 확인마다 API 사용료가 발생합니다.
-      v0.5.0부터는 "아리야" 호출 뒤 말한 질문을 gpt-4o-mini로 답해(정육 원가·마진 계산 포함, 1근=600g) TTS로 바로 들려주고 화면에 들은 말과 답 요약을 띄웁니다(녹음은 메모로도 저장).
+      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 음성인식(gpt-transcribe 또는 Groq)으로 확인해 "아리야"·"아리아"·"알리야"·"하리야"·"Aria"가 들어 있을 때만 큰 눈("네, 주인님! 말씀하세요.")으로 깨어나
+      "네, 주인님! 말씀하세요."라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. 음성인식 키(OpenAI gpt-transcribe 또는 Groq)가 필요하고 호출어 확인마다 API 사용료가 발생합니다(OpenAI는 유료, Groq는 무료 한도 안에서).
+      v0.5.0부터는 "아리야" 호출 뒤 말한 질문을 AI 두뇌(page 아래 🧠 AI 엔진 설정의 gpt-5.4-mini 또는 Gemini)로 답해(정육 원가·마진 계산 포함, 1근=600g) TTS로 바로 들려주고 화면에 들은 말과 답 요약을 띄웁니다(녹음은 메모로도 저장).
       v0.6.0부터 피클 실행이 필요한 명령은 [PICKLE]로 분류해 ntfy 토픽으로 전달하고 "피클에 전달했어요!"라고 답합니다.
       마이크 게인 33dB·발화 문턱은 바탕 소음에 맞춰 자동으로 오르내립니다(조용한 방은 민감하게, 시끄러운 가게는 높게). 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
     </div>
@@ -396,6 +396,53 @@
     <div id="memoList"><div class="muted">불러오는 중…</div></div>
     <div class="btns" style="margin-top:8px">
       <button class="mini" id="btnMemoRefresh">목록 새로고침</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>🧠 AI 엔진 설정</h2>
+    <div class="row"><span>지금 조합</span><b id="aiNow" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
+    <div class="row"><span>최근 호출</span><b id="aiStats" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
+    <div class="row"><span>Gemini 키</span><b id="aiGemState" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
+    <div class="row"><span>Groq 키</span><b id="aiGroqState" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
+
+    <div class="muted" style="margin:14px 0 6px">두뇌(대화·계산) — Gemini 무료는 Google AI Studio 키만 있으면 됩니다.</div>
+    <select id="aiProv">
+      <option value="">자동 (키에 맞춰)</option>
+      <option value="openai">OpenAI · gpt-5.4-mini</option>
+      <option value="gemini">Gemini 무료 · gemini-helium</option>
+    </select>
+    <div class="btns"><button class="mini primary" id="btnAiProvSave">두뇌 저장</button></div>
+    <div class="muted" id="aiProvMsg" style="margin-top:6px">-</div>
+
+    <div class="muted" style="margin:14px 0 6px">Gemini API 키 — 저장하면 웹에는 <b>끝 4자리</b>만 보입니다.</div>
+    <input type="password" id="aiGemKey" placeholder="AIza... (비워 두고 저장하면 삭제)" autocomplete="off">
+    <div class="btns">
+      <button class="mini primary" id="btnAiGemSave">Gemini 키 저장</button>
+      <button class="mini danger" id="btnAiGemClear">키 삭제</button>
+    </div>
+    <div class="muted" id="aiGemMsg" style="margin-top:6px">-</div>
+
+    <div class="muted" style="margin:14px 0 6px">Groq API 키 (선택) — 넣으면 듣기를 무료 초고속 whisper-large-v3-turbo로 바꿉니다.</div>
+    <input type="password" id="aiGroqKey" placeholder="gsk_... (비워 두고 저장하면 삭제)" autocomplete="off">
+    <div class="btns">
+      <button class="mini primary" id="btnAiGroqSave">Groq 키 저장</button>
+      <button class="mini danger" id="btnAiGroqClear">키 삭제</button>
+    </div>
+    <div class="muted" id="aiGroqMsg" style="margin-top:6px">-</div>
+
+    <div class="muted" style="margin:14px 0 6px">모델 직접 지정 (선택) — 비우면 위 두뇌의 기본 모델을 씁니다.</div>
+    <input type="text" id="aiModel" placeholder="예: gemini-helium" autocomplete="off">
+    <div class="btns">
+      <button class="mini primary" id="btnAiModelSave">모델 저장</button>
+      <button class="mini" id="btnAiModelClear">기본 모델로</button>
+    </div>
+    <div class="muted" id="aiModelMsg" style="margin-top:6px">-</div>
+
+    <div class="muted" style="margin-top:12px">
+      v0.9.4: 두뇌를 <b>OpenAI gpt-5.4-mini</b> 또는 <b>Gemini 무료(gemini-helium)</b>로, 듣기를 <b>OpenAI gpt-transcribe</b> 또는
+      <b>Groq whisper-large-v3-turbo</b>로 바꿉니다. Gemini가 한도(429)·네트워크·키 오류로 실패하면 OpenAI 키가 있을 때 조용히 gpt-5.4-mini로 한 번 더 시도합니다.
+      말하기(TTS)는 지금처럼 OpenAI tts-1이라 OpenAI 키가 필요합니다(같은 멘트는 SD 캐시로 다시 재생). Gemini 무료 티어는 Google이 입력·응답을 제품 개선에 쓸 수 있습니다.
     </div>
   </div>
 
@@ -643,8 +690,29 @@ function renderVoice(i){
   hb.textContent = '상시 호출어 "아리야": ' + (i.hotword ? 'ON' : 'OFF');
   hb.classList.toggle('primary', !!i.hotword);
   setText($('#keyMsg'), i.oai_key_set
-      ? '키 저장됨 — 음성 변환(STT)·브리핑 TTS·상시 호출어를 쓸 수 있습니다.'
-      : '키 없음 — 녹음/재생은 되고, 글자 변환·TTS·호출어는 OpenAI 키가 필요합니다.');
+      ? '키 저장됨 — 브리핑·답변 TTS와 OpenAI 모델을 쓸 수 있습니다.'
+      : '키 없음 — 녹음/재생은 되고, TTS는 OpenAI 키가 필요합니다. 글자 변환은 Groq 키로도 됩니다.');
+
+  /* v0.9.4: AI 두뇌·듣기·말하기 조합 */
+  if (i.ai) {
+    const a = i.ai;
+    const brain = (a.prov === 'gemini' ? 'Gemini 무료 (' : 'OpenAI (') + a.model + ')';
+    const ear = a.stt_prov === 'groq' ? 'Groq 무료 (' + a.stt_model + ')' : 'OpenAI (' + a.stt_model + ')';
+    const mouth = a.tts_ready ? 'OpenAI TTS (' + a.tts_model + ')' : '없음 (OpenAI 키 필요)';
+    setText($('#aiNow'), '두뇌: ' + brain + ' · 듣기: ' + ear + ' · 말하기: ' + mouth);
+    setText($('#aiStats'), '성공 ' + (a.chat_ok || 0) + ' · 실패 ' + (a.chat_fail || 0) + ' · 폴백 성공 ' + (a.fallback_ok || 0));
+    setText($('#aiGemState'), a.gem_set ? '저장됨 (끝 ' + (a.gem_tail || '----') + ')' : '없음');
+    setText($('#aiGroqState'), a.groq_set ? '저장됨 (끝 ' + (a.groq_tail || '----') + ')' : '없음 — OpenAI로 듣습니다');
+    /* 서버 값이 바뀔 때만 다시 채운다 — 0.8초마다 덮어써 사용자가 고른 값·입력 중인 값을 지우지 않게 */
+    if (aiProvSeen !== (a.prov_raw || '')) {
+      aiProvSeen = a.prov_raw || '';
+      if (document.activeElement !== $('#aiProv')) $('#aiProv').value = aiProvSeen;
+    }
+    if (aiModelSeen !== (a.model_override || '')) {
+      aiModelSeen = a.model_override || '';
+      if (document.activeElement !== $('#aiModel')) $('#aiModel').value = aiModelSeen;
+    }
+  }
 
   if (document.activeElement !== $('#volRange')) $('#volRange').value = i.vol || 0;
   setText($('#volVal'), (i.vol != null ? i.vol : '-') + '%');
@@ -1363,6 +1431,50 @@ $('#btnKeyClear').onclick = async () => {
   }catch(e){ setText($('#keyMsg'), '요청 실패'); }
 };
 $('#btnMemoRefresh').onclick = () => { memosSig = ''; loadMemos(); };
+
+/* ================= v0.9.4 AI 엔진 ================= */
+let aiProvSeen = null, aiModelSeen = null; /* renderInfo가 마지막으로 채운 서버 값 */
+async function postAi(payload, msgEl, okText){
+  try{
+    const r = await fetch('/api/ai', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+    const j = await r.json().catch(()=>({}));
+    if (r.ok && j.ok){ setText(msgEl, okText); refresh(); return true; }
+    setText(msgEl, '실패: ' + (j.error || ('HTTP ' + r.status)));
+    return false;
+  }catch(e){ setText(msgEl, '요청 실패'); return false; }
+}
+$('#btnAiProvSave').onclick = async () => {
+  const prov = $('#aiProv').value || '';
+  await postAi({prov}, $('#aiProvMsg'),
+    prov === '' ? '두뇌를 자동으로 두었습니다 (Gemini 키가 있으면 Gemini, 없으면 OpenAI).'
+                : '두뇌를 ' + (prov === 'gemini' ? 'Gemini 무료' : 'OpenAI gpt-5.4-mini') + '로 바꿨습니다.');
+};
+$('#btnAiGemSave').onclick = async () => {
+  const key = ($('#aiGemKey').value || '').trim();
+  if (!key){ setText($('#aiGemMsg'), '키를 입력하세요. (지우려면 [키 삭제])'); return; }
+  if (await postAi({gem_key: key}, $('#aiGemMsg'), 'Gemini 키를 기기에 저장했습니다. 웹에는 다시 보이지 않습니다.')) $('#aiGemKey').value = '';
+};
+$('#btnAiGemClear').onclick = async () => {
+  if (!confirm('기기에 저장된 Gemini API 키를 지울까요?')) return;
+  await postAi({gem_key: ''}, $('#aiGemMsg'), 'Gemini 키를 삭제했습니다.');
+};
+$('#btnAiGroqSave').onclick = async () => {
+  const key = ($('#aiGroqKey').value || '').trim();
+  if (!key){ setText($('#aiGroqMsg'), '키를 입력하세요. (지우려면 [키 삭제])'); return; }
+  if (await postAi({groq_key: key}, $('#aiGroqMsg'), 'Groq 키를 저장했습니다 — 이제 듣기를 whisper-large-v3-turbo로 합니다.')) $('#aiGroqKey').value = '';
+};
+$('#btnAiGroqClear').onclick = async () => {
+  if (!confirm('기기에 저장된 Groq API 키를 지울까요? 듣기가 OpenAI gpt-transcribe로 돌아갑니다.')) return;
+  await postAi({groq_key: ''}, $('#aiGroqMsg'), 'Groq 키를 삭제했습니다.');
+};
+$('#btnAiModelSave').onclick = async () => {
+  const model = ($('#aiModel').value || '').trim();
+  if (!model){ setText($('#aiModelMsg'), '모델 ID를 입력하세요. (기본값은 [기본 모델로])'); return; }
+  await postAi({model}, $('#aiModelMsg'), '모델을 ' + model + '(으)로 지정했습니다.');
+};
+$('#btnAiModelClear').onclick = async () => {
+  await postAi({model: ''}, $('#aiModelMsg'), '기본 모델로 되돌렸습니다.');
+};
 
 /* ================= v0.9.3 ================= */
 function fmtKb(n){

@@ -950,7 +950,7 @@ size_t mem_store_format_prompt(char *buf, size_t len)
     return strlen(buf);
 }
 
-/* ---------- gpt-4o-mini 응답 태그 처리 ---------- */
+/* ---------- AI 두뇌 응답 태그 처리 (v0.9.4) ---------- */
 
 /* p가 "MEM_SAVE" 또는 "MEM_DEL"로 시작하는지(대소문자 무시). 맞으면 kind(0=SAVE,1=DEL)와 끝 포인터 */
 static bool tag_name_at(const char *p, const char **after, int *kind)

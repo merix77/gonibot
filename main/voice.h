@@ -26,7 +26,7 @@ typedef struct {
     bool oai_key_set;
     int last_memo_id;
     char last_text[MEMO_TEXT_MAX];  /* 마지막 STT 결과 */
-    char last_answer[512];          /* v0.5.0: 즉석 음성 비서(gpt-4o-mini) 마지막 답변 (v0.7.0: 320→512 — 2~3문장 답변 잘림 방지) */
+    char last_answer[512];          /* v0.5.0: 즉석 음성 비서(gpt-5.4-mini/Gemini) 마지막 답변 (v0.7.0: 320→512 — 2~3문장 답변 잘림 방지) */
     char last_error[128];
     /* v0.4.7 진단 — 마이크가 소리를 실제로 얼마 크기로 듣는지 (/api/info, /api/voice/status) */
     int mic_rms;                    /* 최근 30ms 프레임 RMS */
