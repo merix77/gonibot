@@ -451,6 +451,13 @@ static void ai_status_json(cJSON *o)
         ai_engine_tail4(keybuf, tail, sizeof(tail));
         memset(keybuf, 0, sizeof(keybuf));
     }
+    char groq_tail[8];
+    snprintf(groq_tail, sizeof(groq_tail), "%s", tail);
+    tail[0] = '\0';
+    if (ai_engine_get_tavily_key(keybuf, sizeof(keybuf))) {
+        ai_engine_tail4(keybuf, tail, sizeof(tail));
+        memset(keybuf, 0, sizeof(keybuf));
+    }
 
     ai_stats_t st;
     ai_engine_stats(&st);
@@ -464,7 +471,10 @@ static void ai_status_json(cJSON *o)
     cJSON_AddBoolToObject(a, "gem_set", ai_engine_gem_set());
     cJSON_AddStringToObject(a, "gem_tail", gem_tail);
     cJSON_AddBoolToObject(a, "groq_set", ai_engine_groq_set());
-    cJSON_AddStringToObject(a, "groq_tail", tail);
+    cJSON_AddStringToObject(a, "groq_tail", groq_tail);
+    /* v0.9.6: Tavily 검색 키 (무료 월 1,000건, 선택) */
+    cJSON_AddBoolToObject(a, "tavily_set", ai_engine_tavily_set());
+    cJSON_AddStringToObject(a, "tavily_tail", tail);
     cJSON_AddStringToObject(a, "stt_prov", sc.groq ? "groq" : "openai");
     cJSON_AddStringToObject(a, "stt_model", sc.model);
     cJSON_AddStringToObject(a, "tts_model", OAI_TTS_MODEL);
@@ -491,6 +501,11 @@ static void ai_status_json(cJSON *o)
     cJSON_AddNumberToObject(a, "last_chat_ms", (double)st.last_chat_ms);
     cJSON_AddStringToObject(a, "last_chat_stage", st.last_chat_stage);
     cJSON_AddStringToObject(a, "ground_state", st.ground_state[0] != '\0' ? st.ground_state : "try");
+    /* v0.9.6: Tavily 실시간 검색 — 마지막 질문에서 사용 여부·성공·줄 수·소요 ms */
+    cJSON_AddBoolToObject(a, "last_tavily_used", st.last_tavily_used);
+    cJSON_AddBoolToObject(a, "last_tavily_ok", st.last_tavily_ok);
+    cJSON_AddNumberToObject(a, "last_tavily_hits", st.last_tavily_hits);
+    cJSON_AddNumberToObject(a, "last_tavily_ms", (double)st.last_tavily_ms);
     {
         uint32_t tts_ms = 0;
         bool tts_cache = false;
@@ -504,7 +519,7 @@ static void ai_status_json(cJSON *o)
  *  없는 필드는 그대로 두고, 빈 문자열은 자동/삭제로 되돌린다. 키 값은 응답·로그에 남기지 않는다. */
 static esp_err_t api_ai_post(httpd_req_t *req)
 {
-    char body[768];
+    char body[1024];
     if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
         return send_err(req, "bad length");
     }
@@ -529,6 +544,11 @@ static esp_err_t api_ai_post(httpd_req_t *req)
     if (cJSON_IsString(jgroq) && jgroq->valuestring != NULL && !ai_engine_set_groq_key(jgroq->valuestring)) {
         ok = false;
         snprintf(msg, sizeof(msg), "Groq 키 형식이 올바르지 않습니다 (20~200자)");
+    }
+    const cJSON *jtav = cJSON_GetObjectItemCaseSensitive(root, "tavily_key");
+    if (cJSON_IsString(jtav) && jtav->valuestring != NULL && !ai_engine_set_tavily_key(jtav->valuestring)) {
+        ok = false;
+        snprintf(msg, sizeof(msg), "Tavily 키 형식이 올바르지 않습니다 (20~200자)");
     }
     const cJSON *jmodel = cJSON_GetObjectItemCaseSensitive(root, "model");
     if (cJSON_IsString(jmodel) && jmodel->valuestring != NULL && !ai_engine_set_model(jmodel->valuestring)) {
@@ -560,8 +580,8 @@ static cJSON *sd_to_json(void)
     cJSON_AddNumberToObject(sd, "err_code", memo_store_sd_error_code());
     cJSON_AddNumberToObject(sd, "errno", memo_store_sd_errno());
     cJSON_AddStringToObject(sd, "err_hint", memo_store_sd_error_hint());
-    cJSON_AddNumberToObject(sd, "total_kb", (double)(memo_store_total_bytes() / 1024));
-    cJSON_AddNumberToObject(sd, "free_kb", (double)(memo_store_free_bytes() / 1024));
+    cJSON_AddNumberToObject(sd, "total_kb", (double)memo_kb_of(memo_store_total_bytes())); /* v0.9.6: uint64_t KB */
+    cJSON_AddNumberToObject(sd, "free_kb", (double)memo_kb_of(memo_store_free_bytes()));
     cJSON_AddBoolToObject(sd, "alarm_sound", sd_alarm_sound_exists());
     cJSON_AddNumberToObject(sd, "alarm_sound_size", (double)sd_alarm_sound_size());
     cJSON_AddBoolToObject(sd, "bg_exists", sd_bg_exists());
@@ -1241,8 +1261,8 @@ static esp_err_t api_memos_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "storage",
                             !memo_store_mounted() ? "none" : (memo_store_on_sd() ? "sdcard" : "spiffs"));
     cJSON_AddStringToObject(o, "root", memo_store_root());
-    cJSON_AddNumberToObject(o, "free_kb", (double)(memo_store_free_bytes() / 1024));
-    cJSON_AddNumberToObject(o, "total_kb", (double)(memo_store_total_bytes() / 1024));
+    cJSON_AddNumberToObject(o, "free_kb", (double)memo_kb_of(memo_store_free_bytes()));
+    cJSON_AddNumberToObject(o, "total_kb", (double)memo_kb_of(memo_store_total_bytes()));
     cJSON_AddStringToObject(o, "last_error", memo_store_last_error());
     /* v0.6.6: SD카드에 1000건까지 쌓여도 웹 목록은 최신 MEMO_WEB_LIST_MAX(30)건만 보여 준다 */
     cJSON_AddStringToObject(o, "sd_error", memo_store_sd_error_name());
@@ -1820,7 +1840,7 @@ static esp_err_t api_vmemos_get(httpd_req_t *req)
     cJSON_AddBoolToObject(o, "on_sd", memo_store_on_sd());
     cJSON_AddStringToObject(o, "dir", vm_dir());
     cJSON_AddNumberToObject(o, "count", vm_count());
-    cJSON_AddNumberToObject(o, "free_kb", (double)(memo_store_free_bytes() / 1024));
+    cJSON_AddNumberToObject(o, "free_kb", (double)memo_kb_of(memo_store_free_bytes()));
     cJSON_AddBoolToObject(o, "recording", vm_rec_active());
     cJSON_AddNumberToObject(o, "rec_ms", (double)vm_rec_elapsed_ms());
     cJSON_AddStringToObject(o, "last_error", vm_last_error());

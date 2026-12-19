@@ -59,8 +59,14 @@ bool snd_select(snd_slot_t slot, const char *name);
 /* 지금 선택된 파일 이름 (없거나 기본음이면 "") */
 const char *snd_selected(snd_slot_t slot);
 
-/* 슬롯 소리 재생. 파일이 없거나 실패하면 false — 부르는 쪽이 기본음으로 폴백한다 */
+/* 슬롯 소리 재생. 파일이 없거나 실패하면 false — 부르는 쪽이 기본음으로 폴백한다
+ *  v0.9.6: 슬롯을 고르지 않았으면 /sdcard/sounds/wake.wav (호출) · alarm.wav (알람) 파일도 찾는다. */
 bool snd_play(snd_slot_t slot);
+
+/* v0.9.6: 부팅 때 1회 — /sdcard/sounds 에 내장 전환 차임 wake.wav·think.wav·reply.wav 가 없으면
+ *  audio_write_cue_wav()로 같은 소리의 WAV를 만들어 둔다(이미 있는 파일은 덮지 않는다).
+ *  이후 PC·웹에서 파일을 바꾸거나 지우면 SD 파일 우선, 없으면 내장 차임으로 폴백한다. */
+void snd_seed_defaults(void);
 
 bool snd_delete(const char *name);
 

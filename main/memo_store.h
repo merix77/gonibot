@@ -48,10 +48,16 @@ bool memo_store_path(int id, const char *ext, char *out, size_t out_len);
  *  아직 마운트 전이면 마운트를 시도하고, 실패하면 /storage 경로를 돌려준다. */
 bool memo_store_cache_path(const char *name, char *out, size_t out_len);
 
-/* v0.4.8 진단 — 마지막 저장 실패 사유, 저장소 전체/남은 바이트 (/api/info·웹에 표시) */
+/* v0.4.8 진단 — 마지막 저장 실패 사유, 저장소 전체/남은 바이트 (/api/info·웹에 표시)
+ * v0.9.6: 반환형을 size_t(ESP32 32bit) → uint64_t로 고친다. 128GB SD카드의 실제 용량
+ *  (119.1GB = 127,865,454,592B)이 32bit size_t로 잘려 3.1GB로 표시되던 문제. */
 const char *memo_store_last_error(void);
-size_t memo_store_free_bytes(void);
-size_t memo_store_total_bytes(void);
+uint64_t memo_store_free_bytes(void);
+uint64_t memo_store_total_bytes(void);
+
+/* v0.9.6: 바이트 → KB/MB 변환 (uint64_t 유지 — 32bit로 잘리지 않는다. 호스트 단위 시험 대상) */
+uint64_t memo_kb_of(uint64_t bytes);
+uint32_t memo_kb_u32(uint64_t bytes); /* 32bit 표시 필드용 — 넘치면 UINT32_MAX로 포화 */
 
 /* v0.6.6: SD카드 마운트 진단 — 실패한 esp_err_t 이름("ESP_FAIL" 등), 코드, errno, 원인 힌트.
  *  마운트에 성공했으면 이름은 빈 문자열, 힌트는 "정상 (SD카드 마운트됨)". */

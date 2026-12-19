@@ -144,6 +144,7 @@
 #define NVS_KEY_LLM_PROV  "llm_prov"   /* "openai" | "gemini" (없으면 gem_key 유무로 자동) */
 #define NVS_KEY_GEM_KEY   "gem_key"    /* Gemini API 키 (Google AI Studio) */
 #define NVS_KEY_GROQ_KEY  "groq_key"   /* Groq API 키 (선택 — 있으면 듣기를 Groq로) */
+#define NVS_KEY_TAVILY_KEY "tavily_key" /* v0.9.6: Tavily 검색 API 키 (무료 월 1,000건, 선택) */
 #define NVS_KEY_LLM_MODEL "llm_model"  /* 모델 ID 직접 지정 (비어 있으면 provider 기본값) */
 #define AI_KEY_MAX   200
 #define AI_MODEL_MAX 64
@@ -157,6 +158,12 @@
 /* 듣기(Groq) — OpenAI 호환 /audio/transcriptions. 무료 티어에서도 whisper-large-v3-turbo를 쓸 수 있고 한국어가 좋다. */
 #define GROQ_STT_URL   "https://api.groq.com/openai/v1/audio/transcriptions"
 #define GROQ_STT_MODEL "whisper-large-v3-turbo"
+/* v0.9.6: Tavily 무료 실시간 검색 (월 1,000건, 카드 불필요) — POST /search.
+ *  무료 Gemini(gemini-helium)는 google_search 그라운딩이 막혀 있어, 실시간 질문만 Tavily로 찾아
+ *  요약·스니펫 3줄을 시스템 프롬프트에 붙인 뒤 평소 두뇌(Gemini/OpenAI)로 답한다.
+ *  키가 없거나 실패·타임아웃이면 기존 대화 경로를 그대로 탄다(대화를 막지 않는다). */
+#define TAVILY_URL     "https://api.tavily.com/search"
+#define TAVILY_TIMEOUT_MS 9000
 
 /* v0.4.0 — 음성메모 저장 (SPIFFS 파티션 "storage")
  * v0.4.8: SPIFFS에는 폴더(mkdir)가 없다(esp_spiffs의 mkdir는 ENOTSUP). 그래서 메모를

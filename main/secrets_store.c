@@ -290,11 +290,14 @@ typedef struct {
     /* v0.9.4 — AI 두뇌·듣기 키와 선택 (예전 백업 파일에는 없어도 그대로 동작한다) */
     char gem_key[AI_KEY_MAX + 1];
     char groq_key[AI_KEY_MAX + 1];
+    /* v0.9.6: Tavily 검색 키 — 예전(v0.9.3/v0.9.4) 백업에는 없어도 그대로 동작한다 */
+    char tavily_key[AI_KEY_MAX + 1];
     char llm_prov[16];
     char llm_model[AI_MODEL_MAX];
     /* v0.9.4: 새 필드가 백업 JSON에 있었는지 (예전 백업에는 없어 NVS를 건드리지 않는다) */
     bool has_gem;
     bool has_groq;
+    bool has_tavily;
     bool has_prov;
     bool has_model;
 } secs_data_t;
@@ -322,6 +325,7 @@ static size_t build_plain(const secs_data_t *d, char *out, size_t cap)
     char et[200];
     char eg[420];
     char er[420];
+    char ev[420];
     char ep[24];
     char em[140];
     secs_json_escape(eo, sizeof(eo), d->oai_key);
@@ -329,16 +333,19 @@ static size_t build_plain(const secs_data_t *d, char *out, size_t cap)
     secs_json_escape(et, sizeof(et), d->ntfy_topic);
     secs_json_escape(eg, sizeof(eg), d->gem_key);
     secs_json_escape(er, sizeof(er), d->groq_key);
+    secs_json_escape(ev, sizeof(ev), d->tavily_key);
     secs_json_escape(ep, sizeof(ep), d->llm_prov);
     secs_json_escape(em, sizeof(em), d->llm_model);
     size_t o = 0;
     /* v0.9.4: ver는 1 그대로 — gem_key·groq_key·llm_prov·llm_model은 추가 필드라
-     *  예전(v0.9.3) 백업 파일과 v0.9.3 펌웨어가 이 파일을 읽어도 문제가 없다. */
+     *  예전(v0.9.3) 백업 파일과 v0.9.3 펌웨어가 이 파일을 읽어도 문제가 없다.
+     * v0.9.6: tavily_key 추가 — 역시 ver 1 그대로(예전 백업에는 없어 has_tavily=false). */
     int n = snprintf(out, cap,
                      "{\"ver\":1,\"oai_key\":\"%s\",\"st_url\":\"%s\",\"ntfy_topic\":\"%s\","
-                     "\"gem_key\":\"%s\",\"groq_key\":\"%s\",\"llm_prov\":\"%s\",\"llm_model\":\"%s\","
+                     "\"gem_key\":\"%s\",\"groq_key\":\"%s\",\"tavily_key\":\"%s\","
+                     "\"llm_prov\":\"%s\",\"llm_model\":\"%s\","
                      "\"wifi\":[",
-                     eo, eu, et, eg, er, ep, em);
+                     eo, eu, et, eg, er, ev, ep, em);
     if (n <= 0 || (size_t)n >= cap) {
         return 0;
     }
@@ -380,6 +387,7 @@ bool secs_parse_plain(const char *json, secs_data_t *d)
     secs_json_str(json, "ntfy_topic", d->ntfy_topic, sizeof(d->ntfy_topic));
     d->has_gem = secs_json_str(json, "gem_key", d->gem_key, sizeof(d->gem_key));
     d->has_groq = secs_json_str(json, "groq_key", d->groq_key, sizeof(d->groq_key));
+    d->has_tavily = secs_json_str(json, "tavily_key", d->tavily_key, sizeof(d->tavily_key));
     d->has_prov = secs_json_str(json, "llm_prov", d->llm_prov, sizeof(d->llm_prov));
     d->has_model = secs_json_str(json, "llm_model", d->llm_model, sizeof(d->llm_model));
 
@@ -551,6 +559,10 @@ static void gather(secs_data_t *d)
     if (!ai_engine_get_groq_key(d->groq_key, sizeof(d->groq_key))) {
         d->groq_key[0] = '\0';
     }
+    /* v0.9.6: Tavily 검색 키 (없으면 빈 문자열) */
+    if (!ai_engine_get_tavily_key(d->tavily_key, sizeof(d->tavily_key))) {
+        d->tavily_key[0] = '\0';
+    }
     ai_engine_get_provider_raw(d->llm_prov, sizeof(d->llm_prov));
     ai_engine_get_model(d->llm_model, sizeof(d->llm_model));
 }
@@ -596,16 +608,20 @@ static bool apply_plain(const char *json)
     if (d.has_groq) {
         ai_engine_set_groq_key(d.groq_key);
     }
+    if (d.has_tavily) {
+        ai_engine_set_tavily_key(d.tavily_key);
+    }
     if (d.has_prov) {
         ai_engine_set_provider(d.llm_prov);
     }
     if (d.has_model) {
         ai_engine_set_model(d.llm_model);
     }
-    ESP_LOGI(TAG, "암호화 백업 복원: Wi-Fi %d개 · OpenAI 키 %s · 상태 URL %s · ntfy %s · Gemini 키 %s · Groq 키 %s · 두뇌 %s",
+    ESP_LOGI(TAG, "암호화 백업 복원: Wi-Fi %d개 · OpenAI 키 %s · 상태 URL %s · ntfy %s · Gemini 키 %s · Groq 키 %s · Tavily 키 %s · 두뇌 %s",
              restored_wifi, d.oai_key[0] ? "있음" : "없음", d.st_url[0] ? "있음" : "없음",
              d.ntfy_topic[0] ? "있음" : "없음", d.gem_key[0] ? "있음" : "없음",
-             d.groq_key[0] ? "있음" : "없음", d.llm_prov[0] ? d.llm_prov : "자동");
+             d.groq_key[0] ? "있음" : "없음", d.tavily_key[0] ? "있음" : "없음",
+             d.llm_prov[0] ? d.llm_prov : "자동");
     sd_log("SEC", "암호화 백업 복원: Wi-Fi %d개 (API 키·URL·토픽은 값을 남기지 않음)", restored_wifi);
     secure_zero(&d, sizeof(d));
     return true;

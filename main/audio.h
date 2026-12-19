@@ -27,6 +27,16 @@ void audio_play_abort_set(volatile bool *flag);
 
 /* 효과음 — 16kHz 16bit mono PCM을 직접 만들어 ES8311로 재생 */
 bool audio_play_dingdong(void); /* 딩(1318Hz) → 동(1046Hz) */
+/* v0.9.6: 효과음 3종 세트 — ① 호출어 확인음(상승 2음 D5→A5, SD 커스텀 호출음이 없을 때 voice.c가 부른다)
+ *  ② 생각 중 전환음(A4→G4, 118ms, 낮게) ③ 답변 시작 직전 준비 차임(E5, 100ms + 50ms 무음).
+ *  모두 기존 s_tone_buf 조각 합성만 쓴다(새 버퍼·스택 없음, 음소거 0%면 울리지 않는다). */
+bool audio_play_wake_chime(void);
+bool audio_play_think_cue(void);
+bool audio_play_answer_cue(void);
+/* v0.9.6: 내장 전환 차임을 PCM WAV(16kHz 16bit mono)로 파일에 쓴다 — 부팅 때 SD /sdcard/sounds에
+ *  wake.wav·think.wav·reply.wav 가 없으면 sound_pack이 한 번 만들어 둔다(나중에 PC·웹에서 교체 가능).
+ *  kind: 0=wake, 1=think, 2=reply. */
+bool audio_write_cue_wav(int kind, const char *path);
 bool audio_play_beep(int freq_hz, int ms);
 /* v0.9.1: 알람 전용 딩-동 2연속 — 스피커를 한 번만 열고 160ms 무음 워밍업 뒤
  *  딩(1318Hz 160ms) → 50ms 무음 → 동(1046Hz 220ms) → 180ms 무음 → 딩 → 동 → 60ms 무음
@@ -50,13 +60,20 @@ bool audio_play_wav_url(const char *url, int timeout_ms);
 /* OpenAI TTS(/v1/audio/speech, response_format=wav)로 글을 읽어 준다. 키 없으면 false.
  * v0.4.13: WAV 전체를 PSRAM에 받은 뒤 audio_play_wav_memory()로 재생 (스트리밍 끊김 제거). */
 bool audio_tts_speak(const char *text);
+/* v0.9.6: 답변 시작 직전 준비 차임(audio_play_answer_cue) 뒤 재생하는 답변용 TTS — 내용은 audio_tts_speak와 같다 */
+bool audio_tts_speak_answer(const char *text);
 
 /* v0.9.5 진단: 마지막 TTS 준비(캐시 읽기 또는 OpenAI 받기, 재생 시간 제외) 소요 ms와 SD 캐시 히트 여부 */
 void audio_tts_last_info(uint32_t *ms, bool *cache_hit);
 
-/* v0.4.8: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 주인님!" 캐시용).
+/* v0.9.4: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 주인님!" 캐시용).
  * dst는 RIFF WAV로 채워지고, 성공하면 true + *out_len(바이트). */
 bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *out_len);
+
+/* v0.9.6: 문장 사이 텀 최소화 — 첫 문장을 재생하는 동안 두 번째 문장 TTS를 PSRAM에 미리 받아
+ *  이어서 재생한다. 실패·메모리 부족 시에는 audio_tts_speak(first) → audio_tts_speak(second)로 폴백.
+ *  중단 플래그(audio_play_abort_set)가 켜지면 바로 멈춘다. */
+bool audio_tts_speak_pair(const char *first, const char *second);
 
 /* v0.5.0: 보드 내 즉석 음성 비서 — STT로 받은 질문을 OpenAI Chat(gpt-5.4-mini) 또는 Gemini로 보내
  *  1~2문장 한국어 답을 받는다. 정육 원가·마진 계산 규칙(1근=600g, 판매가 기준 마진율 포함)은

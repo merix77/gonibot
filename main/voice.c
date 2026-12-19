@@ -65,8 +65,11 @@ static const char *TAG = "voice";
 /* v0.4.11 — 집(조용한 방)과 가게(시끄러운 곳)에 함께 맞는 VAD 감도
  *  실물(집 방) 유휴 mic_rms = 17(peak 31)인데 v0.4.9 문턱이 550이라 2~3m 침대 거리 말소리를 거의 못 잡았다
  *  (발화 감지 1회·호출어 인정 0회, 들은 말 "차비스!"). 가게 오탐의 주원인이던 Whisper prompt 메아리는
- *  v0.4.9에서 prompt=NULL로 이미 막았으므로, 문턱은 바탕 소음에 비례해 자동으로만 올라가면 된다. */
-#define VOICE_VAD_MIN_RMS     200   /* v0.4.9: 550 → v0.4.11: 200 (집 유휴 17에서 2~3m 말소리를 잡는 하한) */
+ *  v0.4.9에서 prompt=NULL로 이미 막았으므로, 문턱은 바탕 소음에 비례해 자동으로만 올라가면 된다.
+ * v0.9.6: 실물 제보 "가까이서 불러야 하네" — 집의 고정 하한만 200 → 170, 후보 피크 220 → 180으로 15~18% 낮춘다.
+ *  가게(바탕 소음 200 → 문턱 640)는 바탕 소음×3+40이 지배해 그대로이고, 조용한 집에서만 더 멀리서도 잡힌다.
+ *  호출어 감시의 마지막 STT 피크(VOICE_STT_MIN_PEAK)도 같이 낮춰야 2~3m의 작은 "아리야"가 STT로 간다. */
+#define VOICE_VAD_MIN_RMS     170   /* v0.9.6: 200 → 170 (집 유휴 17, 바탕소음×3+40은 그대로) */
 #define VOICE_VAD_NOISE_MULT  3     /* v0.4.11: 2.5 → 3 (바탕 소음 ×3) */
 #define VOICE_VAD_NOISE_ADD   40    /* v0.4.11: 소음 ×3에 더하는 여유분 — 집 17→91(→최소 200), 가게 200→640 */
 #define VOICE_VAD_NOISE_INIT  100   /* v0.4.11: 감시 시작 때 바탕 소음 초기값(300 → 100, 첫 문턱 940 → 340으로 빨리 적응) */
@@ -74,7 +77,7 @@ static const char *TAG = "voice";
 #define VOICE_END_SILENCE_MS  2800  /* v0.7.1: 1500 → 2800 (말 끝나기 전에 "생각 중"으로 끊기지 않게 — 어미가 흐려진 뒤 2.8초 기다린다) */
 #define VOICE_WAKE_LOUD_FRAMES 2    /* v0.4.9: 3 → v0.4.11: 2 (30ms 프레임 2개 = 60ms 연속이면 호출어 후보 — 조용한 방 반응을 빠르게) */
 /* v0.4.8 */
-#define VOICE_STT_MIN_PEAK    220   /* v0.4.9: 450 → v0.4.11: 220 (집 원거리 호출어 후보 피크가 220 이상이면 Whisper로 보낸다) */
+#define VOICE_STT_MIN_PEAK    180   /* v0.4.9: 450 → v0.4.11: 220 → v0.9.6: 180 (집 원거리 호출어 후보 피크 하한) */
 #define WAKE_CMD_WAIT_MS      4000  /* "네, 말씀하세요" 뒤 명령을 기다리는 시간 (2초 → 4초) */
 #define WAKE_ACK_GAP_MS       120   /* 응답 재생이 끝난 뒤 마이크를 열기 전 여유 (자기 목소리 재녹음 방지) */
 
@@ -310,8 +313,9 @@ void voice_get_status(voice_status_t *out)
     out->mic_gain_db = (int)AUDIO_MIC_GAIN_DB;
     /* v0.4.8 진단 — 메모 저장소 상태와 호출 응답 캐시 여부 */
     out->memo_count = memo_store_count();
-    out->memo_free_kb = (int)(memo_store_free_bytes() / 1024);
-    out->memo_total_kb = (int)(memo_store_total_bytes() / 1024);
+    /* v0.9.6: uint64_t 원본 용량을 그대로 KB로 (128GB=124,868,608KB → uint32에 들어간다) */
+    out->memo_free_kb = memo_kb_u32(memo_store_free_bytes());
+    out->memo_total_kb = memo_kb_u32(memo_store_total_bytes());
     out->memo_on_sd = memo_store_on_sd();
     out->wake_reply_cached = (s_wake_wav != NULL);
     snprintf(out->memo_error, sizeof(out->memo_error), "%s", memo_store_last_error());
@@ -1419,6 +1423,7 @@ static bool relisten_append(char *text, size_t cap, bool *cancelled)
     st_set_state("transcribing", false);
     ui_voice_listen(true, "생각 중");
     ui_post_note("음성 변환 중");
+    audio_play_think_cue(); /* v0.9.6: 생각 중 전환음 (SD think.wav 우선, 없으면 내장 A4→G4) */
     if (!audio_stt_wav(s_rec_buf, wav_len, more, sizeof(more), err, sizeof(err), STT_PROMPT_KO)) {
         st_set_error(err[0] != '\0' ? err : "음성 변환 실패");
         return false;
@@ -1531,15 +1536,15 @@ static bool speak_answer(char *text, bool *aborted_out)
     bool ok;
     const size_t split = sentence_split_pos(text);
     if (split == 0) {
-        ok = audio_tts_speak(text);
+        /* v0.9.6: 답변 시작 직전 준비 차임(E5) 뒤 재생 */
+        ok = audio_tts_speak_answer(text);
     } else {
         const char saved = text[split];
         text[split] = '\0';
-        ok = audio_tts_speak(text);
+        /* v0.9.6: 첫 문장을 재생하는 동안 두 번째 문장 TTS를 미리 받아 문장 사이 텀을 없앤다.
+         *  (실패하면 예전처럼 첫 문장 → 두 번째 문장 순차 재생으로 폴백) */
+        ok = audio_tts_speak_pair(text, text + split);
         text[split] = saved;
-        if (ok && !s_tts_abort) {
-            ok = audio_tts_speak(text + split);
-        }
     }
     const bool aborted = s_tts_abort;
     s_tts_playing = false;
@@ -1632,6 +1637,7 @@ static void conversation_followup_loop(int turn)
         st_set_state("transcribing", false);
         ui_voice_listen(true, "생각 중");
         ui_post_note("음성 변환 중");
+        audio_play_think_cue(); /* v0.9.6: 생각 중 전환음 */
         if (!audio_stt_wav(s_rec_buf, wav_len, text, sizeof(text), err, sizeof(err), STT_PROMPT_KO)) {
             st_set_error(err[0] != '\0' ? err : "음성 변환 실패");
             ui_voice_listen_done("못 들었어요", 1600);
@@ -1677,6 +1683,7 @@ static void conversation_followup_loop(int turn)
         st_set_state("transcribing", false);
         ui_voice_listen(true, "생각 중");
         ui_post_note("답변 생각 중");
+        audio_play_think_cue(); /* v0.9.6: 생각 중 전환음 (답변 대기 직전) */
         if (!audio_chat_answer(text, answer, sizeof(answer), aerr, sizeof(aerr))) {
             st_set_error(aerr[0] != '\0' ? aerr : "답변 실패");
             ui_post_note("답변 실패");
@@ -1884,7 +1891,10 @@ static void do_record_cmd(int max_sec, bool from_wake)
     if (from_wake) {
         ui_voice_listen(true, WAKE_REPLY_TEXT);
         if (!snd_play(SND_SLOT_WAKE)) {
-            audio_play_dingdong(); /* v0.9.3: 고른 호출음이 없으면 기존 딩동 그대로 */
+            /* v0.9.6: SD 커스텀 호출음이 없으면 부드러운 상승 2음 차임(D5→A5). 차임도 못 울리면 기존 딩동 */
+            if (!audio_play_wake_chime()) {
+                audio_play_dingdong();
+            }
         }
         if (!wake_reply_play()) {
             ESP_LOGI(TAG, "호출 응답 캐시 없음 — 딩동만 재생");
@@ -1949,6 +1959,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
         st_set_state("transcribing", false);
         ui_voice_listen(true, "생각 중");
         ui_post_note("음성 변환 중");
+        audio_play_think_cue(); /* v0.9.6: 생각 중 전환음 */
         /* v0.4.9: 본 명령은 매장 용어 힌트(STT_PROMPT_KO)를 넣어 인식률을 높인다 */
         if (!audio_stt_wav(s_rec_buf, wav_len, text, sizeof(text), err, sizeof(err), STT_PROMPT_KO)) {
             st_set_error(err[0] != '\0' ? err : "음성 변환 실패");
@@ -2026,6 +2037,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
         st_set_state("transcribing", false); /* 답을 기다리는 동안에도 KITT 스캐너 활발 모드 */
         ui_voice_listen(true, "생각 중");
         ui_post_note("답변 생각 중");
+        audio_play_think_cue(); /* v0.9.6: 생각 중 전환음 (답변 대기 직전) */
         if (audio_chat_answer(text, answer, sizeof(answer), aerr, sizeof(aerr))) {
             /* v0.6.5: 보드 자체 알람·타이머 태그([ALARM_...])면 피클로 보내지 않고 여기서 처리한다 */
             if (audio_chat_is_alarm(answer)) {
@@ -2719,10 +2731,12 @@ void voice_init(void)
 
     /* 버퍼: /storage 메모 + 녹음/호출어 PSRAM */
     memo_store_init();
+    /* v0.9.6: SD카드가 있으면 /sdcard/sounds 에 기본 전환 차임(wake·think·reply.wav)이 없을 때 1회 생성 */
+    snd_seed_defaults();
     if (memo_store_on_sd()) {
-        sd_log("BOOT", "v%s 부팅 — SD카드 마운트됨 (%uMB 중 %uMB 남음), 메모 %d건", FW_VERSION,
-               (unsigned)(memo_store_total_bytes() / (1024 * 1024)),
-               (unsigned)(memo_store_free_bytes() / (1024 * 1024)), memo_store_count());
+        sd_log("BOOT", "v%s 부팅 — SD카드 마운트됨 (%lluMB 중 %lluMB 남음), 메모 %d건", FW_VERSION,
+               (unsigned long long)(memo_store_total_bytes() / (1024ULL * 1024ULL)),
+               (unsigned long long)(memo_store_free_bytes() / (1024ULL * 1024ULL)), memo_store_count());
     }
 
     const size_t rec_bytes = 44 + (size_t)AUDIO_REC_RATE * 2 * AUDIO_REC_MAX_SEC;
@@ -2758,12 +2772,12 @@ void voice_init(void)
         s_voice_task = NULL;
         return;
     }
-    ESP_LOGI(TAG, "음성 기능 시작 (볼륨 %d%%, 두뇌 %s 키 %s, 듣기 키 %s, 상시 호출어 %s, 저장소 %s, 메모 %d개, 남은 공간 %uKB)",
+    ESP_LOGI(TAG, "음성 기능 시작 (볼륨 %d%%, 두뇌 %s 키 %s, 듣기 키 %s, 상시 호출어 %s, 저장소 %s, 메모 %d개, 남은 공간 %lluKB)",
              audio_volume_get(), ai_prov_name(ai_engine_chat_provider()),
              ai_engine_chat_ready() ? "있음" : "없음", ai_engine_stt_ready() ? "있음" : "없음",
              s_hotword ? "ON" : "OFF",
              memo_store_on_sd() ? "SD카드" : "SPIFFS", memo_store_count(),
-             (unsigned)(memo_store_free_bytes() / 1024));
+             (unsigned long long)memo_kb_of(memo_store_free_bytes()));
     /* v0.4.8: "네, 말씀하세요!" 응답 캐시를 미리 준비해 둔다 (키·Wi-Fi가 준비된 뒤 동작) */
     wake_cache_kick();
 }

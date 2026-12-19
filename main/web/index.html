@@ -26,8 +26,8 @@
   .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
   .card h2{font-size:14px;margin:0 0 12px;color:var(--orange);font-weight:700;letter-spacing:.2px}
   .row{display:flex;justify-content:space-between;gap:12px;font-size:14px;padding:5px 0}
-  .row span:first-child{color:var(--dim)}
-  .row b{font-weight:600}
+  .row span:first-child{color:var(--dim);white-space:nowrap;flex-shrink:0}
+  .row b{font-weight:600;min-width:0;text-align:right;overflow-wrap:anywhere}
   .banner{background:rgba(255,138,30,.12);border:1px solid rgba(255,138,30,.4);
     border-radius:14px;padding:14px;margin-bottom:14px;font-size:14px}
   .banner b{color:var(--yellow)}
@@ -260,7 +260,10 @@
     <label class="file" for="sndFile">WAV 올리기 (PCM · 모노/스테레오 8~48kHz · 16bit · 최대 2MB)</label>
     <input type="file" id="sndFile" accept=".wav,audio/wav">
     <div class="muted" id="sndMsg" style="margin-top:6px">
-      고른 파일이 없거나 재생에 실패하면 <b>v0.9.1 기본 “딩-동, 딩-동” 2연속</b>으로 자동 폴백합니다. 펌웨어 재업로드 없이 바꿀 수 있습니다.
+      고른 파일이 없거나 재생에 실패하면 기본음(알람=딩-동 2연속, 호출=상승 2음 차임)으로 자동 폴백합니다. 펌웨어 재업로드 없이 바꿀 수 있습니다.<br>
+      v0.9.6: 부팅 때 <code>/sdcard/sounds</code>에 없으면 전환 차임 3종을 자동 생성합니다 — <b>wake.wav</b>(호출어→눈, D5→A5 상승 2음),
+      <b>think.wav</b>(생각 중 전환, A4→G4 낮은 2음), <b>reply.wav</b>(답변 시작 직전, E5 1음). PC에서 같은 이름으로 바꿔 끼우거나
+      지우면 내장 차임으로 돌아갑니다(이미 있는 파일은 덮지 않음).
     </div>
     <div id="sndList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
   </div>
@@ -379,7 +382,7 @@
       "네, 주인님! 말씀하세요."라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. 음성인식 키(OpenAI gpt-transcribe 또는 Groq)가 필요하고 호출어 확인마다 API 사용료가 발생합니다(OpenAI는 유료, Groq는 무료 한도 안에서).
       v0.5.0부터는 "아리야" 호출 뒤 말한 질문을 AI 두뇌(page 아래 🧠 AI 엔진 설정의 gpt-5.4-mini 또는 Gemini)로 답해(정육 원가·마진 계산 포함, 1근=600g) TTS로 바로 들려주고 화면에 들은 말과 답 요약을 띄웁니다(녹음은 메모로도 저장).
       v0.6.0부터 피클 실행이 필요한 명령은 [PICKLE]로 분류해 ntfy 토픽으로 전달하고 "피클에 전달했어요!"라고 답합니다.
-      마이크 게인 33dB·발화 문턱은 바탕 소음에 맞춰 자동으로 오르내립니다(조용한 방은 민감하게, 시끄러운 가게는 높게). 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
+      마이크 게인 33dB·발화 문턱은 바탕 소음에 맞춰 자동으로 오르내립니다(조용한 방은 민감하게, 시끄러운 가게는 높게 — v0.9.6부터 집 하한 170·호출어 피크 180). 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
     </div>
 
     <div style="height:14px"></div>
@@ -405,6 +408,7 @@
     <div class="row"><span>최근 호출</span><b id="aiStats" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
     <div class="row"><span>Gemini 키</span><b id="aiGemState" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
     <div class="row"><span>Groq 키</span><b id="aiGroqState" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
+    <div class="row"><span>Tavily 키</span><b id="aiTavilyState" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
 
     <div class="muted" style="margin:14px 0 6px">두뇌(대화·계산) — Gemini 무료는 Google AI Studio 키만 있으면 됩니다.</div>
     <select id="aiProv">
@@ -431,6 +435,14 @@
     </div>
     <div class="muted" id="aiGroqMsg" style="margin-top:6px">-</div>
 
+    <div class="muted" style="margin:14px 0 6px">Tavily 검색 API 키 (무료 월 1,000건, 선택) — 넣으면 뉴스·환율·주가·시세 같은 실시간 질문에만 검색 결과를 붙여 답합니다.</div>
+    <input type="password" id="aiTavilyKey" placeholder="tvly-... (비워 두고 저장하면 삭제)" autocomplete="off">
+    <div class="btns">
+      <button class="mini primary" id="btnAiTavilySave">Tavily 키 저장</button>
+      <button class="mini danger" id="btnAiTavilyClear">키 삭제</button>
+    </div>
+    <div class="muted" id="aiTavilyMsg" style="margin-top:6px">-</div>
+
     <div class="muted" style="margin:14px 0 6px">모델 직접 지정 (선택) — 비우면 위 두뇌의 기본 모델을 씁니다.</div>
     <input type="text" id="aiModel" placeholder="예: gemini-helium" autocomplete="off">
     <div class="btns">
@@ -443,7 +455,8 @@
       v0.9.4: 두뇌를 <b>OpenAI gpt-5.4-mini</b> 또는 <b>Gemini 무료(gemini-helium)</b>로, 듣기를 <b>OpenAI gpt-transcribe</b> 또는
       <b>Groq whisper-large-v3-turbo</b>로 바꿉니다. Gemini가 한도(429)·네트워크·키 오류로 실패하면 OpenAI 키가 있을 때 조용히 gpt-5.4-mini로 한 번 더 시도합니다.
       말하기(TTS)는 지금처럼 OpenAI tts-1이라 OpenAI 키가 필요합니다(같은 멘트는 SD 캐시로 다시 재생). Gemini 무료 티어는 Google이 입력·응답을 제품 개선에 쓸 수 있습니다.<br>
-      v0.9.5: Gemini는 Google 검색 그라운딩(실시간 검색)을 먼저 시도하고, 무료 티어 등으로 막혀 있으면 검색 없이 일반 Gemini로 조용히 넘어갑니다(→ 필요 시 OpenAI). 공릉동 현재 날씨는 보드가 바로 프롬프트에 넣어 답합니다.
+      v0.9.5: Gemini는 Google 검색 그라운딩(실시간 검색)을 먼저 시도하고, 무료 티어 등으로 막혀 있으면 검색 없이 일반 Gemini로 조용히 넘어갑니다(→ 필요 시 OpenAI). 공릉동 현재 날씨는 보드가 바로 프롬프트에 넣어 답합니다.<br>
+      v0.9.6: <b>Tavily 키</b>를 넣으면 실시간 질문(뉴스·속보·환율·달러·주가·시세·금리·오늘 경기 등)일 때만 Tavily(무료 월 1,000건)로 찾아 요약·스니펫 3줄을 붙여 답합니다. 공릉동 날씨·시간·가게 매입·납품·매출·장기 기억·알람 질문은 검색하지 않습니다. 실패·타임아웃이어도 대화는 그대로 이어집니다.
     </div>
   </div>
 
@@ -703,11 +716,13 @@ function renderVoice(i){
     setText($('#aiNow'), '두뇌: ' + brain + ' · 듣기: ' + ear + ' · 말하기: ' + mouth);
     setText($('#aiStats'), '성공 ' + (a.chat_ok || 0) + ' · 실패 ' + (a.chat_fail || 0) + ' · 폴백 성공 ' + (a.fallback_ok || 0)
       + (a.last_stt_prov ? ' · STT ' + a.last_stt_prov + ' ' + (a.last_stt_ms || 0) + 'ms' : '')
+      + (a.last_tavily_used ? ' · 검색 tavily ' + (a.last_tavily_ok ? (a.last_tavily_hits || 0) + '줄 ' : '실패 ') + (a.last_tavily_ms || 0) + 'ms' : '')
       + (a.last_chat_prov ? ' · 답변 ' + a.last_chat_prov + (a.last_chat_fallback ? '(폴백)' : '') + ' ' + (a.last_chat_ms || 0) + 'ms' : '')
       + (a.last_tts_ms ? ' · 말하기 ' + a.last_tts_ms + 'ms' + (a.last_tts_cache ? '(캐시)' : '') : '')
       + (a.ground_state === 'off' ? ' · 검색그라운딩 끔' : ''));
     setText($('#aiGemState'), a.gem_set ? '저장됨 (끝 ' + (a.gem_tail || '----') + ')' : '없음');
     setText($('#aiGroqState'), a.groq_set ? '저장됨 (끝 ' + (a.groq_tail || '----') + ')' : '없음 — OpenAI로 듣습니다');
+    setText($('#aiTavilyState'), a.tavily_set ? '저장됨 (끝 ' + (a.tavily_tail || '----') + ')' : '없음 — 실시간 검색 안 함');
     /* 서버 값이 바뀔 때만 다시 채운다 — 0.8초마다 덮어써 사용자가 고른 값·입력 중인 값을 지우지 않게 */
     if (aiProvSeen !== (a.prov_raw || '')) {
       aiProvSeen = a.prov_raw || '';
@@ -1472,6 +1487,16 @@ $('#btnAiGroqClear').onclick = async () => {
   if (!confirm('기기에 저장된 Groq API 키를 지울까요? 듣기가 OpenAI gpt-transcribe로 돌아갑니다.')) return;
   await postAi({groq_key: ''}, $('#aiGroqMsg'), 'Groq 키를 삭제했습니다.');
 };
+/* v0.9.6: Tavily 검색 키 (무료 월 1,000건, 선택) */
+$('#btnAiTavilySave').onclick = async () => {
+  const key = ($('#aiTavilyKey').value || '').trim();
+  if (!key){ setText($('#aiTavilyMsg'), '키를 입력하세요. (지우려면 [키 삭제])'); return; }
+  if (await postAi({tavily_key: key}, $('#aiTavilyMsg'), 'Tavily 키를 저장했습니다 — 이제 실시간 질문(뉴스·환율·주가·시세 등)에 검색 결과를 붙여 답합니다.')) $('#aiTavilyKey').value = '';
+};
+$('#btnAiTavilyClear').onclick = async () => {
+  if (!confirm('기기에 저장된 Tavily 검색 API 키를 지울까요? 실시간 검색을 쓰지 않습니다.')) return;
+  await postAi({tavily_key: ''}, $('#aiTavilyMsg'), 'Tavily 키를 삭제했습니다.');
+};
 $('#btnAiModelSave').onclick = async () => {
   const model = ($('#aiModel').value || '').trim();
   if (!model){ setText($('#aiModelMsg'), '모델 ID를 입력하세요. (기본값은 [기본 모델로])'); return; }
@@ -1608,12 +1633,12 @@ function renderSounds(j){
   const box = $('#sndList');
   box.innerHTML = '';
   if (!j.ready){
-    box.innerHTML = '<div class="muted">SD카드가 인식되지 않아 효과음 팩을 쓸 수 없습니다. (기본 딩-동 사용)</div>';
+    box.innerHTML = '<div class="muted">SD카드가 인식되지 않아 효과음 팩을 쓸 수 없습니다. (내장 기본음 사용)</div>';
     return;
   }
   const items = j.items || [];
   if (!items.length){
-    box.innerHTML = '<div class="muted">올린 효과음이 없습니다. (기본 딩-동을 씁니다)</div>';
+    box.innerHTML = '<div class="muted">올린 효과음이 없습니다. (내장 기본음—차임·딩-동—을 씁니다)</div>';
     return;
   }
   items.forEach(it => {

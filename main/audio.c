@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include "bsp/esp-bsp.h"
@@ -17,6 +18,9 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 
 #include "app_config.h"
 #include "ai_engine.h"
@@ -54,6 +58,9 @@ static const char *TAG = "audio";
 /* v0.6.4: 최근 대화 히스토리 (user/assistant 메시지 최대 6개 = 3번 주고받음, PSRAM 힙) */
 #define CHAT_HIST_MAX    6
 #define CHAT_HIST_TEXT   320
+/* v0.9.6: Tavily 검색 요청/주입 글 버퍼 (PSRAM 힙) */
+#define TAVILY_REQ_MAX   4096
+#define SEARCH_CTX_MAX   4096
 
 static char s_err[128];
 
@@ -83,6 +90,8 @@ static char *s_chat_body = NULL;    /* v0.5.0: Chat 요청 JSON (v0.9.0: 98,304B
 static char *s_chat_resp = NULL;    /* v0.5.0: Chat 응답 JSON (4,096B) */
 static char *s_chat_sys = NULL;     /* v0.6.5: 시스템 프롬프트 + 현재 한국 시각 + 알람 태그 규칙 (v0.9.0: 65,536B, PSRAM) */
 static status_snapshot_t *s_chat_st = NULL; /* v0.7.0: 상태 요약용 스냅샷 버퍼 (PSRAM, 1.8KB — 스택에 두지 않는다) */
+static char *s_tavily_req = NULL;   /* v0.9.6: Tavily 검색 요청 JSON (PSRAM 4KB) */
+static char *s_search_ctx = NULL;   /* v0.9.6: Tavily 결과에서 프롬프트에 붙일 글 (PSRAM 4KB) */
 
 /* v0.6.4: 대화 맥락 — 최근 user/assistant 메시지를 고리 모양으로 보관한다 (PSRAM 힙).
  *  voice 태스크 한 곳에서만 쓰고, 큰 버퍼는 내부 SRAM을 아끼려고 오디오 버퍼처럼 PSRAM에 잡는다. */
@@ -137,9 +146,16 @@ static bool audio_bufs_ensure(void)
     if (s_chat_st == NULL) {
         s_chat_st = (status_snapshot_t *)audio_big_alloc(sizeof(status_snapshot_t));
     }
+    if (s_tavily_req == NULL) {
+        s_tavily_req = (char *)audio_big_alloc(TAVILY_REQ_MAX);
+    }
+    if (s_search_ctx == NULL) {
+        s_search_ctx = (char *)audio_big_alloc(SEARCH_CTX_MAX);
+    }
     return s_in != NULL && s_mono != NULL && s_tone_buf != NULL && s_tts_body != NULL &&
            s_stt_prefix != NULL && s_stt_resp != NULL && s_chat_body != NULL && s_chat_resp != NULL &&
-           s_chat_hist != NULL && s_chat_sys != NULL && s_chat_st != NULL;
+           s_chat_hist != NULL && s_chat_sys != NULL && s_chat_st != NULL && s_tavily_req != NULL &&
+           s_search_ctx != NULL;
 }
 
 /* ---------- 볼륨 (NVS "vol", 기본 70) ---------- */
@@ -411,6 +427,283 @@ bool audio_play_beep(int freq_hz, int ms)
         ms = 80;
     }
     return play_tone(freq_hz, ms, 0.30f);
+}
+
+/* ================= v0.9.6: 효과음 3종 세트 (호출 wake · 생각 중 think · 답변 직전 reply) =================
+ *  사용자 요청: "아리야 부르면 삡소리나고 눈으로 넘어가는데 소리가 좀 촌스러워" →
+ *  미니멀·고급 전자기기 느낌의 부드러운 전환 차임 3종으로 교체한다.
+ *   ① wake  (호출어 → 눈 화면): 상승 2음 D5 587Hz → A5 880Hz, 차임 232ms (95 + 12 + 125ms)
+ *   ② think (생각 중 전환-질문 종료·인식 시작·답변 대기): A4 440Hz → G4 392Hz, 118ms (55 + 8 + 55ms), 아주 낮게
+ *   ③ reply (답변 시작 직전, TTS WAV 준비가 끝난 뒤): E5 659Hz 1음 100ms + 50ms 무음(말과 겹치지 않게)
+ *  - 모두 같은 합성 방식: spk_open 1회 + 무음 워밍업(ES8311/PA 기동) + cosine 어택/릴리스 + 얕은 2배음(12% ≤ 15%).
+ *  - 새 버퍼·스택 없음 — 기존 s_tone_buf(PSRAM 4KB) 조각만 쓰고 조각마다 중단 플래그를 본다.
+ *  - SD카드 우선: /sdcard/sounds/wake.wav(또는 선택한 호출음)·think.wav·reply.wav 가 있으면 그 파일을 재생하고,
+ *    없거나 재생에 실패하면 내장 차임으로 폴백한다. 부팅 때 sound_pack의 snd_seed_defaults()가 이 세 파일을
+ *    1회 자동 생성해 두므로 PC·웹에서 파일만 바꿔 끼우면 커스텀 효과음이 된다(사용자 파일은 덮지 않는다).
+ *  - 음소거(볼륨 0%)면 아무것도 울리지 않는다. */
+#define CUE_HARMONIC 0.12f /* 2배음 12% (15% 이하) */
+
+typedef struct {
+    int freq_hz; /* 0 = 무음 */
+    int ms;
+    float amp;
+    int attack_ms;
+    int release_ms;
+} cue_seg_t;
+
+enum { CUE_WAKE = 0, CUE_THINK = 1, CUE_REPLY = 2 };
+
+/* ① 깨울 때 — D5 → A5 상승 2음 (160ms 무음 워밍업 포함해도 들리는 차임은 232ms) */
+static const cue_seg_t s_cue_wake[] = {
+    {0, 160, 0.0f, 1, 1},
+    {587, 95, 0.34f, 12, 40},
+    {0, 12, 0.0f, 1, 1},
+    {880, 125, 0.38f, 12, 80},
+    {0, 20, 0.0f, 1, 1},
+};
+/* ② 생각 중 전환 — A4 → G4, 아주 낮고 짧게 */
+static const cue_seg_t s_cue_think[] = {
+    {0, 60, 0.0f, 1, 1},
+    {440, 55, 0.20f, 8, 25},
+    {0, 8, 0.0f, 1, 1},
+    {392, 55, 0.20f, 8, 30},
+    {0, 10, 0.0f, 1, 1},
+};
+/* ③ 답변 시작 직전 — E5 한 음 + 뒤 50ms 무음(말 시작과 겹치지 않게) */
+static const cue_seg_t s_cue_reply[] = {
+    {0, 160, 0.0f, 1, 1},
+    {659, 100, 0.26f, 10, 45},
+    {0, 50, 0.0f, 1, 1},
+};
+
+static const cue_seg_t *cue_table(int kind, int *count)
+{
+    switch (kind) {
+    case CUE_WAKE:
+        *count = (int)(sizeof(s_cue_wake) / sizeof(s_cue_wake[0]));
+        return s_cue_wake;
+    case CUE_THINK:
+        *count = (int)(sizeof(s_cue_think) / sizeof(s_cue_think[0]));
+        return s_cue_think;
+    case CUE_REPLY:
+        *count = (int)(sizeof(s_cue_reply) / sizeof(s_cue_reply[0]));
+        return s_cue_reply;
+    default:
+        *count = 0;
+        return NULL;
+    }
+}
+
+/* 한 구간의 i번째 샘플 (구간 안에서 위상 0부터 시작). freq<=0이면 0(무음). */
+static int16_t cue_render_sample(const cue_seg_t *seg, int i, int total)
+{
+    if (seg->freq_hz <= 0) {
+        return 0;
+    }
+    int atk = AUDIO_REC_RATE * seg->attack_ms / 1000;
+    int rel = AUDIO_REC_RATE * seg->release_ms / 1000;
+    if (atk > total / 2) {
+        atk = total / 2;
+    }
+    if (rel > total / 2) {
+        rel = total / 2;
+    }
+    if (atk < 1) {
+        atk = 1;
+    }
+    if (rel < 1) {
+        rel = 1;
+    }
+    float env = 1.0f;
+    if (i < atk) {
+        env = 0.5f - 0.5f * cosf(AUDIO_PI * (float)i / (float)atk);
+    }
+    if (i > total - rel) {
+        const float r = (float)(total - i) / (float)rel;
+        env *= 0.5f - 0.5f * cosf(AUDIO_PI * r);
+    }
+    const float ph = 2.0f * AUDIO_PI * (float)seg->freq_hz * (float)i / (float)AUDIO_REC_RATE;
+    const float v = (sinf(ph) + CUE_HARMONIC * sinf(2.0f * ph)) * seg->amp * env / (1.0f + CUE_HARMONIC);
+    return (int16_t)(v * 32767.0f);
+}
+
+/* 열려 있는 스피커(s_spk)로 한 구간을 조각씩 내보낸다. 조각마다 중단 플래그를 본다. */
+static bool cue_write_dev(const cue_seg_t *seg, int total)
+{
+    int pos = 0;
+    while (pos < total) {
+        if (play_abort()) {
+            set_err("재생 중단");
+            return false;
+        }
+        int chunk = total - pos;
+        if (chunk > TONE_BUF_SAMPLES) {
+            chunk = TONE_BUF_SAMPLES;
+        }
+        for (int i = 0; i < chunk; i++) {
+            s_tone_buf[i] = cue_render_sample(seg, pos + i, total);
+        }
+        if (seg->freq_hz > 0) {
+            audio_apply_gain(s_tone_buf, chunk, audio_gain_q8());
+        }
+        if (esp_codec_dev_write(s_spk, s_tone_buf, (size_t)chunk * 2) != ESP_CODEC_DEV_OK) {
+            set_err("스피커 쓰기 실패");
+            return false;
+        }
+        pos += chunk;
+    }
+    return true;
+}
+
+/* 내장 차임 합성 재생 (SD 파일이 없을 때의 폴백) */
+static bool audio_play_cue(int kind)
+{
+    int n = 0;
+    const cue_seg_t *tab = cue_table(kind, &n);
+    if (tab == NULL) {
+        return false;
+    }
+    if (audio_volume_get() <= 0) {
+        return false; /* 음소거(0%)는 울리지 않는다 */
+    }
+    if (!audio_bufs_ensure()) {
+        set_err("오디오 버퍼 메모리 없음");
+        return false;
+    }
+    if (get_spk() == NULL) {
+        return false;
+    }
+    if (!spk_open(AUDIO_REC_RATE)) {
+        return false;
+    }
+    bool ok = true;
+    for (int s = 0; s < n && ok; s++) {
+        ok = cue_write_dev(&tab[s], AUDIO_REC_RATE * tab[s].ms / 1000);
+    }
+    spk_close();
+    return ok;
+}
+
+/* v0.9.6: SD카드 /sdcard/sounds/<name> 이 있으면 그 WAV를 재생한다(사용자가 바꿔 끼울 수 있음).
+ *  파일이 없거나 재생 실패면 false → 호출 쪽이 내장 차임으로 폴백한다. 음소거면 조용히 true. */
+static bool cue_play_sd_file(const char *name)
+{
+    if (name == NULL || name[0] == '\0') {
+        return false;
+    }
+    if (audio_volume_get() <= 0) {
+        return true;
+    }
+    char path[64];
+    const int n = snprintf(path, sizeof(path), "/sdcard/sounds/%s", name);
+    if (n <= 0 || (size_t)n >= sizeof(path)) {
+        return false;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size <= 44) {
+        return false;
+    }
+    if (audio_play_wav_file(path)) {
+        return true;
+    }
+    ESP_LOGW(TAG, "SD 차임 재생 실패(%s) → 내장 차임으로 폴백", path);
+    return false;
+}
+
+bool audio_play_wake_chime(void)
+{
+    if (cue_play_sd_file("wake.wav")) {
+        return true;
+    }
+    return audio_play_cue(CUE_WAKE);
+}
+
+bool audio_play_think_cue(void)
+{
+    if (cue_play_sd_file("think.wav")) {
+        return true;
+    }
+    return audio_play_cue(CUE_THINK);
+}
+
+bool audio_play_answer_cue(void)
+{
+    if (cue_play_sd_file("reply.wav")) {
+        return true;
+    }
+    return audio_play_cue(CUE_REPLY);
+}
+
+/* v0.9.6: 내장 전환 차임을 PCM WAV(16kHz 16bit mono)로 파일에 쓴다 — 부팅 때 /sdcard/sounds 에
+ *  wake.wav·think.wav·reply.wav 가 없으면 sound_pack의 snd_seed_defaults()가 한 번 만들어 둔다.
+ *  kind: 0=wake, 1=think, 2=reply. 성공하면 true. (파일 쓰기만 하며 스피커는 열지 않는다) */
+static void cue_put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)((v >> 8) & 0xFF);
+}
+
+static void cue_put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)((v >> 8) & 0xFF);
+    p[2] = (uint8_t)((v >> 16) & 0xFF);
+    p[3] = (uint8_t)((v >> 24) & 0xFF);
+}
+
+bool audio_write_cue_wav(int kind, const char *path)
+{
+    int n = 0;
+    const cue_seg_t *tab = cue_table(kind, &n);
+    if (tab == NULL || path == NULL || path[0] == '\0') {
+        return false;
+    }
+    uint32_t pcm_bytes = 0;
+    for (int s = 0; s < n; s++) {
+        pcm_bytes += (uint32_t)(AUDIO_REC_RATE * tab[s].ms / 1000) * 2u;
+    }
+    FILE *fp = fopen(path, "wb");
+    if (fp == NULL) {
+        return false;
+    }
+    uint8_t h[44];
+    memset(h, 0, sizeof(h));
+    memcpy(h, "RIFF", 4);
+    cue_put_le32(h + 4, 36u + pcm_bytes);
+    memcpy(h + 8, "WAVEfmt ", 8);
+    cue_put_le32(h + 16, 16);
+    cue_put_le16(h + 20, 1); /* PCM */
+    cue_put_le16(h + 22, 1); /* mono */
+    cue_put_le32(h + 24, AUDIO_REC_RATE);
+    cue_put_le32(h + 28, AUDIO_REC_RATE * 2);
+    cue_put_le16(h + 32, 2);
+    cue_put_le16(h + 34, 16);
+    memcpy(h + 36, "data", 4);
+    cue_put_le32(h + 40, pcm_bytes);
+    bool ok = (fwrite(h, 1, sizeof(h), fp) == sizeof(h));
+    int16_t chunk[256];
+    for (int s = 0; s < n && ok; s++) {
+        const int total = AUDIO_REC_RATE * tab[s].ms / 1000;
+        int pos = 0;
+        while (pos < total && ok) {
+            int c = total - pos;
+            if (c > (int)(sizeof(chunk) / sizeof(chunk[0]))) {
+                c = (int)(sizeof(chunk) / sizeof(chunk[0]));
+            }
+            for (int i = 0; i < c; i++) {
+                chunk[i] = cue_render_sample(&tab[s], pos + i, total);
+            }
+            ok = (fwrite(chunk, sizeof(int16_t), (size_t)c, fp) == (size_t)c);
+            pos += c;
+        }
+    }
+    if (fclose(fp) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        remove(path);
+    }
+    return ok;
 }
 
 bool audio_play_dingdong(void)
@@ -1014,14 +1307,17 @@ static size_t json_escape(char *dst, size_t cap, const char *src)
 
 /* TTS 요청을 보내고 응답 본문을 읽을 수 있는 상태로 연다. 실패하면 NULL (s_err에 사유).
  * v0.4.8: 브리핑 낭독(스트리밍 재생)과 호출어 응답 캐시(메모리로 받기)가 같이 쓴다. */
-static esp_http_client_handle_t tts_http_open(const char *text)
+/* v0.9.6: 요청 본문을 지정 버퍼(body, TTS_BODY_MAX 이상)에 만든다.
+ *  voice 태스크는 s_tts_body를, 두 번째 문장 미리받기 태스크는 자기 전용 s_pair_body를 써서
+ *  두 요청이 겹쳐도 본문 버퍼가 서로 덮이지 않게 한다. */
+static esp_http_client_handle_t tts_http_open_buf(const char *text, char *body, size_t body_cap)
 {
     if (text == NULL || text[0] == '\0') {
         set_err("읽을 글이 없습니다");
         return NULL;
     }
-    if (!audio_bufs_ensure()) {
-        set_err("오디오 버퍼 메모리 없음");
+    if (body == NULL || body_cap < TTS_BODY_MAX) {
+        set_err("TTS 요청 버퍼가 없습니다");
         return NULL;
     }
     char key[OAI_KEY_MAX + 1];
@@ -1030,18 +1326,17 @@ static esp_http_client_handle_t tts_http_open(const char *text)
         return NULL;
     }
 
-    char *body = s_tts_body;
-    int n = snprintf(body, TTS_BODY_MAX,
+    int n = snprintf(body, body_cap,
                      "{\"model\":\"%s\",\"voice\":\"%s\",\"response_format\":\"wav\",\"input\":\"",
                      OAI_TTS_MODEL, OAI_TTS_VOICE);
-    if (n <= 0 || n >= TTS_BODY_MAX) {
+    if (n <= 0 || (size_t)n >= body_cap) {
         memset(key, 0, sizeof(key));
         set_err("TTS 요청이 너무 깁니다");
         return NULL;
     }
-    const size_t esc = json_escape(body + n, TTS_BODY_MAX - (size_t)n - 4, text);
+    const size_t esc = json_escape(body + n, body_cap - (size_t)n - 4, text);
     n += (int)esc;
-    n += snprintf(body + n, TTS_BODY_MAX - (size_t)n, "\"}");
+    n += snprintf(body + n, body_cap - (size_t)n, "\"}");
     const int body_len = n;
 
     esp_http_client_config_t cfg;
@@ -1096,6 +1391,15 @@ static esp_http_client_handle_t tts_http_open(const char *text)
     return cli;
 }
 
+static esp_http_client_handle_t tts_http_open(const char *text)
+{
+    if (!audio_bufs_ensure()) {
+        set_err("오디오 버퍼 메모리 없음");
+        return NULL;
+    }
+    return tts_http_open_buf(text, s_tts_body, TTS_BODY_MAX);
+}
+
 /* v0.9.5 진단: 마지막 TTS 준비(캐시 읽기 또는 OpenAI 받기, 재생 시간 제외) 소요 ms와 캐시 히트 여부 */
 static uint32_t s_last_tts_ms = 0;
 static bool s_last_tts_cache = false;
@@ -1110,7 +1414,9 @@ void audio_tts_last_info(uint32_t *ms, bool *cache_hit)
     }
 }
 
-bool audio_tts_speak(const char *text)
+/* v0.9.6: answer_cue=true면 TTS WAV 준비가 끝난 뒤 재생 바로 전에 답변 준비 차임(E5, 100ms + 50ms 무음)을
+ *  울린다(SD /sdcard/sounds/reply.wav 우선). 일반 브리핑·알람·호출 응답은 false 그대로다. */
+static bool tts_speak_impl(const char *text, bool answer_cue)
 {
     /* v0.4.13: 브리핑 목소리 끊김 제거.
      *  예전에는 TTS HTTP 응답을 실시간으로 재생(wav_stream_play)해서 Wi-Fi가 잠깐 출렁여도
@@ -1149,12 +1455,334 @@ bool audio_tts_speak(const char *text)
     }
     s_last_tts_ms = (uint32_t)((esp_timer_get_time() - t_prep) / 1000);
     s_last_tts_cache = from_cache;
+    if (answer_cue && !play_abort()) {
+        audio_play_answer_cue(); /* v0.9.6: 답변 시작 직전 준비 차임 — 말 시작과 겹치지 않게 50ms 간격 포함 */
+    }
     const bool ok = audio_play_wav_memory(buf, len);
     /* 처음 받은 WAV는 재생을 마친 뒤 SD카드에 저장해 다음부터 API 없이 재생한다 (재생 지연 없음) */
     if (ok && !from_cache && ckey[0] != '\0' && len >= 64 && memcmp(buf, "RIFF", 4) == 0) {
         tts_cache_store(ckey, buf, len);
     }
     heap_caps_free(buf);
+    return ok;
+}
+
+bool audio_tts_speak(const char *text)
+{
+    return tts_speak_impl(text, false);
+}
+
+bool audio_tts_speak_answer(const char *text)
+{
+    return tts_speak_impl(text, true);
+}
+
+/* ================= v0.9.6: 문장 사이 텀 최소화 (첫 문장 재생 중 다음 문장 미리 받기) =================
+ *  speak_answer()는 답을 첫 문장과 나머지로 나눠 첫 문장을 먼저 들려준다(v0.8.0).
+ *  그런데 두 번째 문장은 첫 문장 재생이 끝난 뒤에야 OpenAI TTS 요청(TLS 핸드셰이크 포함)을 시작해서
+ *  "지금 공릉동 날씨는 …(1~2초 침묵)… 합니다"처럼 문장 사이 텀이 생겼다.
+ *  v0.9.6은 첫 문장 WAV를 받은 직후 별도 태스크(ttspair, 내부 RAM 6KB 스택)로 두 번째 문장 TTS WAV를
+ *  PSRAM 전용 버퍼(1.5MB)에 미리 받아 두고, 첫 문장 재생이 끝나면 바로 이어 재생한다.
+ *  - 첫 문장 재생(voice 태스크)과 다운로드(ttspair)만 겹치고 스피커/마이크는 voice 태스크 한 곳만 만진다.
+ *  - 큰 버퍼는 전부 PSRAM 힙(audio_big_alloc) — voice 태스크 스택에는 포인터·작은 상태만 둔다.
+ *  - 메모리 부족·태스크 생성 실패·다운로드 실패·타임아웃이면 예전처럼 두 번째 문장을 순차 재생한다.
+ *  - 사용자가 말하는 중에 끊으면(play_abort) 미리받기를 취소하고 버퍼를 정리한 뒤 바로 돌아간다. */
+#define TTS_PAIR_BUF_MAX        (1536 * 1024) /* 한 문장 상한 (~31초 @24kHz 16bit) — PSRAM */
+#define TTS_PAIR_TEXT_MAX       1024
+#define TTS_PAIR_STACK          6144 /* TLS·HTTP를 쓰므로 내부 RAM (wakecache 태스크와 같은 크기) */
+#define TTS_PAIR_STATE_IDLE     0
+#define TTS_PAIR_STATE_FETCHING 1
+#define TTS_PAIR_STATE_OK       2
+#define TTS_PAIR_STATE_FAIL     3
+
+static uint8_t *s_pair_buf = NULL;
+static size_t s_pair_len = 0;
+static volatile int s_pair_state = TTS_PAIR_STATE_IDLE;
+static volatile bool s_pair_cancel = false;
+static bool s_pair_from_cache = false;
+static char s_pair_ckey[TTS_CACHE_NAME_MAX];
+static char s_pair_text[TTS_PAIR_TEXT_MAX];
+static char *s_pair_body = NULL; /* ttspair 전용 TTS 요청 JSON (TTS_BODY_MAX, PSRAM) */
+static int64_t s_pair_start_us = 0;
+static SemaphoreHandle_t s_pair_mtx = NULL;
+static SemaphoreHandle_t s_pair_sem = NULL;
+
+static void tts_pair_task(void *arg)
+{
+    (void)arg;
+    size_t len = 0;
+    bool from_cache = false;
+    bool ok = false;
+    char ckey[TTS_CACHE_NAME_MAX] = "";
+    if (!s_pair_cancel && tts_cache_key(s_pair_text, strlen(s_pair_text), ckey, sizeof(ckey))) {
+        from_cache = tts_cache_load(ckey, s_pair_buf, TTS_PAIR_BUF_MAX, &len);
+        if (from_cache) {
+            ok = true;
+        }
+    }
+    if (!ok && !s_pair_cancel) {
+        esp_http_client_handle_t cli = tts_http_open_buf(s_pair_text, s_pair_body, TTS_BODY_MAX);
+        if (cli != NULL) {
+            size_t got = 0;
+            ok = true;
+            while (got < TTS_PAIR_BUF_MAX) {
+                if (s_pair_cancel || play_abort()) {
+                    ok = false;
+                    break;
+                }
+                const int r = esp_http_client_read(cli, (char *)(s_pair_buf + got), (int)(TTS_PAIR_BUF_MAX - got));
+                if (r < 0) {
+                    ok = false;
+                    break;
+                }
+                if (r == 0) {
+                    break;
+                }
+                got += (size_t)r;
+            }
+            esp_http_client_close(cli);
+            esp_http_client_cleanup(cli);
+            if (ok && (got < 64 || memcmp(s_pair_buf, "RIFF", 4) != 0)) {
+                ok = false;
+            }
+            if (ok) {
+                len = got;
+            }
+        }
+    }
+    const uint32_t ms = (uint32_t)((esp_timer_get_time() - s_pair_start_us) / 1000);
+    xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
+    const bool cancelled = s_pair_cancel;
+    if (cancelled) {
+        heap_caps_free(s_pair_buf);
+        s_pair_buf = NULL;
+        s_pair_len = 0;
+        s_pair_state = TTS_PAIR_STATE_IDLE;
+    } else {
+        s_pair_len = len;
+        s_pair_from_cache = from_cache;
+        snprintf(s_pair_ckey, sizeof(s_pair_ckey), "%s", ckey);
+        s_pair_state = ok ? TTS_PAIR_STATE_OK : TTS_PAIR_STATE_FAIL;
+    }
+    xSemaphoreGive(s_pair_mtx);
+    if (!cancelled) {
+        ESP_LOGI(TAG, "TTS 두 번째 문장 미리받기 %s %uKB (%ums)", ok ? "완료" : "실패", (unsigned)(len / 1024),
+                 (unsigned)ms);
+    }
+    xSemaphoreGive(s_pair_sem);
+    vTaskDelete(NULL);
+}
+
+/* 두 번째 문장 미리받기 시작. 준비 실패하면 false(호출자가 순차 재생으로 폴백). */
+static bool tts_pair_start(const char *second)
+{
+    if (second == NULL || second[0] == '\0') {
+        return false;
+    }
+    if (s_pair_mtx == NULL) {
+        s_pair_mtx = xSemaphoreCreateMutex();
+        s_pair_sem = xSemaphoreCreateBinary();
+    }
+    if (s_pair_mtx == NULL || s_pair_sem == NULL) {
+        return false;
+    }
+    if (s_pair_body == NULL) {
+        s_pair_body = (char *)audio_big_alloc(TTS_BODY_MAX);
+        if (s_pair_body == NULL) {
+            return false;
+        }
+    }
+    xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
+    if (s_pair_state != TTS_PAIR_STATE_IDLE) {
+        xSemaphoreGive(s_pair_mtx);
+        return false; /* 직전 미리받기가 아직 정리 중이면 순차 재생으로 폴백 */
+    }
+    uint8_t *buf = (uint8_t *)audio_big_alloc(TTS_PAIR_BUF_MAX);
+    if (buf == NULL) {
+        xSemaphoreGive(s_pair_mtx);
+        return false;
+    }
+    snprintf(s_pair_text, sizeof(s_pair_text), "%s", second);
+    s_pair_buf = buf;
+    s_pair_len = 0;
+    s_pair_from_cache = false;
+    s_pair_ckey[0] = '\0';
+    s_pair_cancel = false;
+    s_pair_state = TTS_PAIR_STATE_FETCHING;
+    s_pair_start_us = esp_timer_get_time();
+    xSemaphoreGive(s_pair_mtx);
+    (void)xSemaphoreTake(s_pair_sem, 0); /* 이전 신호 비우기 */
+    if (xTaskCreate(tts_pair_task, "ttspair", TTS_PAIR_STACK, NULL, 3, NULL) != pdPASS) {
+        xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
+        heap_caps_free(s_pair_buf);
+        s_pair_buf = NULL;
+        s_pair_state = TTS_PAIR_STATE_IDLE;
+        xSemaphoreGive(s_pair_mtx);
+        return false;
+    }
+    return true;
+}
+
+/* 미리받기 결과를 받는다. 반환 1 = buf_out(호출자가 heap_caps_free), 0 = 없음(실패·취소·시간 초과).
+ *  취소·시간 초과 시에는 태스크가 자기 버퍼를 정리하도록 표시만 하고 바로 돌아간다. */
+static int tts_pair_wait(uint8_t **buf_out, size_t *len_out, bool *cache_out, char *ckey_out, size_t ckey_cap,
+                         int timeout_ms)
+{
+    if (buf_out != NULL) {
+        *buf_out = NULL;
+    }
+    int waited = 0;
+    for (;;) {
+        xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
+        const int st = s_pair_state;
+        if (st == TTS_PAIR_STATE_OK) {
+            if (buf_out != NULL) {
+                *buf_out = s_pair_buf;
+            }
+            if (len_out != NULL) {
+                *len_out = s_pair_len;
+            }
+            if (cache_out != NULL) {
+                *cache_out = s_pair_from_cache;
+            }
+            if (ckey_out != NULL && ckey_cap > 0) {
+                snprintf(ckey_out, ckey_cap, "%s", s_pair_ckey);
+            }
+            s_pair_buf = NULL;
+            s_pair_len = 0;
+            s_pair_state = TTS_PAIR_STATE_IDLE;
+            xSemaphoreGive(s_pair_mtx);
+            return 1;
+        }
+        if (st == TTS_PAIR_STATE_FAIL) {
+            if (s_pair_buf != NULL) {
+                heap_caps_free(s_pair_buf);
+            }
+            s_pair_buf = NULL;
+            s_pair_state = TTS_PAIR_STATE_IDLE;
+            xSemaphoreGive(s_pair_mtx);
+            return 0;
+        }
+        if (st == TTS_PAIR_STATE_IDLE) {
+            xSemaphoreGive(s_pair_mtx);
+            return 0;
+        }
+        /* 아직 받는 중(FETCHING) */
+        if (play_abort() || waited >= timeout_ms) {
+            s_pair_cancel = true; /* 태스크가 끝날 때 자기 버퍼를 해제한다 */
+            xSemaphoreGive(s_pair_mtx);
+            ESP_LOGW(TAG, "TTS 두 번째 문장 미리받기 취소 (%s)", play_abort() ? "사용자 끊김" : "시간 초과");
+            return 0;
+        }
+        xSemaphoreGive(s_pair_mtx);
+        if (xSemaphoreTake(s_pair_sem, pdMS_TO_TICKS(50)) == pdTRUE) {
+            /* 상태가 바뀌었을 수 있다 — 다시 확인 */
+        }
+        waited += 50;
+    }
+}
+
+/* v0.9.6: 첫 문장 → 나머지 문장을 이어 재생한다. 첫 문장을 재생하는 동안 두 번째 문장 TTS를 미리 받아
+ *  문장 사이 텀을 없앤다. 실패하면 audio_tts_speak() 두 번(예전 동작)과 같다. */
+bool audio_tts_speak_pair(const char *first, const char *second)
+{
+    if (first == NULL || first[0] == '\0') {
+        return false;
+    }
+    if (second == NULL || second[0] == '\0') {
+        return audio_tts_speak(first);
+    }
+    if (!audio_bufs_ensure()) {
+        set_err("오디오 버퍼 메모리 없음");
+        return false;
+    }
+    /* 1) 첫 문장 WAV 준비 — audio_tts_speak()와 같은 순서(캐시 → OpenAI TTS) */
+    const int64_t t_prep = esp_timer_get_time();
+    uint8_t *buf1 = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
+    if (buf1 == NULL) {
+        set_err("브리핑 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+        return false;
+    }
+    size_t len1 = 0;
+    bool cache1 = false;
+    char ckey1[TTS_CACHE_NAME_MAX] = "";
+    if (tts_cache_key(first, strlen(first), ckey1, sizeof(ckey1))) {
+        cache1 = tts_cache_load(ckey1, buf1, AUDIO_WAV_BUF_MAX, &len1);
+    }
+    if (!cache1) {
+        if (!audio_tts_wav_buffer(first, buf1, AUDIO_WAV_BUF_MAX, &len1)) {
+            s_last_tts_ms = (uint32_t)((esp_timer_get_time() - t_prep) / 1000);
+            s_last_tts_cache = false;
+            heap_caps_free(buf1);
+            return false;
+        }
+        if (len1 >= AUDIO_WAV_BUF_MAX) {
+            ESP_LOGW(TAG, "TTS WAV가 버퍼 상한(%uKB)에 닿아 뒷부분이 잘렸습니다", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+        }
+        ESP_LOGI(TAG, "TTS 첫 문장 WAV %uKB 받음 → 메모리 재생", (unsigned)(len1 / 1024));
+    } else {
+        ESP_LOGI(TAG, "TTS 첫 문장 SD 캐시 재생: %s (%uKB) — API 호출 없음", ckey1, (unsigned)(len1 / 1024));
+    }
+    s_last_tts_ms = (uint32_t)((esp_timer_get_time() - t_prep) / 1000);
+    s_last_tts_cache = cache1;
+
+    /* 2) 첫 문장을 재생하는 동안 두 번째 문장 TTS를 미리 받는다 */
+    const bool prefetch = tts_pair_start(second);
+
+    if (!play_abort()) {
+        audio_play_answer_cue(); /* v0.9.6: 답변 시작 직전 준비 차임(E5) — 첫 문장 재생 전에 50ms 간격 포함 */
+    }
+    bool ok = audio_play_wav_memory(buf1, len1);
+    /* 처음 받은 WAV는 재생을 마친 뒤 SD카드에 저장해 다음부터 API 없이 재생한다 */
+    if (ok && !cache1 && ckey1[0] != '\0' && len1 >= 64 && memcmp(buf1, "RIFF", 4) == 0) {
+        tts_cache_store(ckey1, buf1, len1);
+    }
+    heap_caps_free(buf1);
+
+    if (!prefetch) {
+        if (ok && !play_abort()) {
+            ok = audio_tts_speak(second);
+        }
+        return ok;
+    }
+    if (play_abort()) {
+        /* 재생 중 사용자가 끊음 — 미리받기 취소(태스크가 버퍼 정리) */
+        xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
+        if (s_pair_state == TTS_PAIR_STATE_FETCHING) {
+            s_pair_cancel = true;
+        } else if (s_pair_state == TTS_PAIR_STATE_OK || s_pair_state == TTS_PAIR_STATE_FAIL) {
+            if (s_pair_buf != NULL) {
+                heap_caps_free(s_pair_buf);
+            }
+            s_pair_buf = NULL;
+            s_pair_len = 0;
+            s_pair_state = TTS_PAIR_STATE_IDLE;
+        }
+        xSemaphoreGive(s_pair_mtx);
+        return ok;
+    }
+    uint8_t *buf2 = NULL;
+    size_t len2 = 0;
+    bool cache2 = false;
+    char ckey2[TTS_CACHE_NAME_MAX] = "";
+    if (tts_pair_wait(&buf2, &len2, &cache2, ckey2, sizeof(ckey2), 2000) == 1 && buf2 != NULL) {
+        if (!play_abort()) {
+            ok = audio_play_wav_memory(buf2, len2);
+        }
+        if (ok && !cache2 && ckey2[0] != '\0' && len2 >= 64 && memcmp(buf2, "RIFF", 4) == 0) {
+            tts_cache_store(ckey2, buf2, len2);
+        }
+        heap_caps_free(buf2);
+        return ok;
+    }
+    if (play_abort()) {
+        return ok;
+    }
+    /* 미리받기 실패·시간 초과 → 예전처럼 두 번째 문장을 순차 재생 */
+    ESP_LOGW(TAG, "TTS 두 번째 문장 미리받기 실패 → 순차 재생으로 폴백");
+    if (ok) {
+        ok = audio_tts_speak(second);
+    }
     return ok;
 }
 
@@ -1416,7 +2044,17 @@ static const char CHAT_SYSTEM_KO[] =
     "설정된 알람을 묻거나 확인하면 [ALARM_LIST] 로만 쓴다. "
     "취소는 [ALARM_CANCEL] all(전부), [ALARM_CANCEL] timer(타이머만), [ALARM_CANCEL] HH:MM(그 시각 알람, 여러 개면 쉼표), "
     "[ALARM_CANCEL] nearest(어느 것인지 콕 집지 않은 '알람 꺼줘') 중 하나로만 쓴다. "
-    "알람·타이머와 상관없는 질문에는 이 태그들을 쓰지 않는다.";
+    "알람·타이머와 상관없는 질문에는 이 태그들을 쓰지 않는다. "
+    /* v0.9.6: 날짜·시각을 기계 숫자(2026-12-20 05:19)로 읽지 않고 말하듯 자연스러운 한국어로 말한다. */
+    "v0.9.6: 지금 몇 시·날짜·요일을 묻거나 답에 날짜·시각을 말할 때는 '2026-12-20 05:19' 같은 숫자 표기를 그대로 읽지 말고 "
+    "'이천이십육년 십이월 이십일 일요일, 오전 다섯 시 십구 분'처럼 한국어로 자연스럽게 풀어 말한다. "
+    "시각은 '오전 몇 시 몇 분' 또는 '오후 몇 시 몇 분'으로, 날짜는 '몇 월 며칠 무슨 요일'로 말한다. "
+    "(위 알람 설정 태그 [ALARM_SET] YYYY-MM-DD HH:MM만은 계산용이니 숫자 형식을 그대로 쓴다.) "
+    /* v0.9.6: 정육 현장 부위명 동의어 — 비슷한 이름 중 최신 입고를 고른다. */
+    "v0.9.6: 정육 부위 이름은 현장에서 쓰는 여러 이름을 함께 찾아본다. '앞다리살'은 '돼지 미전지'와 '돼지 전지' 둘 다 보고 "
+    "최근 입고일(ld)이 더 최신인 쪽을 쓴다. '뒷다리살'은 '후지', '목살'은 '목심'과 '목전지'를 구분해 찾고, "
+    "'삼겹살'은 '미삼겹'과 '삼겹살' 중 최근 입고일이 더 최신인 쪽을 쓴다. "
+    "이름이 비슷한 옛 입고만 보고 다른 부위를 답하지 않는다.";
 
 /* v0.7.0: 시스템 프롬프트(s_chat_sys)에 이어 붙이는 헬퍼 — 남는 공간이 없으면 조용히 자른다 */
 static void chat_sys_append(char *buf, int cap, int *len, const char *fmt, ...)
@@ -1599,9 +2237,11 @@ static void chat_hist_push(const char *role, const char *text)
  *  요청 본문은 ai_engine.c의 ai_chat_body_build(), 응답 해석은 아래 chat_take_answer()가 맡는다. */
 
 /* 요청을 보내고 응답 본문을 resp에 담는다. 전송까지 성공하면 true(HTTP 상태는 *status_out).
- *  v0.9.5: xgoog=true면 Gemini 네이티브(x-goog-api-key 헤더), false면 Bearer(OpenAI·Gemini OpenAI 호환). */
-static bool chat_http_call(const char *url, const char *key, bool xgoog, const char *body, int body_len,
-                           char *resp, int resp_cap, int *status_out, char *err_out, size_t err_len)
+ *  v0.9.5: xgoog=true면 Gemini 네이티브(x-goog-api-key 헤더), false면 Bearer(OpenAI·Gemini OpenAI 호환).
+ *  v0.9.6: 타임아웃을 인자로 받는 chat_http_call_to()를 두고, Tavily(9초)와 LLM(30초)이 같이 쓴다. */
+static bool chat_http_call_to(const char *url, const char *key, bool xgoog, const char *body, int body_len,
+                              char *resp, int resp_cap, int *status_out, int timeout_ms, char *err_out,
+                              size_t err_len)
 {
     if (status_out != NULL) {
         *status_out = 0;
@@ -1611,7 +2251,7 @@ static bool chat_http_call(const char *url, const char *key, bool xgoog, const c
     cfg.url = url;
     cfg.method = HTTP_METHOD_POST;
     cfg.crt_bundle_attach = esp_crt_bundle_attach;
-    cfg.timeout_ms = 30000;
+    cfg.timeout_ms = timeout_ms;
     cfg.buffer_size = HTTP_BUF;
     cfg.buffer_size_tx = HTTP_BUF;
     cfg.max_redirection_count = 5;
@@ -1670,6 +2310,12 @@ done:
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
     return ok;
+}
+
+static bool chat_http_call(const char *url, const char *key, bool xgoog, const char *body, int body_len,
+                           char *resp, int resp_cap, int *status_out, char *err_out, size_t err_len)
+{
+    return chat_http_call_to(url, key, xgoog, body, body_len, resp, resp_cap, status_out, 30000, err_out, err_len);
 }
 
 /* 응답 JSON에서 답을 꺼내 정리한다(마크다운 제거 · [MEM_SAVE]/[MEM_DEL] 태그 실행).
@@ -1806,6 +2452,70 @@ static bool gem_native_take_answer(char *resp, int status, char *answer_out, siz
     }
     return ok;
 }
+/* v0.9.6: Tavily 무료 실시간 검색 — 질문이 실시간/최신 외부 정보이고 tavily_key가 있으면
+ *  POST https://api.tavily.com/search 로 요약·스니펫 3줄을 받아 시스템 프롬프트에 붙인다.
+ *  키 없음·트리거 아님·실패·타임아웃이면 아무것도 하지 않고 false(대화는 기존 경로 그대로).
+ *  응답 버퍼는 s_chat_resp(PSRAM 32KB)를 잠깐 빌려 쓴다(LLM 요청 전이라 비어 있다). */
+static bool chat_sys_append_tavily(char *buf, int cap, int *len, const char *question, int *hits_out,
+                                   uint32_t *ms_out)
+{
+    if (hits_out != NULL) {
+        *hits_out = 0;
+    }
+    if (ms_out != NULL) {
+        *ms_out = 0;
+    }
+    if (buf == NULL || len == NULL || question == NULL || !ai_tavily_wants_search(question)) {
+        return false;
+    }
+    char tkey[AI_KEY_MAX + 1];
+    tkey[0] = '\0';
+    if (!ai_engine_get_tavily_key(tkey, sizeof(tkey))) {
+        return false;
+    }
+    if (s_tavily_req == NULL || s_search_ctx == NULL) {
+        memset(tkey, 0, sizeof(tkey));
+        return false;
+    }
+    const int64_t t0 = esp_timer_get_time();
+    const int qlen = ai_tavily_body_build(s_tavily_req, TAVILY_REQ_MAX, tkey, question);
+    bool ok = false;
+    int hits = 0;
+    int status = 0;
+    if (qlen > 0) {
+        char terr[128] = "";
+        const bool tx = chat_http_call_to(TAVILY_URL, tkey, false, s_tavily_req, qlen, s_chat_resp, CHAT_RESP_MAX,
+                                          &status, TAVILY_TIMEOUT_MS, terr, sizeof(terr));
+        if (tx && status == 200) {
+            hits = ai_tavily_parse(s_chat_resp, s_search_ctx, SEARCH_CTX_MAX);
+            ok = hits > 0;
+        }
+        if (!ok) {
+            ESP_LOGW(TAG, "Tavily 검색 실패 (HTTP %d, %s) → 검색 없이 계속", status,
+                     terr[0] != '\0' ? terr : "사유 없음");
+        }
+    }
+    memset(tkey, 0, sizeof(tkey));
+    const uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    if (hits_out != NULL) {
+        *hits_out = hits;
+    }
+    if (ms_out != NULL) {
+        *ms_out = ms;
+    }
+    ai_engine_note_tavily(true, ok, hits, ms);
+    sd_log("AI", "Tavily %s %d줄 %ums HTTP %d", ok ? "OK" : "FAIL", hits, (unsigned)ms, status);
+    ESP_LOGI(TAG, "Tavily 검색 %s %d줄 %ums HTTP %d", ok ? "성공" : "실패", hits, (unsigned)ms, status);
+    if (!ok) {
+        return false;
+    }
+    chat_sys_append(buf, cap, len,
+                    "\n[Tavily 실시간 검색 결과 — 질문 '%s' 기준. 아래 요약·스니펫만 근거로 사실대로 짧게 답하고, "
+                    "출처 URL이나 제목은 읽지 않는다. 결과에 없는 내용은 지어내지 않는다.]\n%s\n",
+                    question, s_search_ctx);
+    return true;
+}
+
 /* v0.9.5 진단/안전 상태 — Gemini Google 검색 그라운딩과 reasoning_effort 재시도 기억 */
 static int s_ground_state = 0; /* 0=아직 모름(try) · 1=사용 가능(ok) · 2=이번 부팅 끔(off) · 3=잠시 쉼(cool) */
 static int64_t s_ground_retry_us = 0;
@@ -1861,6 +2571,10 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
     /* v0.6.5: 시스템 프롬프트에 지금 한국 시각(요일 포함)을 채워 넣는다 — "9시 50분", "내일 아침 7시", "10분 뒤" 계산용.
      *        CHAT_SYSTEM_KO는 %04d-%02d-%02d %02d:%02d %s(요일) 자리표시자를 가진 서식 문자열이다.
      *        결과는 PSRAM의 s_chat_sys에 쓴다(voice 태스크 10KB 스택 보호). */
+    bool tavily_used = false;
+    uint32_t tavily_ms = 0;
+    int tavily_hits = 0;
+    ai_engine_note_tavily(false, false, 0, 0); /* v0.9.6: 이번 질문의 Tavily 검색 상태 초기화 */
     {
         struct tm kt;
         memset(&kt, 0, sizeof(kt));
@@ -1876,6 +2590,8 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
             sl = CHAT_SYS_MAX - 1;
         }
         chat_sys_append_data(s_chat_sys, CHAT_SYS_MAX, &sl, question);
+        /* v0.9.6: 실시간·최신 외부 정보 질문이면 Tavily 검색 결과를 붙인다(실패·키 없음이면 그대로 진행) */
+        tavily_used = chat_sys_append_tavily(s_chat_sys, CHAT_SYS_MAX, &sl, question, &tavily_hits, &tavily_ms);
     }
 
     /* v0.6.4: 최근 대화(최대 6개 user/assistant 메시지)를 이어 넣는다 — 포인터 배열만 스택에 둔다. */
@@ -1910,8 +2626,9 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
     /* v0.9.5: Gemini는 먼저 네이티브 generateContent + google_search 그라운딩으로 실시간 검색 답변을 시도한다.
      *  Google 공식 문서(2026-12): OpenAI 호환 엔드포인트는 google_search 그라운딩 미지원, 네이티브 google_search
      *  도구만 지원. 무료 티어 gemini-helium은 문서상 그라운딩 "Not available"이라 400/403/429가 올 수 있다
-     *  → 그 경우 조용히 일반 Gemini(OpenAI 호환)로 폴백하고, 이번 부팅(또는 잠시) 동안 검색 시도를 건너뛴다. */
-    if (prov == AI_PROV_GEMINI) {
+     *  → 그 경우 조용히 일반 Gemini(OpenAI 호환)로 폴백하고, 이번 부팅(또는 잠시) 동안 검색 시도를 건너뛴다.
+     *  v0.9.6: Tavily 검색 결과가 이미 붙었으면(tavily_used) 그라운딩은 건너뛰고 바로 일반 Gemini로 간다. */
+    if (prov == AI_PROV_GEMINI && !tavily_used) {
         const int64_t now_us = esp_timer_get_time();
         bool allow = true;
         if (s_ground_state == 2) {
@@ -2061,15 +2778,26 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
             snprintf(stage, sizeof(stage), "%s", ai_prov_name(used_prov));
         }
     }
+    /* v0.9.6: Tavily를 거쳤으면 stage 앞에 tavily→ 를 붙여 /api/info·SD 로그에서 바로 보이게 한다 */
+    if (ok && tavily_used && strncmp(stage, "tavily", 6) != 0) {
+        char tstage[32];
+        snprintf(tstage, sizeof(tstage), "tavily→%s", stage);
+        snprintf(stage, sizeof(stage), "%s", tstage);
+    }
     if (!ok && stage[0] == '\0') {
         snprintf(stage, sizeof(stage), "%s", ground_failed ? "검색실패→실패" : "실패");
     }
     const uint32_t ms = (uint32_t)((esp_timer_get_time() - t_start) / 1000);
     ai_engine_note_chat(ok, used_prov, used_model, fallback, retry, final_status, ms, stage);
-    ESP_LOGI(TAG, "LLM %s %s(%s) %ums HTTP %d (%s%s)", ok ? "성공" : "실패", ai_prov_name(used_prov), used_model,
-             (unsigned)ms, final_status, fallback ? "폴백" : "", retry ? " 재시도" : "");
-    sd_log("AI", "LLM %s %s %s %ums HTTP %d%s%s", ok ? "OK" : "FAIL", ai_prov_name(used_prov), used_model,
-           (unsigned)ms, final_status, fallback ? " 폴백" : "", retry ? " 재시도" : "");
+    ESP_LOGI(TAG, "LLM %s %s(%s) %ums HTTP %d (%s%s) %s", ok ? "성공" : "실패", ai_prov_name(used_prov), used_model,
+             (unsigned)ms, final_status, fallback ? "폴백" : "", retry ? " 재시도" : "",
+             tavily_used ? "tavily" : "검색없음");
+    sd_log("AI", "LLM %s %s %s %ums HTTP %d%s%s%s", ok ? "OK" : "FAIL", ai_prov_name(used_prov), used_model,
+           (unsigned)ms, final_status, fallback ? " 폴백" : "", retry ? " 재시도" : "",
+           tavily_used ? " tavily검색" : "");
+    if (tavily_used) {
+        sd_log("AI", "Tavily 검색 %d줄 %ums 사용 → %s", tavily_hits, (unsigned)tavily_ms, stage);
+    }
 
     if (ok) {
         /* v0.6.4: 성공한 일반 답변만 대화 맥락에 남긴다([PICKLE] 표시답은 맥락에 넣지 않는다)

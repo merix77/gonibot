@@ -336,13 +336,15 @@ bool snd_play(snd_slot_t slot)
     }
     char name[SND_NAME_MAX];
     snprintf(name, sizeof(name), "%s", s_sel[slot]);
-    /* 알람 자리를 지정하지 않았으면 v0.6.6의 legacy alarm.wav 를 그대로 쓴다 */
-    if (name[0] == '\0' && slot == SND_SLOT_ALARM) {
+    /* 슬롯을 고르지 않았으면 고정 파일 이름을 찾는다 — 알람은 v0.6.6의 legacy alarm.wav,
+     * v0.9.6은 호출도 /sdcard/sounds/wake.wav 가 있으면 그것을 쓴다(snd_seed_defaults가 만드는 파일). */
+    if (name[0] == '\0' && (slot == SND_SLOT_ALARM || slot == SND_SLOT_WAKE)) {
+        const char *legacy_name = (slot == SND_SLOT_ALARM) ? "alarm.wav" : "wake.wav";
         char legacy[SND_NAME_MAX + 24];
         struct stat st;
-        if (snd_path_of(SND_DIR, "alarm.wav", legacy, sizeof(legacy)) && stat(legacy, &st) == 0 &&
+        if (snd_path_of(SND_DIR, legacy_name, legacy, sizeof(legacy)) && stat(legacy, &st) == 0 &&
             st.st_size > 44) {
-            snprintf(name, sizeof(name), "%s", "alarm.wav");
+            snprintf(name, sizeof(name), "%s", legacy_name);
         }
     }
     if (name[0] == '\0') {
@@ -402,4 +404,36 @@ bool snd_install_tmp(const char *name)
     s_count_ms = 0;
     ESP_LOGI(TAG, "효과음 저장: %s", name);
     return true;
+}
+
+/* v0.9.6: 부팅 때 1회 — SD /sdcard/sounds 에 내장 전환 차임 3종을 WAV 파일로 만들어 둔다.
+ *  파일이 이미 있으면 건드리지 않는다(사용자가 PC·웹에서 바꿔 끼운 파일 보존).
+ *  이렇게 파일이 있으면 audio.c의 cue_play_sd_file()·snd_play()가 SD 파일을 먼저 재생하고,
+ *  파일을 지우거나 재생에 실패하면 내장 차임 합성으로 폴백한다. */
+void snd_seed_defaults(void)
+{
+    if (!snd_init() || !snd_ready()) {
+        return;
+    }
+    static const char *const names[] = {"wake.wav", "think.wav", "reply.wav"};
+    bool made = false;
+    for (int i = 0; i < 3; i++) {
+        char path[SND_NAME_MAX + 24];
+        if (!snd_path_of(SND_DIR, names[i], path, sizeof(path))) {
+            continue;
+        }
+        struct stat st;
+        if (stat(path, &st) == 0 && st.st_size > 44) {
+            continue; /* 이미 있으면 그대로 (사용자 파일 보존) */
+        }
+        if (audio_write_cue_wav(i, path)) {
+            made = true;
+            ESP_LOGI(TAG, "기본 전환 차임 생성: %s", names[i]);
+        } else {
+            ESP_LOGW(TAG, "기본 전환 차임 생성 실패: %s (%s)", names[i], audio_last_error());
+        }
+    }
+    if (made) {
+        s_count_ms = 0; /* 다음 목록 조회에서 바로 보이게 */
+    }
 }

@@ -157,22 +157,37 @@ static bool storage_usage(uint64_t *total, uint64_t *freeb, bool fresh)
     return true;
 }
 
-size_t memo_store_free_bytes(void)
+/* ==== MEMO_PURE_BEGIN ==== */
+/* v0.9.6: SD카드 용량 변환 — 128GB(127,865,454,592B) 같은 큰 값을 32bit size_t로 잘라
+ *  "3.1GB"로 표시하던 버그를 막는다. 계산은 항상 uint64_t로 하고, 32bit 필드에는 포화시켜 넣는다. */
+uint64_t memo_kb_of(uint64_t bytes)
 {
-    uint64_t total = 0, freeb = 0;
-    if (!storage_usage(&total, &freeb, false)) {
-        return 0;
-    }
-    return (size_t)freeb;
+    return bytes / 1024ULL;
 }
 
-size_t memo_store_total_bytes(void)
+uint32_t memo_kb_u32(uint64_t bytes)
+{
+    const uint64_t kb = bytes / 1024ULL;
+    return (kb > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)kb;
+}
+/* ==== MEMO_PURE_END ==== */
+
+uint64_t memo_store_free_bytes(void)
 {
     uint64_t total = 0, freeb = 0;
     if (!storage_usage(&total, &freeb, false)) {
         return 0;
     }
-    return (size_t)total;
+    return freeb;
+}
+
+uint64_t memo_store_total_bytes(void)
+{
+    uint64_t total = 0, freeb = 0;
+    if (!storage_usage(&total, &freeb, false)) {
+        return 0;
+    }
+    return total;
 }
 
 /* v0.5.0: SD카드 마운트 시도. 성공하면 /sdcard, 실패하면 false */
@@ -535,9 +550,9 @@ int memo_store_save(const uint8_t *wav, size_t len, const char *text)
         s_usage_ms = 0; /* 저장 뒤 남은 용량은 다시 잰다 */
         s_count_ms = 0;
         s_last_err[0] = '\0';
-        ESP_LOGI(TAG, "음성메모 저장: id=%d, %u바이트 (%s, 남은 공간 %uKB, 시도 %d회)", next_id,
-                 (unsigned)len, s_on_sd ? "SD카드" : "SPIFFS", (unsigned)(memo_store_free_bytes() / 1024),
-                 attempt + 1);
+        ESP_LOGI(TAG, "음성메모 저장: id=%d, %u바이트 (%s, 남은 공간 %lluKB, 시도 %d회)", next_id,
+                 (unsigned)len, s_on_sd ? "SD카드" : "SPIFFS",
+                 (unsigned long long)memo_kb_of(memo_store_free_bytes()), attempt + 1);
         return next_id;
     }
     set_err("메모 파일 쓰기 실패");

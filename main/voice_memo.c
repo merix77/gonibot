@@ -669,7 +669,7 @@ static void prune(void)
     }
     /* 남은 공간이 VM_MIN_FREE 보다 적어질 때만 오래된 것부터 정리 */
     for (guard = 0; guard < 8; guard++) {
-        const size_t freeb = memo_store_free_bytes();
+        const uint64_t freeb = memo_store_free_bytes(); /* v0.9.6: uint64_t — 32bit size_t 잘림 방지 */
         memo_store_total_bytes(); /* 캐시 갱신용 */
         if (freeb == 0 || freeb >= VM_MIN_FREE) {
             break;
@@ -677,7 +677,8 @@ static void prune(void)
         if (!oldest_name(name, sizeof(name))) {
             break;
         }
-        ESP_LOGW(TAG, "SD 여유 %uMB < %uMB → 오래된 음성 메모 %s 삭제", (unsigned)(freeb / (1024 * 1024)),
+        ESP_LOGW(TAG, "SD 여유 %lluMB < %uMB → 오래된 음성 메모 %s 삭제",
+                 (unsigned long long)(freeb / (1024ULL * 1024ULL)),
                  (unsigned)(VM_MIN_FREE / (1024 * 1024)), name);
         if (vm_delete(name) <= 0) {
             break;

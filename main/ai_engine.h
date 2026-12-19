@@ -63,8 +63,13 @@ typedef struct {
     bool last_chat_retry;        /* 400 → reasoning_effort 없이 재시도 */
     int last_chat_status;
     uint32_t last_chat_ms;       /* 재시도·폴백까지 포함한 전체 소요 */
-    char last_chat_stage[32];    /* gemini-search | gemini | 검색실패→gemini | gemini→openai 등 */
+    char last_chat_stage[32];    /* gemini-search | gemini | 검색실패→gemini | tavily→gemini 등 */
     char ground_state[12];       /* Gemini Google 검색 그라운딩: try | ok | off | cool */
+    /* v0.9.6: Tavily 검색 — 마지막 질문에서 썼는지, 몇 건, 몇 ms 걸렸는지 */
+    bool last_tavily_used;       /* tavily_key가 있고 트리거에 걸려 호출했는지 */
+    bool last_tavily_ok;         /* 200 + 요약/스니펫 1건 이상 */
+    int last_tavily_hits;        /* 주입한 줄 수(요약 + 스니펫) */
+    uint32_t last_tavily_ms;
 } ai_stats_t;
 
 #define AI_STT_BOUNDARY "----gonibotBoundary7MA4YWxkTrZu0gW"
@@ -112,6 +117,16 @@ int ai_gem_native_body_build(char *dst, size_t cap, const char *model, const cha
  *  [PICKLE]·[MEM_SAVE: ...]·[ALARM_...] 같은 대괄호 태그는 건드리지 않는다(숫자만 든 각주만). */
 void ai_clean_citations(char *s);
 
+/* v0.9.6: Tavily 무료 실시간 검색 — 순수 함수 3개(호스트 단위 시험 대상).
+ *  · ai_tavily_wants_search: 질문이 실시간/최신 외부 정보(뉴스·환율·주가·시세·금리·오늘 경기 등)를 묻는지.
+ *    공릉동 날씨·시간/날짜·가게 매입/납품/매출·장기 기억·알람·피클 명령은 제외한다.
+ *  · ai_tavily_body_build: POST /search 본문 JSON (api_key·query·search_depth basic·max_results 3·include_answer)
+ *  · ai_tavily_parse: 응답 JSON에서 answer + results[0..2]의 title/content를 뽑아 프롬프트용 글 생성.
+ *    주입한 줄 수(1~4)를 돌려주고, 쓸 내용이 없으면 0을 돌려준다. */
+bool ai_tavily_wants_search(const char *question);
+int ai_tavily_body_build(char *dst, size_t cap, const char *api_key, const char *query);
+int ai_tavily_parse(const char *json, char *out, size_t cap);
+
 /* ---------- 기기 함수 (NVS·키) ---------- */
 
 /* NVS에 저장된 원문 provider 문자열 (""=자동). 없으면 out="" */
@@ -126,6 +141,11 @@ bool ai_engine_gem_set(void);
 bool ai_engine_get_groq_key(char *out, size_t len);
 bool ai_engine_set_groq_key(const char *key);
 bool ai_engine_groq_set(void);
+
+/* v0.9.6: Tavily 검색 API 키 (NVS tavily_key, 무료 월 1,000건 — 선택) */
+bool ai_engine_get_tavily_key(char *out, size_t len);
+bool ai_engine_set_tavily_key(const char *key);
+bool ai_engine_tavily_set(void);
 
 void ai_engine_get_model(char *out, size_t len);
 bool ai_engine_set_model(const char *model);
@@ -148,6 +168,8 @@ void ai_engine_tail4(const char *value, char *out, size_t len);
 void ai_engine_note_chat(bool ok, ai_prov_t prov, const char *model, bool fallback, bool retry, int status,
                          uint32_t ms, const char *stage);
 void ai_engine_note_stt(bool ok, bool groq, const char *model, int status, uint32_t ms);
+/* v0.9.6: 마지막 질문의 Tavily 검색 결과(사용 여부·성공·줄 수·소요 ms) */
+void ai_engine_note_tavily(bool used, bool ok, int hits, uint32_t ms);
 /* Gemini Google 검색 그라운딩 상태 문자열("try"/"ok"/"off"/"cool") */
 void ai_engine_set_ground_state(const char *state);
 void ai_engine_stats(ai_stats_t *out);

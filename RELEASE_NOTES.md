@@ -1,3 +1,46 @@
+## 고니봇 v0.9.6 — SD 용량 119.1GB 표시 · 문장 사이 텀 제거 · 시간·부위명 말하기 · Tavily 실시간 검색 · 효과음 3종 · 호출어 감도
+
+실물 v0.9.5 사용자 제보(``SD카드 여유 3.0GB / 3.1GB``, ``지금 공릉동 날씨는 하고 좀 있다가 다음얘기하는데``, ``지금 몇시야 물어보니까 날짜 시간을 그냥 숫자로 읽어버리네``, ``돼지 앞다리살`` 오매칭, ``가까이서 불러야 하네``, ``아리야 부르면 삡소리나고 눈으로 넘어가는데 소리가 좀 촌스러워``, ``생각중 전환될때 답변전에도``, ``메모리를 적극 활용해``)를 **한 판(v0.9.6)**에 모아 최소·정밀 수정으로 반영했습니다. v0.9.5 이하의 재부팅 수정·날씨 주입·AI 엔진 선택·SD 6종·장기 기억·알람 등은 손대지 않았습니다.
+
+### 1. SD카드 용량 표시 오버플로 수정 — 3.1GB → 119.1GB (`main/memo_store.c/.h`, `voice.c/.h`, `voice_memo.c`, `web_server.c`)
+- **원인**: `esp_vfs_fat_info()`는 `uint64_t`로 실제 119.1GB(127,865,454,592B)를 돌려주지만 `memo_store_free_bytes()/total_bytes()`가 32bit `size_t`로 캐스팅해 `119.1GB mod 4GiB = 3.1GB`로 잘렸습니다.
+- **수정**: 두 함수의 반환형을 `uint64_t`로 통일하고 호출부를 정리했습니다 — `memo_kb_of()/memo_kb_u32()` 순수 변환(128GB=124,868,608KB), `voice_status_t`의 `memo_free_kb/total_kb`를 `uint32_t`로, `voice_memo.c` 정리 루프의 `size_t` 절단 제거, 웹 `total_kb/free_kb`는 uint64 KB 그대로 `double`로 전달. 웹 `kb()`가 `119.1GB`로 표시합니다.
+
+### 2. 문장 사이 쉬는 텀 제거 (`main/audio.c/.h`, `voice.c`)
+- 첫 문장을 재생하는 동안 두 번째 문장 TTS WAV를 **별도 태스크 `ttspair`**(내부 RAM 6KB 스택, `wakecache`와 같은 크기)로 **PSRAM 전용 버퍼(1.5MB)**에 미리 받습니다. 두 번째 요청은 전용 본문 버퍼(`s_pair_body`)를 써서 voice 태스크의 `s_tts_body`와 겹치지 않습니다.
+- 첫 문장 재생이 끝나면 바로 이어 재생. 메모리 부족·태스크 생성 실패·다운로드 실패·타임아웃(2초)이면 예전처럼 순차 재생으로 폴백하고, 말하는 중 끊기(바지-인)면 미리받기를 취소하고 버퍼를 정리합니다. `audio_tts_speak()`(브리핑·알람·호출 응답)는 그대로입니다.
+
+### 3. 시간·날짜 자연스러운 한국어 읽기 (`main/audio.c` 시스템 프롬프트)
+- `지금 몇 시야?`에 `2026-12-20 05:19` 같은 숫자를 그대로 읽지 말고 “이천이십육년 십이월 이십일 일요일, 오전 다섯 시 십구 분”처럼 말하도록 규칙을 추가했습니다. 알람 설정 태그 `[ALARM_SET] YYYY-MM-DD HH:MM`은 계산용이라 숫자 형식을 그대로 유지합니다.
+
+### 4. 정육 현장 부위명 동의어 (`main/audio.c` 시스템 프롬프트)
+- `앞다리살`→`돼지 미전지`·`돼지 전지` 둘 다 보고 최근 입고일(`ld`)이 더 최신인 쪽, `뒷다리살`→`후지`, `목살`→`목심`/`목전지` 구분, `삼겹살`→`미삼겹`/`삼겹살` 중 최신 입고 우선. 이름이 비슷한 옛 입고만 보고 다른 부위를 답하지 않게 했습니다(11/2 전지 9,000원 → 12/18 미전지 8,000원 오매칭 방지).
+
+### 5. Tavily 무료 실시간 검색 — 월 1,000건 0원 (`main/ai_engine.c/.h`, `secrets_store.c`, `audio.c`, `web_server.c`, `web/index.html`, `app_config.h`)
+- 무료 Gemini(`gemini-helium`)는 `google_search` 그라운딩이 막혀 있어(2026-12 공식 가격표 Not available) **Tavily 무료 키**를 선택했습니다. NVS `tavily_key` + PIN 암호화 백업(`gonibot_secrets.enc`, `tavily_key` 추가·ver 1 유지·v0.9.3/v0.9.4 백업 하위 호환) + 웹 「🧠 AI 엔진 설정」 카드의 `Tavily 검색 API 키 (무료 월 1,000건, 선택)` 입력칸(끝 4자리만 표시).
+- **트리거**(`ai_tavily_wants_search`): 뉴스·속보·최신·실시간·검색·환율·달러·엔화·주가·코스피·비트코인·시세·금리·유가·금값·경기·중계·오늘/내일 일정·요즘·최근·출시·발표 등. **제외**: 공릉동 날씨·시간/날짜·가게 매입/납품/매출/마감/마진/원가/단가·정육 품목(돼지·삼겹·목살·앞다리 등)·장기 기억·알람/타이머·피클 명령.
+- **요청**(`ai_tavily_body_build`): `POST https://api.tavily.com/search` `{"api_key":"...","query":"...","search_depth":"basic","max_results":3,"include_answer":true}` (+ `Authorization: Bearer`), 타임아웃 **9초**. 응답은 `s_chat_resp`(PSRAM)로 받아 `ai_tavily_parse()`가 요약 + 결과 3줄(`제목: 스니펫`)을 `s_search_ctx`(PSRAM 4KB)에 뽑아 시스템 프롬프트에 붙입니다.
+- **안전 폴백**: 키 없음·실패·타임아웃이면 아무것도 붙이지 않고 기존 두뇌 경로 그대로(대화를 막지 않음). Tavily가 성공하면 Gemini `google_search` 그라운딩은 건너뛰고 바로 일반 Gemini(→OpenAI)로 답합니다. `last_chat_stage`에 `tavily→gemini`처럼, SD 로그 `AI` 태그에 `Tavily OK 3줄 812ms HTTP 200`·`tavily검색`으로 사용 여부·소요 ms를 남기고 `/api/info.ai.last_tavily_*`·웹 「최근 호출」 줄에 표시합니다. TTS 인용 정리(`ai_clean_citations`)는 그대로입니다.
+
+### 6. 웹 상태 카드 라벨 줄범김 (`main/web/index.html`)
+- `.row span:first-child{white-space:nowrap;flex-shrink:0}`, `.row b{min-width:0;text-align:right;overflow-wrap:anywhere}` — `배터 / 리`, `매입·납품 데이 / 터`처럼 라벨 끝 글자가 꺾이던 문제를 고쳤습니다. (`docs/index.html`은 설치 설명 페이지로 상태 행이 없어 버전·릴리스 카드만 갱신)
+
+### 7. 호출어 원거리 감도 (`main/voice.c`)
+- 점검 결과: 마이크 입력 게인 `AUDIO_MIC_GAIN_DB 33.0dB`(ES7210 PGA 0~37.5dB), 호출어 VAD `VOICE_VAD_MIN_RMS 200`·`noise×3+40`·`VOICE_WAKE_LOUD_FRAMES 2`(60ms)·`VOICE_STT_MIN_PEAK 220`. 웹에서는 감도를 조절하는 메뉴가 없고 「음성」 카드의 `마이크` 줄(RMS/기준/게인)과 `상시 호출어 아리야 ON/OFF`만 있습니다.
+- 집의 고정 하한만 `VOICE_VAD_MIN_RMS 200 → 170`, `VOICE_STT_MIN_PEAK 220 → 180`으로 15~18% 낮췄습니다. 가게는 `noise×3+40`(소음 200 → 문턱 640)이 지배해 그대로입니다. 실기 `/api/info.voice.{mic_rms,noise_rms,vad_thresh}`로 조정 여부를 확인할 수 있습니다.
+
+### 8. 효과음 3종 세트 + SD `/sdcard/sounds` 연동 (`main/audio.c/.h`, `voice.c`, `sound_pack.c/.h`, `web/index.html`)
+- ① **깨울 때 `wake`**: 상승 2음 차임 D5 587Hz → A5 880Hz (95 + 12 + 125ms = 232ms, 160ms 무음 워밍업) — 기존 “삡” 단음·층스러운 딩동 대신.
+- ② **생각 중 전환 `think`**: A4 440Hz → G4 392Hz (55 + 8 + 55ms = 118ms), 낮은 음량 0.20 — 질문 종료·인식 시작·답변 대기(`생각 중`) 5곳에서 재생.
+- ③ **답변 시작 직전 `reply`**: E5 659Hz 1음 100ms(0.26) + 뒤 50ms 무음 — TTS WAV 준비가 끝나고 재생 바로 전에 울려 말 시작과 겹치지 않습니다.
+- 모두 같은 합성(스피커 1회 열기 + cosine 어택/릴리스 + 2배음 12% ≤15%)을 쓰고, 새 버퍼·스택 없이 기존 `s_tone_buf` 조각만 씁니다.
+- **SD 우선**: 부팅 때 `/sdcard/sounds`에 `wake.wav`·`think.wav`·`reply.wav`가 없으면 `snd_seed_defaults()`가 같은 소리의 WAV(16kHz 16bit mono)를 1회 자동 생성합니다(이미 있는 파일은 덮지 않음 → PC·웹에서 바로 교체 가능). 슬롯 선택(`호출`) 파일이 있으면 그 파일을, 없으면 `wake.wav`를, 그것도 없으면 내장 차임으로 폴백합니다. 파일을 지우면 내장 차임으로 돌아갑니다.
+
+### 검증
+- `scratch/gonibot-check/check.sh` 통과(CMake 소스 목록 포함).
+- 호스트 단위 시험 12종 전부 통과 — 기존 11종 + 신규 `v096_test.py`(128GB `uint64_t` 변환·119.1GB 표시, Tavily 트리거 31건·요청 JSON `json.loads`·응답 파싱 이스케이프/유니코드, secrets v0.9.3/v0.9.4 백업 하위 호환·tavily_key 왕복, 효과음 3종 세트 소스 검사).
+- 스택: `-O2 -Wframe-larger-than` 측정에서 `voice_task 2152B`·`do_record_cmd 1384B`·`conversation_followup_loop 1368B`는 v0.9.5와 동일, `audio_chat_answer` 1128B → 1160B(+32B). 새 `ttspair` 태스크는 별도 6KB 내부 RAM 스택(프레임 104B). 큰 버퍼(1.5MB 문장 버퍼·4KB×2 Tavily 버퍼)는 전부 PSRAM 힙입니다.
+
 ## 고니봇 v0.9.5 — 답변 직후 재부팅 근본 수정 · 호출어/답변 지연 진단·개선 · 공릉동 날씨 주입 · Gemini 실시간 검색(안전 폴백)
 
 실물 v0.9.4에서 "아리가 내 물음에 대답하고 재부팅돼"(답변 TTS 직후 재부팅)와 "키 넣었는데 호출어 응답·답변이 느려"라는 제보,

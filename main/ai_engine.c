@@ -453,6 +453,265 @@ void ai_clean_citations(char *s)
     *w = '\0';
 }
 
+/* ================= v0.9.6: Tavily 무료 실시간 검색 (순수 구간) ================= */
+
+/* 질문이 실시간·최신 외부 정보를 묻는지 판단한다.
+ *  — 먼저 제외(가게·공릉동 날씨·시간/날짜·장기 기억·알람·피클 명령)를 본다.
+ *    이들은 보드가 가진 데이터(시트 JSON·날씨 주입·시각·기억·알람)로 답하거나 다른 기능이 처리하므로
+ *    검색으로 보내면 오히려 엉뚱한 답·지연이 생긴다.
+ *  — 그 다음 뉴스·환율·주가·시세·금리·오늘 경기/일정·최신/검색 키워드가 있으면 true. */
+bool ai_tavily_wants_search(const char *question)
+{
+    if (question == NULL || question[0] == '\0') {
+        return false;
+    }
+    char q[512];
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)question; *p != '\0' && o + 1 < sizeof(q); p++) {
+        q[o++] = (char)((*p < 0x80) ? tolower(*p) : *p);
+    }
+    q[o] = '\0';
+
+    static const char *const excl[] = {
+        /* 공릉동 날씨 — weather_get() 주입 값으로 바로 답한다 */
+        "날씨", "기온", "우산", "미세먼지", "초미세먼지", "습도",
+        /* 시간·날짜 — 보드 시계로 바로 답한다 */
+        "몇시", "몇 시", "지금 시간", "현재 시간", "현재 시각", "오늘 날짜", "무슨 요일", "무슨요일",
+        "며칠", "몇월", "몇 월", "몇년", "몇 년", "몇일",
+        /* 가게 매입·납품·매출·정육 품목 — 시트 JSON으로 답한다 */
+        "매입", "납품", "매출", "마감", "마진", "원가", "단가", "거래처", "계산서", "박스",
+        "근당", "1근", "한근", "kg", "킬로", "제일축산", "가맥", "정육", "고기",
+        "돼지", "소고기", "한우", "육우", "삼겹", "목살", "목심", "목전지", "앞다리", "뒷다리",
+        "미전지", "전지", "후지", "갈비", "사골", "닭", "족발", "보쌈", "오겹",
+        /* 장기 기억·알람·피클 명령 */
+        "기억해", "기억 지워", "잊어", "잊지 마", "외워",
+        "알람", "타이머", "깨워",
+        "세금계산서", "발행", "메일", "구글 시트", "일정 등록", "전화", "문자",
+    };
+    for (size_t i = 0; i < sizeof(excl) / sizeof(excl[0]); i++) {
+        if (strstr(q, excl[i]) != NULL) {
+            return false;
+        }
+    }
+
+    static const char *const trig[] = {
+        "뉴스", "속보", "최신", "실시간", "검색", "알아봐", "찾아봐", "찾아줘",
+        "환율", "달러", "엔화", "유로", "위안", "주가", "주식", "코스피", "코스닥", "나스닥",
+        "비트코인", "코인", "이더리움", "금리", "기준금리", "유가", "금값", "시세",
+        "경기", "중계", "리그", "프로야구", "월드컵", "올림픽", "승부", "전적",
+        "오늘 일정", "내일 일정", "요즘", "최근", "출시", "발표", "현재가", "종가", "거래량",
+        "news", "today", "stock", "bitcoin", "exchange rate", "weather",
+    };
+    for (size_t i = 0; i < sizeof(trig) / sizeof(trig[0]); i++) {
+        if (strstr(q, trig[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* POST https://api.tavily.com/search 요청 본문.
+ *  {"api_key":"...","query":"...","search_depth":"basic","max_results":3,"include_answer":true}
+ *  헤더 Authorization: Bearer <key>도 함께 보낸다(문서 기준). 성공 시 본문 길이, 실패 시 -1. */
+int ai_tavily_body_build(char *dst, size_t cap, const char *api_key, const char *query)
+{
+    if (dst == NULL || cap < 256 || api_key == NULL || api_key[0] == '\0' || query == NULL || query[0] == '\0') {
+        return -1;
+    }
+    dst[0] = '\0';
+    int n = 0;
+    if (ai_append(dst, cap, &n, "{\"api_key\":\"") != 0 ||
+        ai_append_escaped(dst, cap, &n, api_key) != 0 ||
+        ai_append(dst, cap, &n, "\",\"query\":\"") != 0 ||
+        ai_append_escaped(dst, cap, &n, query) != 0 ||
+        ai_append(dst, cap, &n,
+                  "\",\"search_depth\":\"basic\",\"max_results\":3,\"include_answer\":true}") != 0) {
+        dst[0] = '\0';
+        return -1;
+    }
+    return n;
+}
+
+/* Tavily 응답 JSON에서 "key"의 문자열 값을 꺼내 언이스케이프한다.
+ *  from 위치부터 "key"를 찾고, 끝난 뒤 위치를 *next_pos에 둔다(결과 3건 순서대로 읽기용). */
+static bool tv_json_str(const char *json, const char *key, size_t from, size_t *next_pos, char *out, size_t cap)
+{
+    if (json == NULL || key == NULL || out == NULL || cap == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    char pat[48];
+    const int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
+    if (pn <= 0 || (size_t)pn >= sizeof(pat)) {
+        return false;
+    }
+    const char *k = strstr(json + from, pat);
+    if (k == NULL) {
+        return false;
+    }
+    const char *p = k + (size_t)pn;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+        p++;
+    }
+    if (*p != ':') {
+        return false;
+    }
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+        p++;
+    }
+    if (*p != '"') {
+        return false;
+    }
+    p++;
+    size_t o = 0;
+    while (*p != '\0' && *p != '"') {
+        char c = *p;
+        if (c == '\\' && p[1] != '\0') {
+            p++;
+            const char e = *p;
+            if (e == 'n' || e == 'r' || e == 't') {
+                c = (e == 'n') ? '\n' : ((e == 'r') ? '\r' : '\t');
+            } else if (e == 'b' || e == 'f') {
+                c = ' ';
+            } else if (e == 'u') {
+                unsigned cp = 0;
+                bool ok = true;
+                for (int i = 0; i < 4; i++) {
+                    const char h = p[1 + i];
+                    int v;
+                    if (h >= '0' && h <= '9') {
+                        v = h - '0';
+                    } else if (h >= 'a' && h <= 'f') {
+                        v = h - 'a' + 10;
+                    } else if (h >= 'A' && h <= 'F') {
+                        v = h - 'A' + 10;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                    cp = (cp << 4) | (unsigned)v;
+                }
+                if (ok) {
+                    char u[4];
+                    size_t ul = 0;
+                    if (cp < 0x80) {
+                        u[ul++] = (char)cp;
+                    } else if (cp < 0x800) {
+                        u[ul++] = (char)(0xC0 | (cp >> 6));
+                        u[ul++] = (char)(0x80 | (cp & 0x3F));
+                    } else {
+                        u[ul++] = (char)(0xE0 | (cp >> 12));
+                        u[ul++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                        u[ul++] = (char)(0x80 | (cp & 0x3F));
+                    }
+                    for (size_t i = 0; i < ul && o + 1 < cap; i++) {
+                        out[o++] = u[i];
+                    }
+                    p += 4;
+                    p++;
+                    continue;
+                }
+            } else {
+                c = e; /* \" \\ \/ */
+            }
+        }
+        if (o + 1 < cap) {
+            out[o++] = c;
+        }
+        p++;
+    }
+    if (*p != '"') {
+        out[0] = '\0';
+        return false;
+    }
+    /* 잘린 끝이 UTF-8 글자 중간이면 그 글자 앞까지 줄인다 */
+    while (o > 0) {
+        size_t back = 1;
+        while (back <= 4 && back <= o && ((unsigned char)out[o - back] & 0xC0) == 0x80) {
+            back++;
+        }
+        if (back > o) {
+            o = 0;
+            break;
+        }
+        const unsigned char lead = (unsigned char)out[o - back];
+        const size_t need = (lead < 0x80) ? 1 : (lead >= 0xF0 ? 4 : (lead >= 0xE0 ? 3 : (lead >= 0xC0 ? 2 : 1)));
+        if (need > back) {
+            o -= back;
+        }
+        break;
+    }
+    out[o] = '\0';
+    if (next_pos != NULL) {
+        *next_pos = (size_t)(p - json) + 1;
+    }
+    return true;
+}
+
+static void tv_append(char *dst, size_t cap, size_t *used, const char *src)
+{
+    if (dst == NULL || used == NULL || src == NULL || *used >= cap - 1) {
+        return;
+    }
+    const size_t n = strlen(src);
+    const size_t take = (n < cap - 1 - *used) ? n : (cap - 1 - *used);
+    memcpy(dst + *used, src, take);
+    *used += take;
+    dst[*used] = '\0';
+}
+
+/* Tavily 응답 → 프롬프트에 붙일 글.
+ *  요약(answer) 1줄 + 결과 3건의 "제목: 스니펫"을 만든다. 주입한 줄 수(1~4), 없으면 0. */
+int ai_tavily_parse(const char *json, char *out, size_t cap)
+{
+    if (json == NULL || out == NULL || cap < 64) {
+        return 0;
+    }
+    out[0] = '\0';
+    size_t used = 0;
+    int lines = 0;
+    char buf[768];
+    if (tv_json_str(json, "answer", 0, NULL, buf, sizeof(buf)) && buf[0] != '\0') {
+        tv_append(out, cap, &used, "요약: ");
+        tv_append(out, cap, &used, buf);
+        tv_append(out, cap, &used, "\n");
+        lines++;
+    }
+    size_t pos = 0;
+    int ridx = 0;
+    for (int i = 0; i < 3; i++) {
+        char title[128];
+        char content[384];
+        size_t p_title = 0;
+        if (!tv_json_str(json, "title", pos, &p_title, title, sizeof(title))) {
+            break;
+        }
+        size_t p_content = 0;
+        if (!tv_json_str(json, "content", p_title, &p_content, content, sizeof(content))) {
+            pos = p_title;
+            continue;
+        }
+        pos = p_content;
+        if (title[0] == '\0' && content[0] == '\0') {
+            continue;
+        }
+        ridx++;
+        lines++;
+        char idx[8];
+        snprintf(idx, sizeof(idx), "%d. ", ridx);
+        tv_append(out, cap, &used, idx);
+        tv_append(out, cap, &used, title);
+        tv_append(out, cap, &used, ": ");
+        tv_append(out, cap, &used, content);
+        tv_append(out, cap, &used, "\n");
+        if (used >= cap - 1) {
+            break;
+        }
+    }
+    return lines;
+}
+
 /* ==== AI_PURE_END ==== */
 
 /* ==== AI_DEVICE_BEGIN ==== */
@@ -630,6 +889,25 @@ bool ai_engine_groq_set(void)
     return set;
 }
 
+/* v0.9.6: Tavily 검색 API 키 (선택, 무료 월 1,000건) — Gemini·Groq 키와 같은 규칙(20~200자, 출력 가능) */
+bool ai_engine_get_tavily_key(char *out, size_t len)
+{
+    return nvs_get_str_key(NVS_KEY_TAVILY_KEY, out, len);
+}
+
+bool ai_engine_set_tavily_key(const char *key)
+{
+    return key_set(NVS_KEY_TAVILY_KEY, key, "Tavily");
+}
+
+bool ai_engine_tavily_set(void)
+{
+    char all[AI_KEY_MAX + 1];
+    const bool set = nvs_get_str_key(NVS_KEY_TAVILY_KEY, all, sizeof(all));
+    memset(all, 0, sizeof(all));
+    return set;
+}
+
 void ai_engine_get_model(char *out, size_t len)
 {
     if (out == NULL || len == 0) {
@@ -751,6 +1029,15 @@ void ai_engine_note_stt(bool ok, bool groq, const char *model, int status, uint3
     s_stats.last_stt_ok = ok;
     s_stats.last_stt_status = status;
     s_stats.last_stt_ms = ms;
+}
+
+/* v0.9.6: 마지막 질문의 Tavily 검색 결과 기록 */
+void ai_engine_note_tavily(bool used, bool ok, int hits, uint32_t ms)
+{
+    s_stats.last_tavily_used = used;
+    s_stats.last_tavily_ok = ok;
+    s_stats.last_tavily_hits = hits;
+    s_stats.last_tavily_ms = ms;
 }
 
 void ai_engine_set_ground_state(const char *state)
