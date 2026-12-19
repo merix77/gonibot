@@ -22,6 +22,7 @@
 #include "lvgl.h"
 
 #include "alerts.h"
+#include "alarm.h"
 #include "app_config.h"
 #include "closing.h"
 #include "deskclock.h"
@@ -39,6 +40,10 @@ static lv_obj_t *s_clock;
 static lv_obj_t *s_face;
 static lv_obj_t *s_alert;
 static lv_obj_t *s_check; /* v0.5.0: 퇴근 전 마감 체크 화면 */
+static lv_obj_t *s_alarm; /* v0.6.5: 알람 울림 화면 */
+static lv_obj_t *s_alarm_time;
+static lv_obj_t *s_alarm_lbl;
+static lv_obj_t *s_alarm_hint;
 
 static lv_obj_t *s_lbl_link;
 static lv_obj_t *s_lbl_bat;
@@ -78,6 +83,9 @@ static void apply_mode(void)
     lv_obj_set_hidden(s_face, s_mode != UI_MODE_FACE);
     lv_obj_set_hidden(s_alert, s_mode != UI_MODE_ALERT);
     lv_obj_set_hidden(s_check, s_mode != UI_MODE_CHECK);
+    if (s_alarm != NULL) {
+        lv_obj_set_hidden(s_alarm, s_mode != UI_MODE_ALARM);
+    }
     if (s_mode == UI_MODE_FACE) {
         eye_wake();
         ESP_LOGI(TAG, "큰 눈 모드 (터치하면 표정이 바뀝니다)");
@@ -86,6 +94,8 @@ static void apply_mode(void)
     } else if (s_mode == UI_MODE_CHECK) {
         closing_update(NULL); /* 열 때 바로 최신 상태로 */
         ESP_LOGI(TAG, "퇴근 전 마감 체크 화면");
+    } else if (s_mode == UI_MODE_ALARM) {
+        ESP_LOGI(TAG, "알람 울림 화면");
     } else {
         ESP_LOGI(TAG, "탁상시계 모드");
     }
@@ -93,6 +103,12 @@ static void apply_mode(void)
 
 void ui_set_mode(ui_mode_t mode)
 {
+    /* v0.6.5: 알람이 울리는 동안에는 시계로 돌아가거나(끔) 알람 화면을 다시 보이는 것만 허용한다.
+     *  (웹 [큰 눈 모드] 같은 다른 화면 전환이 알람 화면을 가리지 않게) */
+    if (s_mode == UI_MODE_ALARM && mode != UI_MODE_CLOCK && mode != UI_MODE_ALARM) {
+        ESP_LOGI(TAG, "알람 울림 중 — 화면 전환(%d) 무시", (int)mode);
+        return;
+    }
     s_last_touch = lv_tick_get();
     if (mode == s_mode) {
         apply_mode();
@@ -121,9 +137,23 @@ const char *ui_mode_key(void)
         return "alert";
     case UI_MODE_CHECK:
         return "check";
+    case UI_MODE_ALARM:
+        return "alarm";
     default:
         return "clock";
     }
+}
+
+/* v0.6.5: 알람 화면을 누르면 알람을 끄고 시계로 돌아간다 (울림 루프는 alarm_ring_stop()을 보고 멈춘다) */
+static void alarm_layer_cb(lv_event_t *e)
+{
+    (void)e;
+    s_last_touch = lv_tick_get();
+    alarm_ring_stop();
+    if (s_mode == UI_MODE_ALARM) {
+        ui_set_mode(UI_MODE_CLOCK);
+    }
+    ESP_LOGI(TAG, "알람 화면 터치 → 알람 끄기");
 }
 
 /* v0.6.0: 상단 알약 배지 터치 — 왼쪽(마감 미입력, code 0)은 마감 체크, 오른쪽(납품, code 1)·OK(code 2)는 알림 상세 */
@@ -250,6 +280,45 @@ void ui_init(void)
     s_face = make_layer(scr);
     eye_init(s_face);
     lv_obj_set_hidden(s_face, true);
+
+    /* v0.6.5: 알람 울림 화면 (처음에는 숨김) — 큰 눈·알림 위를 덮고, 화면 아무 곳이나 누르면 꺼진다.
+     *  배경은 어두운 주황 + 주황 테두리, 맨 위 시각은 탁상시계와 같은 clock184, 설명은 alert22, 안내는 hint16.
+     *  상단 상태줄·소리 크기 바(s_osd)는 이 레이어 뒤에 만들어져 그대로 위에 뜼다. */
+    s_alarm = lv_obj_create(scr);
+    lv_obj_set_scrollable(s_alarm, false);
+    lv_obj_set_clickable(s_alarm, true);
+    lv_obj_set_style_radius(s_alarm, 0, 0);
+    lv_obj_set_style_bg_color(s_alarm, lv_color_hex(0x1A0C00), 0);
+    lv_obj_set_style_bg_opa(s_alarm, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_alarm, 4, 0);
+    lv_obj_set_style_border_color(s_alarm, lv_color_hex(0xFF9C33), 0);
+    lv_obj_set_style_pad_all(s_alarm, 0, 0);
+    lv_obj_set_style_shadow_width(s_alarm, 0, 0);
+    lv_obj_set_size(s_alarm, 480, 480);
+    lv_obj_set_pos(s_alarm, 0, 0);
+    lv_obj_add_event_cb(s_alarm, alarm_layer_cb, LV_EVENT_CLICKED, NULL);
+    s_alarm_time = lv_label_create(s_alarm);
+    lv_obj_set_style_text_font(s_alarm_time, &gonibot_font_clock184, 0);
+    lv_obj_set_style_text_color(s_alarm_time, lv_color_hex(0xFFC247), 0);
+    lv_obj_set_clickable(s_alarm_time, false);
+    lv_label_set_text(s_alarm_time, "--:--");
+    lv_obj_align(s_alarm_time, LV_ALIGN_TOP_MID, 0, 58);
+    s_alarm_lbl = lv_label_create(s_alarm);
+    lv_obj_set_style_text_font(s_alarm_lbl, &gonibot_font_alert22, 0);
+    lv_obj_set_style_text_color(s_alarm_lbl, lv_color_hex(0xFFC247), 0);
+    lv_obj_set_style_text_align(s_alarm_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_clickable(s_alarm_lbl, false);
+    lv_obj_set_width(s_alarm_lbl, LISTEN_LBL_W);
+    lv_label_set_long_mode(s_alarm_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text(s_alarm_lbl, "");
+    lv_obj_align(s_alarm_lbl, LV_ALIGN_TOP_MID, 0, 282);
+    s_alarm_hint = lv_label_create(s_alarm);
+    lv_obj_set_style_text_font(s_alarm_hint, &gonibot_font_hint16, 0);
+    lv_obj_set_style_text_color(s_alarm_hint, lv_color_hex(0xC8B89A), 0);
+    lv_obj_set_clickable(s_alarm_hint, false);
+    lv_label_set_text(s_alarm_hint, "버튼이나 화면을 누르면 꺼져요");
+    lv_obj_align(s_alarm_hint, LV_ALIGN_BOTTOM_MID, 0, -30);
+    lv_obj_set_hidden(s_alarm, true);
 
     /* 큰 눈 아래 음성 상태 문구 (v0.4.0: "듣고 있어요" 등)
      * v0.5.0: 즉석 음성 비서 답변을 여러 줄로 보여 줄 수 있게 폭 고정 + 줄바꿈 + 가운데 정렬 */
@@ -963,7 +1032,6 @@ typedef struct {
     char *answer;
     uint32_t hold_ms;
 } ui_qa_cmd_t;
-
 static char *dup_str(const char *s)
 {
     if (s == NULL) {
@@ -1014,6 +1082,69 @@ bool ui_voice_qa(const char *heard, const char *answer, uint32_t hold_ms)
     if (r != LV_RESULT_OK) {
         free(c->heard);
         free(c->answer);
+        free(c);
+        return false;
+    }
+    return true;
+}
+
+/* ---------- v0.6.5: 알람 울림 화면 ---------- */
+
+static void ui_alarm_apply(const char *hhmm, const char *desc)
+{
+    if (s_alarm == NULL) {
+        return;
+    }
+    if (s_alarm_time != NULL) {
+        lv_label_set_text(s_alarm_time, (hhmm != NULL && hhmm[0] != '\0') ? hhmm : "--:--");
+        lv_obj_align(s_alarm_time, LV_ALIGN_TOP_MID, 0, 58);
+    }
+    if (s_alarm_lbl != NULL) {
+        lv_label_set_text(s_alarm_lbl, (desc != NULL) ? desc : "");
+    }
+    /* 예약된 음성 복귀 타이머를 무효화하고 큰 눈 상태 문구를 숨긴다 */
+    s_listening = false;
+    s_listen_seq++;
+    if (s_listen_lbl != NULL) {
+        lv_obj_set_hidden(s_listen_lbl, true);
+    }
+    if (s_heard_lbl != NULL) {
+        lv_obj_set_hidden(s_heard_lbl, true);
+    }
+    ui_set_mode(UI_MODE_ALARM);
+    lv_obj_move_foreground(s_alarm);
+    s_last_touch = lv_tick_get();
+}
+
+typedef struct {
+    char hhmm[16];
+    char desc[80];
+} ui_alarm_cmd_t;
+
+static void alarm_async_cb(void *arg)
+{
+    ui_alarm_cmd_t *c = (ui_alarm_cmd_t *)arg;
+    ui_alarm_apply(c->hhmm, c->desc);
+    free(c);
+}
+
+bool ui_show_alarm(const char *hhmm, const char *desc)
+{
+    if (ui_lock(300)) {
+        ui_alarm_apply(hhmm, desc);
+        ui_unlock();
+        return true;
+    }
+    ui_alarm_cmd_t *c = (ui_alarm_cmd_t *)calloc(1, sizeof(*c));
+    if (c == NULL) {
+        return false;
+    }
+    snprintf(c->hhmm, sizeof(c->hhmm), "%s", (hhmm != NULL) ? hhmm : "");
+    snprintf(c->desc, sizeof(c->desc), "%s", (desc != NULL) ? desc : "");
+    lv_lock();
+    const lv_result_t r = lv_async_call(alarm_async_cb, c);
+    lv_unlock();
+    if (r != LV_RESULT_OK) {
         free(c);
         return false;
     }

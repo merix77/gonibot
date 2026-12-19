@@ -19,6 +19,7 @@
 
 #include "app_config.h"
 #include "oai_key.h"
+#include "timesync.h"
 
 static const char *TAG = "audio";
 
@@ -29,9 +30,13 @@ static const char *TAG = "audio";
 #define TTS_BODY_MAX     2200 /* v0.4.13: 1800 → 2200 (briefing_text 1024바이트 + JSON 머리말) */
 #define STT_PREFIX_MAX   640   /* v0.4.8: prompt(한국어 힌트) 필드 추가로 384 → 640 */
 #define STT_RESP_MAX     2048
+/* v0.6.5: 즉석 음성 비서 시스템 프롬프트(현재 한국 시각 + 알람 태그 규칙 포함) 최대 바이트.
+ *        PSRAM 힙(s_chat_sys)에 잡는다 — voice 태스크 스택에 두지 않는다. */
+#define CHAT_SYS_MAX     4096
 /* v0.5.0: 즉석 음성 비서(chat completions) 요청/응답 버퍼 (PSRAM 힙)
- * v0.6.4: 연속 대화 히스토리를 messages에 넣으므로 요청 버퍼를 4,096 → 8,192B로 늘렸다. */
-#define CHAT_BODY_MAX    8192
+ * v0.6.4: 연속 대화 히스토리를 messages에 넣으므로 요청 버퍼를 4,096 → 8,192B로 늘렸다.
+ * v0.6.5: 시스템 프롬프트에 알람 규칙·현재 시각이 들어가 8,192 → 10,240B (여전히 PSRAM 힙). */
+#define CHAT_BODY_MAX    10240
 #define CHAT_RESP_MAX    4096
 /* v0.6.4: 최근 대화 히스토리 (user/assistant 메시지 최대 6개 = 3번 주고받음, PSRAM 힙) */
 #define CHAT_HIST_MAX    6
@@ -61,8 +66,9 @@ static int16_t *s_tone_buf = NULL;  /* 효과음 PCM 버퍼 (4,096B) */
 static char *s_tts_body = NULL;     /* TTS 요청 JSON (1,800B) */
 static char *s_stt_prefix = NULL;   /* STT multipart 머리말 (384B) */
 static char *s_stt_resp = NULL;     /* STT 응답 JSON (2,048B) */
-static char *s_chat_body = NULL;    /* v0.5.0: Chat 요청 JSON (8,192B) */
+static char *s_chat_body = NULL;    /* v0.5.0: Chat 요청 JSON (10,240B) */
 static char *s_chat_resp = NULL;    /* v0.5.0: Chat 응답 JSON (4,096B) */
+static char *s_chat_sys = NULL;     /* v0.6.5: 시스템 프롬프트 + 현재 한국 시각 + 알람 태그 규칙 (4,096B) */
 
 /* v0.6.4: 대화 맥락 — 최근 user/assistant 메시지를 고리 모양으로 보관한다 (PSRAM 힙).
  *  voice 태스크 한 곳에서만 쓰고, 큰 버퍼는 내부 SRAM을 아끼려고 오디오 버퍼처럼 PSRAM에 잡는다. */
@@ -111,9 +117,12 @@ static bool audio_bufs_ensure(void)
     if (s_chat_hist == NULL) {
         s_chat_hist = (chat_hist_item_t *)audio_big_alloc(sizeof(chat_hist_item_t) * CHAT_HIST_MAX);
     }
+    if (s_chat_sys == NULL) {
+        s_chat_sys = (char *)audio_big_alloc(CHAT_SYS_MAX);
+    }
     return s_in != NULL && s_mono != NULL && s_tone_buf != NULL && s_tts_body != NULL &&
            s_stt_prefix != NULL && s_stt_resp != NULL && s_chat_body != NULL && s_chat_resp != NULL &&
-           s_chat_hist != NULL;
+           s_chat_hist != NULL && s_chat_sys != NULL;
 }
 
 /* ---------- 볼륨 (NVS "vol", 기본 70) ---------- */
@@ -121,6 +130,23 @@ static bool audio_bufs_ensure(void)
 static int s_vol = -1;
 static esp_codec_dev_handle_t s_spk = NULL; /* v0.6.2: audio_volume_set()에서 열린 코덱에 즉시 반영하려고 위로 옮겼다 */
 static volatile bool s_spk_is_open = false;
+/* v0.6.5: 알람이 울리는 동안만 쓰는 임시 볼륨 (-1 = 사용 안 함). NVS "vol"과 화면 표시 값은 바꾸지 않는다. */
+static volatile int s_vol_temp = -1;
+
+void audio_volume_temp_set(int vol)
+{
+    if (vol < 0 || vol > 100) {
+        s_vol_temp = -1;
+        return;
+    }
+    s_vol_temp = vol;
+    if (s_spk != NULL && s_spk_is_open) {
+        esp_codec_dev_set_out_vol(s_spk, vol);
+    }
+}
+
+/* 실제로 소리를 내는 데 쓰는 볼륨 — 알람 임시 볼륨이 있으면 그 값 */
+static int audio_vol_effective(void);
 
 int audio_volume_get(void)
 {
@@ -223,7 +249,7 @@ static bool spk_open(uint32_t rate)
         return false;
     }
     s_spk_is_open = true;
-    esp_codec_dev_set_out_vol(spk, audio_volume_get());
+    esp_codec_dev_set_out_vol(spk, audio_vol_effective());
     return true;
 }
 
@@ -244,9 +270,16 @@ static void spk_close(void)
  * v0.6.2: "네, 주인님!"·AI 답변·음성메모 WAV가 브리핑보다 작다는 피드백 → 100%에서 ×3.5
  *  (AUDIO_SOFT_GAIN_MAX_Q8 896, 기존 614 = ×2.4의 약 1.46배). 문턱은 87.5%(28672)로 올리고,
  *  문턱 위는 기울기가 연속인 소프트 새터레이터(32767에 점근)로 누르므로 딱딱하게 잘리는 구간이 없다. */
+/* 실제로 소리를 내는 데 쓰는 볼륨 — 알람 임시 볼륨이 있으면 그 값 (v0.6.5) */
+static int audio_vol_effective(void)
+{
+    const int tv = s_vol_temp;
+    return (tv >= 0) ? tv : audio_volume_get();
+}
+
 static int32_t audio_gain_q8(void)
 {
-    int vol = audio_volume_get();
+    int vol = audio_vol_effective();
     if (vol < 0) {
         vol = 0;
     }
@@ -293,6 +326,20 @@ static void audio_apply_gain(int16_t *buf, int samples, int32_t gain_q8)
 
 /* ---------- 효과음 (16kHz 16bit mono PCM 직접 생성) ---------- */
 
+/* v0.6.5: 알람 끄기처럼 재생 도중 즉시 소리를 멈춰야 할 때 쓰는 중단 플래그 (NULL = 기존과 동일).
+ *  play_tone()·wav_stream_play()가 조각(64~128ms)마다 확인한다. 알람 울림(voice.c)만 켜고 끈다. */
+static volatile bool *s_play_abort = NULL;
+
+void audio_play_abort_set(volatile bool *flag)
+{
+    s_play_abort = flag;
+}
+
+static inline bool play_abort(void)
+{
+    return (s_play_abort != NULL) && (*s_play_abort);
+}
+
 static bool play_tone(int freq_hz, int ms, float amp)
 {
     if (!audio_bufs_ensure()) {
@@ -308,6 +355,10 @@ static bool play_tone(int freq_hz, int ms, float amp)
     int pos = 0;
     bool ok = true;
     while (pos < total) {
+        if (play_abort()) {
+            ok = false;
+            break;
+        }
         int chunk = total - pos;
         if (chunk > TONE_BUF_SAMPLES) {
             chunk = TONE_BUF_SAMPLES;
@@ -513,6 +564,10 @@ static bool wav_stream_play(wav_src_t *src)
     bool ok = true;
 
     while (true) {
+        if (play_abort()) {
+            ok = false;
+            break;
+        }
         int want = want_max;
         if (w.data_remaining != WAV_DATA_UNKNOWN) {
             if (w.data_remaining == 0) {
@@ -1117,10 +1172,20 @@ static const char CHAT_SYSTEM_KO[] =
     "수량이 그램이나 근으로 주어지면 1근=600그램으로 환산해 전체 남는 금액도 계산한다. "
     "손질 로스나 기타 비용을 빼고 계산했는지 밝힌다. "
     "금액은 숫자와 원, 퍼센트로 쓴다. 계산이 아니면 일반적인 질문에도 같은 분량으로 간단히 답한다. "
-    "v0.6.0: 사장님 말이 기기나 계정에서 실제로 뭔가를 실행해야 하는 명령이면 — 알람·리마인더·타이머 설정, "
-    "세금계산서·납품·발주·매입·매출 기록이나 조회, 메일 확인이나 보내기, 구글 시트·문서 작업, 일정 등록, 전화·문자 — "
+    "v0.6.0: 사장님 말이 기기나 계정에서 실제로 뭔가를 실행해야 하는 명령이면 — 세금계산서·납품·발주·매입·매출 기록이나 조회, "
+    "메일 확인이나 보내기, 구글 시트·문서 작업, 일정 등록, 전화·문자 — "
     "직접 답하거나 설명하지 말고, 답 전체를 정확히 [PICKLE] 한 단어로만 쓴다. "
-    "그 밖에 바로 답할 수 있는 질문(마진·원가 계산, 간단한 계산, 일반 상식, 설명)은 지금처럼 1~2문장으로 답한다.";
+    "그 밖에 바로 답할 수 있는 질문(마진·원가 계산, 간단한 계산, 일반 상식, 설명)은 지금처럼 1~2문장으로 답한다. "
+    /* v0.6.5: 알람·타이머는 피클로 넘기지 않고 보드(아리)가 직접 처리한다. 현재 한국 시각을 주입한다. */
+    "v0.6.5: 알람과 타이머는 피클이 아니라 네가 직접 처리한다. 지금 한국 시각은 %04d-%02d-%02d %02d:%02d %s요일이다. "
+    "알람을 맞춰 달라고 하면 설명 없이 답 전체를 [ALARM_SET] YYYY-MM-DD HH:MM 형식 한 줄로만 쓴다(24시간제 한국 시각, 예: [ALARM_SET] 2026-12-19 09:50). "
+    "날짜가 없으면 지금부터 12시간 안에 오는 가장 빠른 시각으로 계산한다. 예를 들어 지금이 09:45에 '9시 50분'이면 오늘 09:50, 지금이 10:00에 '9시 50분'이면 오늘 21:50이다. "
+    "'내일 아침 7시'는 내일 날짜 07:00, '오후 2시 30분'은 오늘 14:30이다. "
+    "'10분 뒤', '30초' 같은 타이머는 [ALARM_TIMER] 정수초 로만 쓴다(예: 10분 → [ALARM_TIMER] 600, 30초 → [ALARM_TIMER] 30). "
+    "설정된 알람을 묻거나 확인하면 [ALARM_LIST] 로만 쓴다. "
+    "취소는 [ALARM_CANCEL] all(전부), [ALARM_CANCEL] timer(타이머만), [ALARM_CANCEL] HH:MM(그 시각 알람, 여러 개면 쉼표), "
+    "[ALARM_CANCEL] nearest(어느 것인지 콕 집지 않은 '알람 꺼줘') 중 하나로만 쓴다. "
+    "알람·타이머와 상관없는 질문에는 이 태그들을 쓰지 않는다.";
 
 /* 답변 문자열 정리: 줄바꿈·탭은 공백으로, 연속 공백은 하나로, 마크다운 기호(*#`)는 뺀다 */
 static void chat_clean_text(char *s)
@@ -1216,7 +1281,19 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
         }
         return false;
     }
-    n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 64, CHAT_SYSTEM_KO);
+    /* v0.6.5: 시스템 프롬프트에 지금 한국 시각(요일 포함)을 채워 넣는다 — "9시 50분", "내일 아침 7시", "10분 뒤" 계산용.
+     *        CHAT_SYSTEM_KO는 %04d-%02d-%02d %02d:%02d %s(요일) 자리표시자를 가진 서식 문자열이다.
+     *        결과는 PSRAM의 s_chat_sys에 쓴다(voice 태스크 10KB 스택 보호). */
+    {
+        struct tm kt;
+        memset(&kt, 0, sizeof(kt));
+        timesync_kst_tm(&kt);
+        static const char *const wd[7] = {"일", "월", "화", "수", "목", "금", "토"};
+        const int w = ((kt.tm_wday % 7) + 7) % 7;
+        snprintf(s_chat_sys, CHAT_SYS_MAX, CHAT_SYSTEM_KO, kt.tm_year + 1900, kt.tm_mon + 1, kt.tm_mday,
+                 kt.tm_hour, kt.tm_min, wd[w]);
+    }
+    n += (int)json_escape(body + n, CHAT_BODY_MAX - (size_t)n - 64, s_chat_sys);
     int m = snprintf(body + n, CHAT_BODY_MAX - (size_t)n, "\"}");
     if (m <= 0 || n + m >= CHAT_BODY_MAX - 16) {
         memset(key, 0, sizeof(key));
@@ -1359,8 +1436,9 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
     }
 
     if (ok) {
-        /* v0.6.4: 성공한 일반 답변만 대화 맥락에 남긴다([PICKLE] 표시답은 맥락에 넣지 않는다) */
-        if (!audio_chat_is_pickle(answer_out)) {
+        /* v0.6.4: 성공한 일반 답변만 대화 맥락에 남긴다([PICKLE] 표시답은 맥락에 넣지 않는다)
+         * v0.6.5: 알람 태그답([ALARM_...])도 맥락에 넣지 않는다 */
+        if (!audio_chat_is_pickle(answer_out) && !audio_chat_is_alarm(answer_out)) {
             chat_hist_push("user", question);
             chat_hist_push("assistant", answer_out);
         }
@@ -1371,6 +1449,33 @@ done:
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
     return ok;
+}
+
+/* v0.6.5: gpt-4o-mini 답이 보드 자체 알람·타이머 태그([ALARM_SET] [ALARM_TIMER] [ALARM_LIST] [ALARM_CANCEL])인지 확인한다.
+ *  피클([PICKLE])과 같이 앞뒤의 공백·따옴표·백틱·여는 대괄호는 봐준다. */
+bool audio_chat_is_alarm(const char *answer)
+{
+    if (answer == NULL) {
+        return false;
+    }
+    const char *p = answer;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '"' || *p == '\'' || *p == '`') {
+        p++;
+    }
+    if (*p == '[') {
+        p++;
+    }
+    static const char tag[] = "ALARM_";
+    for (size_t i = 0; tag[i] != '\0'; i++) {
+        char c = p[i];
+        if (c >= 'a' && c <= 'z') {
+            c = (char)(c - 'a' + 'A');
+        }
+        if (c != tag[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /* ---------- v0.6.0: 고니봇 → 피클 직접 명령 (ntfy.sh) ---------- */

@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.6.4"
+#define FW_VERSION "0.6.5"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -43,6 +43,7 @@
 #define NVS_KEY_OAI_KEY   "oai_key" /* v0.4.0: OpenAI API 키 (없으면 비활성) */
 #define NVS_KEY_HOTWORD   "hotword" /* v0.4.0: 상시 호출어 (v0.4.16부터 호출어는 "아리야"/"아리아", 없으면 OFF) */
 #define NVS_KEY_BRIEF_HASH "brief_hash" /* v0.4.0: 마지막으로 읽어 준 브리핑 해시 */
+#define NVS_KEY_ALARMS    "alarms" /* v0.6.5: 보드 자체 알람·타이머 슬롯 blob (최대 8개, 재부팅 후 유지) */
 
 /* v0.4.0 — 자동 회전 (QMI8658 6축 IMU, 주소 0x6B, 공유 I2C GPIO14/15)
  * v0.4.7: 기본값 ON. 화면 방향을 직접 고르면(auto off) NVS "auto_rot2"=0 으로 저장된다. */
@@ -151,6 +152,17 @@
 #define CONV_MAX_TURNS       8               /* 한 호출에 주고받는 최대 턴(첫 질문 포함, 안전 상한) */
 #define CONV_LISTEN_WAIT_MS  5000            /* 후속 말을 기다리는 시간(말 없으면 대화 종료) */
 #define CONV_FOLLOWUP_GAP_MS 250             /* 답변 재생 뒤 후속 청취로 넘어가기 전 여유 */
+
+/* v0.6.5 — 고니봇(아리) 자체 알람·타이머 (main/alarm.c/.h)
+ *  - "아리야" → "9시 50분에 알람 맞춰줘" 같은 말을 gpt-4o-mini가 [ALARM_SET] YYYY-MM-DD HH:MM /
+ *    [ALARM_TIMER] 초 / [ALARM_LIST] / [ALARM_CANCEL] ... 태그로 답하면 피클(ntfy)로 넘기지 않고
+ *    보드 안 알람 모듈이 저장·조회·취소하고 TTS로 답한다.
+ *  - 울림: 1초 안에 도래한 알람을 음성 태스크가 꺼내 화면(UI_MODE_ALARM) + 딩동 + TTS를 반복한다.
+ *    버튼(PWR·+/KEY·BOOT/-)이나 화면 터치로 끄고, 2분이 지나면 안전하게 스스로 멈춘다. */
+#define ALARM_TTS_BUF_MAX      (512 * 1024) /* 울림 TTS WAV 캐시 상한 (PSRAM, 첫 회 한 번만 받아 반복 재생) */
+#define ALARM_RING_WAIT_MS     5000         /* 한 번 울린 뒤 다음 반복까지 쉬는 시간 (반복 주기 약 7초) */
+#define ALARM_RING_TIMEOUT_MS  120000       /* 아무도 끄지 않을 때 스스로 멈추는 최대 시간 */
+#define ALARM_TEMP_MIN_VOL     60           /* 볼륨 1~59%일 때만 울림 동안 60%로 임시 상향 (0%는 존중, NVS vol 미변경) */
 
 /* v0.5.0 — 퇴근 전 마감 체크 화면: 오늘 체크 상태를 NVS에 날짜와 함께 저장한다 */
 #define NVS_KEY_CHK_DATE "chk_date" /* u32 YYYYMMDD */

@@ -18,6 +18,12 @@
  * v0.6.2: 재생 중(코덱 열림)이면 esp_codec_dev_set_out_vol()로 즉시 반영하고, 소프트 게인도 다음 조각부터 바뀐다. */
 int audio_volume_get(void);
 bool audio_volume_set(int vol);
+/* v0.6.5: 알람이 울리는 동안만 쓰는 임시 볼륨(0~100, -1이면 해제). NVS "vol"과 화면 표시 값은 그대로 둔다. */
+void audio_volume_temp_set(int vol);
+
+/* v0.6.5: 재생 도중 즉시 멈춰야 할 때 쓰는 중단 플래그(기본 NULL = 기존 그대로).
+ *  play_tone()·wav_stream_play()가 조각(64~128ms)마다 확인한다. 알람 울림(voice.c)만 켜고 끈다. */
+void audio_play_abort_set(volatile bool *flag);
 
 /* 효과음 — 16kHz 16bit mono PCM을 직접 만들어 ES8311로 재생 */
 bool audio_play_dingdong(void); /* 딩(1318Hz) → 동(1046Hz) */
@@ -43,7 +49,8 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
 /* v0.5.0: 보드 내 즉석 음성 비서 — STT로 받은 질문을 OpenAI Chat(gpt-4o-mini)으로 보내
  *  1~2문장 한국어 답을 받는다. 정육 원가·마진 계산 규칙(1근=600g, 판매가 기준 마진율 포함)은
  *  시스템 프롬프트에 들어 있다. 성공하면 true + answer_out(UTF-8, 줄바꿈 정리), 실패 시 err_out에 사유.
- *  받은 답은 호출한 쪽에서 audio_tts_speak(answer)로 스피커에 들려준다. */
+ *  v0.6.5: 시스템 프롬프트에 현재 한국 시각과 알람·타이머 태그 규칙([ALARM_SET] 등)을 넣어
+ *  알람 명령은 피클이 아니라 보드가 직접 처리하게 한다. 받은 답은 호출한 쪽에서 audio_tts_speak(answer)로 스피커에 들려준다. */
 bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len, char *err_out,
                        size_t err_len);
 
@@ -54,6 +61,8 @@ void audio_chat_history_clear(void);
 
 /* v0.6.0: Chat 답이 피클 실행 명령 표시([PICKLE])로 시작하는지 */
 bool audio_chat_is_pickle(const char *answer);
+/* v0.6.5: Chat 답이 보드 자체 알람·타이머 태그([ALARM_SET] [ALARM_TIMER] [ALARM_LIST] [ALARM_CANCEL])인지 */
+bool audio_chat_is_alarm(const char *answer);
 
 /* v0.6.0: 피클 실행 명령을 ntfy.sh/<topic>으로 HTTPS POST한다.
  *  본문: {"source":"gonibot","text":"<원문>","ts":<epoch>} (text/plain으로 보내 JSON 문자열이 그대로 ntfy 메시지가 된다)

@@ -23,6 +23,7 @@ idf_component_register(
         "oai_key.c"
         "voice.c"
         "closing.c"
+        "alarm.c"
         "fonts/gonibot_font_clock184.c"
         "fonts/gonibot_font_date24.c"
         "fonts/gonibot_font_weather22.c"

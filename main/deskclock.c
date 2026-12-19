@@ -38,6 +38,7 @@
 #include "esp_timer.h"
 #include "lvgl.h"
 
+#include "alarm.h"
 #include "app_config.h"
 #include "fonts/gonibot_fonts.h"
 #include "timesync.h"
@@ -329,7 +330,43 @@ void deskclock_set_lively(bool lively)
     s_kitt_lively = lively;
 }
 
-/* 하단 줄: OTA 같은 임시 안내 > 설정 모드 안내 > 터치 안내 ↔ IP 순환 */
+/* v0.6.5: 설정된 알람·타이머가 있으면 가장 빠른 것 하나를 하단 줄 안내용 문장으로 만든다.
+ *  예: "오전 9시 50분 알람", "알람 2개 · 내일 오전 7시", "10분 타이머" (hint16 한 줄에 들어가는 길이) */
+static bool alarm_hint_text(char *out, size_t cap)
+{
+    int slots[ALARM_MAX_SLOTS];
+    const int n = alarm_collect(slots, ALARM_MAX_SLOTS);
+    if (n <= 0) {
+        return false;
+    }
+    alarm_slot_t it;
+    if (!alarm_get(slots[0], &it)) {
+        return false;
+    }
+    const time_t now = time(NULL);
+    char what[48];
+    if (it.kind == ALARM_KIND_TIMER) {
+        char d[24];
+        if (it.label[0] != '\0') {
+            snprintf(d, sizeof(d), "%s", it.label);
+        } else {
+            alarm_format_duration(it.timer_sec, d, sizeof(d));
+        }
+        snprintf(what, sizeof(what), "%s 타이머", d);
+    } else {
+        char sp[40];
+        alarm_format_speech(it.target, now, sp, sizeof(sp));
+        snprintf(what, sizeof(what), "%s 알람", sp);
+    }
+    if (n == 1) {
+        snprintf(out, cap, "%s", what);
+    } else {
+        snprintf(out, cap, "알람 %d개 · %s", n, what);
+    }
+    return true;
+}
+
+/* 하단 줄: OTA 같은 임시 안내 > 설정 모드 안내 > (알람 있으면 한 칸 끼워) "아리야" 안내 ↔ IP 순환 */
 static void update_hint(void)
 {
     char buf[64];
@@ -338,12 +375,25 @@ static void update_hint(void)
         snprintf(buf, sizeof(buf), "%s", s_note);
     } else if (s_setup) {
         snprintf(buf, sizeof(buf), "Wi-Fi SETUP · %s", (s_ip[0] != '\0') ? s_ip : AP_IP);
-    } else if (s_ip[0] == '\0') {
-        snprintf(buf, sizeof(buf), "\"아리야\"라고 부르면 깨어나요");
     } else {
-        /* 6초 안내 → 3초 IP 반복 */
+        /* v0.6.5: 알람·타이머가 있으면 9초 주기 안내를 4s 안내 → 3s 알람 → 2s IP로 나눠 보여 준다.
+         *  알람이 없으면 기존 그대로 (6초 안내 → 3초 IP). 시계 레이아웃은 건드리지 않는다. */
+        char alarm_txt[64] = "";
+        const bool has_alarm = alarm_hint_text(alarm_txt, sizeof(alarm_txt));
         const uint32_t phase = (lv_tick_get() / 1000) % 9;
-        if (phase < 6) {
+        if (has_alarm) {
+            if (phase < 4) {
+                snprintf(buf, sizeof(buf), "\"아리야\"라고 부르면 깨어나요");
+            } else if (phase < 7) {
+                snprintf(buf, sizeof(buf), "%s", alarm_txt);
+            } else if (s_ip[0] != '\0') {
+                snprintf(buf, sizeof(buf), "http://%s", s_ip);
+            } else {
+                snprintf(buf, sizeof(buf), "%s", alarm_txt);
+            }
+        } else if (s_ip[0] == '\0') {
+            snprintf(buf, sizeof(buf), "\"아리야\"라고 부르면 깨어나요");
+        } else if (phase < 6) {
             snprintf(buf, sizeof(buf), "\"아리야\"라고 부르면 깨어나요");
         } else {
             snprintf(buf, sizeof(buf), "http://%s", s_ip);

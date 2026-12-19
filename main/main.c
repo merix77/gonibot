@@ -25,6 +25,7 @@
 #include "bsp/esp-bsp.h"
 
 #include "app_config.h"
+#include "alarm.h"
 #include "autorot.h"
 #include "deskclock.h"
 #include "eye.h"
@@ -155,6 +156,8 @@ void app_main(void)
     /* 전원을 뽑았다 꽂아도 대략 맞는 시각에서 시작 (이후 SNTP가 정확히 맞춤) */
     timesync_restore();
     brief_hash_load();
+    /* v0.6.5: 보드 자체 알람·타이머 저장분(NVS "alarms") 불러오기 */
+    alarm_init();
 
     power_init();
 

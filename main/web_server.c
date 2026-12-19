@@ -32,6 +32,7 @@
 #include "esp_http_server.h"
 
 #include "app_config.h"
+#include "alarm.h"
 #include "audio.h"
 #include "autorot.h"
 #include "eye.h"
@@ -324,6 +325,45 @@ static esp_err_t api_ntfy_topic_post(httpd_req_t *req)
     return err;
 }
 
+/* ---------- v0.6.5: 알람·타이머 목록·삭제 ---------- */
+
+/* POST /api/alarm/delete  {"slot": 2}  또는  {"all": true}
+ * 목록 조회는 GET /api/info의 alarms 배열([{slot,kind,target,time,desc}])을 본다. */
+static esp_err_t api_alarm_delete_post(httpd_req_t *req)
+{
+    char body[128];
+    if (read_json_body(req, body, sizeof(body)) != ESP_OK) {
+        return send_err(req, "bad length");
+    }
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        return send_err(req, "bad json");
+    }
+    int canceled = 0;
+    bool ok = false;
+    const cJSON *jall = cJSON_GetObjectItemCaseSensitive(root, "all");
+    if (cJSON_IsTrue(jall)) {
+        canceled = alarm_cancel_all();
+        ok = true;
+    } else {
+        const cJSON *js = cJSON_GetObjectItemCaseSensitive(root, "slot");
+        if (cJSON_IsNumber(js)) {
+            canceled = alarm_cancel_slot(js->valueint);
+            ok = canceled > 0;
+        }
+    }
+    cJSON_Delete(root);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddNumberToObject(o, "canceled", canceled);
+    if (!ok) {
+        cJSON_AddStringToObject(o, "error", "slot not found or missing");
+    }
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
+
 /* ---------- 화면 방향 (0/90/180/270) ---------- */
 /* POST /api/rotate?deg=90 */
 static esp_err_t api_rotate_post(httpd_req_t *req)
@@ -413,6 +453,32 @@ static esp_err_t api_info_get(httpd_req_t *req)
         cJSON_AddBoolToObject(o, "ntfy_topic_set", ntfy_eff[0] != '\0'); /* v0.6.0: 피클 명령 토픽 설정됨 */
     }
     cJSON_AddItemToObject(o, "status", status_to_json());
+
+    /* v0.6.5: 보드 자체 알람·타이머 목록 (target 빠른 순) */
+    {
+        cJSON *al = cJSON_AddArrayToObject(o, "alarms");
+        int aslots[ALARM_MAX_SLOTS];
+        const int n = alarm_collect(aslots, ALARM_MAX_SLOTS);
+        const time_t now = timesync_epoch();
+        for (int i = 0; i < n; i++) {
+            alarm_slot_t it;
+            if (!alarm_get(aslots[i], &it)) {
+                continue;
+            }
+            cJSON *a = cJSON_CreateObject();
+            cJSON_AddNumberToObject(a, "slot", aslots[i]);
+            cJSON_AddStringToObject(a, "kind", (it.kind == ALARM_KIND_TIMER) ? "timer" : "alarm");
+            cJSON_AddNumberToObject(a, "target", (double)it.target);
+            char hhmm[16];
+            char desc[96];
+            alarm_format_kst(it.target, hhmm, sizeof(hhmm));
+            alarm_describe(&it, now, desc, sizeof(desc));
+            cJSON_AddStringToObject(a, "time", hhmm);
+            cJSON_AddStringToObject(a, "desc", desc);
+            cJSON_AddItemToArray(al, a);
+        }
+        cJSON_AddBoolToObject(o, "alarm_ringing", alarm_ring_active());
+    }
 
     {
         voice_status_t vs;
@@ -1156,6 +1222,7 @@ void web_server_start(void)
         {.uri = "/api/status/refresh", .method = HTTP_POST, .handler = api_status_refresh_post},
         {.uri = "/api/status/url", .method = HTTP_POST, .handler = api_status_url_post},
         {.uri = "/api/ntfy_topic", .method = HTTP_POST, .handler = api_ntfy_topic_post},
+        {.uri = "/api/alarm/delete", .method = HTTP_POST, .handler = api_alarm_delete_post},
         {.uri = "/api/rotate", .method = HTTP_POST, .handler = api_rotate_post},
         {.uri = "/api/autorot", .method = HTTP_POST, .handler = api_autorot_post},
         {.uri = "/api/volume", .method = HTTP_POST, .handler = api_volume_post},

@@ -10,6 +10,7 @@ typedef enum {
     UI_MODE_FACE = 1,  /* 큰 눈 */
     UI_MODE_ALERT = 2, /* 마감·납품 알림 상세 */
     UI_MODE_CHECK = 3, /* v0.5.0: 퇴근 전 마감 체크 화면 */
+    UI_MODE_ALARM = 4, /* v0.6.5: 알람 울림 화면 (버튼·화면 터치로 끔) */
 } ui_mode_t;
 
 /* 모든 함수는 LVGL 락을 잡은 상태에서 호출한다 */
@@ -73,3 +74,7 @@ bool ui_voice_qa(const char *heard, const char *answer, uint32_t hold_ms);
  * 스스로 숨긴다. 시계·큰 눈·알림·마감 체크 어느 모드에서 불러도 맨 위에 뜬다(회전도 그대로 적용).
  * 물리 버튼 태스크 같은 다른 태스크에서 불러도 안전하다. */
 bool ui_show_volume_osd(int vol);
+
+/* v0.6.5: 알람 울림 화면 — 큰 시각(hhmm "09:50") + 설명(desc "오전 9시 50분 알람") + "버튼이나 화면을 누르면 꺼져요".
+ * 화면을 누르면 alarm_ring_stop()을 부르고 탁상시계로 돌아간다. 음성 태스크에서 불러도 안전하다. */
+bool ui_show_alarm(const char *hhmm, const char *desc);

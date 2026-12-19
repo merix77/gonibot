@@ -149,6 +149,18 @@
   </div>
 
   <div class="card">
+    <h2>알람 · 타이머</h2>
+    <div id="alarmList"><div class="muted">불러오는 중…</div></div>
+    <div class="btns" style="margin-top:10px">
+      <button class="mini danger" id="btnAlarmClearAll">전체 삭제</button>
+    </div>
+    <div class="muted" id="alarmMsg" style="margin-top:8px">
+      “아리야”라고 부른 뒤 “9시 50분에 알람 맞춰줘”, “내일 아침 7시 알람”, “10분 뒤 타이머”처럼 말하면
+      보드가 직접 저장하고 정각에 화면과 소리로 울립니다. 울릴 때는 가운데 PWR·옆 버튼·화면 터치로 끕니다.
+    </div>
+  </div>
+
+  <div class="card">
     <h2>화면 방향 · 자동 회전</h2>
     <div class="btns" style="margin-bottom:10px">
       <button id="btnAutoRot">자동 회전: -</button>
@@ -378,7 +390,7 @@ function renderInfo(i){
   $('#sub').textContent = connected
       ? (i.ssid ? i.ssid + ' 에 연결됨' : '연결됨')
       : 'Wi-Fi 설정 모드';
-  setText($('#stScreen'), i.screen === 'face' ? '큰 눈 모드' : (i.screen === 'alert' ? '알림 상세' : (i.screen === 'check' ? '퇴근 전 마감 체크' : '탁상시계 모드')));
+  setText($('#stScreen'), i.screen === 'face' ? '큰 눈 모드' : (i.screen === 'alert' ? '알림 상세' : (i.screen === 'check' ? '퇴근 전 마감 체크' : (i.screen === 'alarm' ? '알람 울림' : '탁상시계 모드'))));
   $('#stWifi').innerHTML = connected
       ? '<span class="dot ok"></span>' + esc(i.ssid || '연결됨') +
         (i.slot ? ' <small class="muted">(' + i.slot + '번 슬롯)</small>' : '') +
@@ -408,6 +420,7 @@ function renderInfo(i){
   renderStatus(i.status, i.rotate);
   renderRotate(i.rotate);
   renderVoice(i);
+  renderAlarms(i.alarms || [], !!i.alarm_ringing);
 
   if (i.color) {
     document.querySelectorAll('.sw').forEach(el => el.classList.toggle('on', el.dataset.color === i.color));
@@ -589,6 +602,46 @@ function renderRotate(deg){
   document.querySelectorAll('#rotBtns button').forEach(b => {
     b.classList.toggle('on', String(b.dataset.deg) === String(deg));
   });
+}
+
+/* v0.6.5: 보드 자체 알람·타이머 목록 (GET /api/info의 alarms) */
+let alarmsSig = '';
+function renderAlarms(list, ringing){
+  const box = $('#alarmList');
+  if (!box) return;
+  const sig = JSON.stringify(list || []) + (ringing ? '!ring' : '');
+  if (sig === alarmsSig) return;
+  alarmsSig = sig;
+  box.innerHTML = '';
+  if (!list || !list.length){
+    box.innerHTML = '<div class="muted">설정된 알람·타이머가 없습니다.</div>';
+    return;
+  }
+  list.forEach(a => {
+    const el = document.createElement('div');
+    el.className = 'slot';
+    el.innerHTML = '<div class="num">' + (a.kind === 'timer' ? '⏱' : '⏰') + '</div>' +
+      '<div class="name">' + esc(a.desc || '') + (ringing ? ' <span class="tag">울리는 중</span>' : '') +
+        '<small>' + esc(fmtKst(a.target)) + ' 도착</small></div>';
+    const b = document.createElement('button');
+    b.className = 'mini danger';
+    b.textContent = '삭제';
+    b.onclick = () => alarmDelete({slot: a.slot});
+    el.appendChild(b);
+    box.appendChild(el);
+  });
+}
+async function alarmDelete(payload, okText){
+  try{
+    const r = await fetch('/api/alarm/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+    const j = await r.json().catch(()=>({}));
+    if (r.ok && j.ok){
+      setText($('#alarmMsg'), okText || ('알람을 삭제했습니다 (' + (j.canceled || 0) + '개).'));
+      alarmsSig = ''; refresh();
+    } else {
+      setText($('#alarmMsg'), '삭제 실패: ' + (j.error || ('HTTP ' + r.status)));
+    }
+  }catch(e){ setText($('#alarmMsg'), '요청 실패'); }
 }
 
 async function refresh(){
@@ -912,6 +965,10 @@ $('#btnKeyClear').onclick = async () => {
   }catch(e){ setText($('#keyMsg'), '요청 실패'); }
 };
 $('#btnMemoRefresh').onclick = () => { memosSig = ''; loadMemos(); };
+$('#btnAlarmClearAll').onclick = async () => {
+  if (!confirm('설정된 알람·타이머를 모두 삭제할까요?')) return;
+  await alarmDelete({all:true}, '알람·타이머를 모두 삭제했습니다.');
+};
 
 refresh();
 loadMemos();

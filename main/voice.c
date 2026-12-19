@@ -24,11 +24,13 @@
 #include "nvs.h"
 
 #include "app_config.h"
+#include "alarm.h"
 #include "audio.h"
 #include "memo_store.h"
 #include "oai_key.h"
 #include "power.h"
 #include "status_client.h"
+#include "timesync.h"
 #include "ui.h"
 #include "wifi_mgr.h"
 
@@ -113,6 +115,11 @@ static bool s_conv_hist_clear = true;
 
 static bool do_briefing(void);                  /* v0.6.4: 성공 여부를 돌려준다 */
 static void conversation_followup_loop(int turn); /* v0.6.4: TTS 뒤 자동 후속 청취 */
+static void do_alarm_ring(int slot);              /* v0.6.5: 보드 자체 알람 울림 */
+
+/* v0.6.5: 알람 울림 TTS 캐시 (PSRAM, 울리는 동안만 잠잠 할당하고 끝나면 해제) */
+static uint8_t *s_alarm_wav = NULL;
+static size_t s_alarm_wav_len = 0;
 
 /* PSRAM 버퍼 (부팅 때 한 번 할당) */
 static uint8_t *s_rec_buf = NULL; /* 44 + 16k*2*10 = 320,044 bytes */
@@ -737,6 +744,155 @@ static void do_pickle_dispatch(const char *heard)
     }
 }
 
+/* ---------- v0.6.5: 보드 자체 알람·타이머 명령 ---------------------------- */
+
+#define ALARM_TTS_TRIES_MAX 2 /* 알람 TTS 문장을 받지 못했을 때 다시 시도하는 최대 횟수 */
+
+/* v0.6.5: gpt-4o-mini가 [ALARM_SET]·[ALARM_TIMER]·[ALARM_LIST]·[ALARM_CANCEL] 태그로 답하면
+ * 피클(ntfy)로 보내지 않고 보드 안 알람 모듈(main/alarm.c)이 실행하고 TTS로 답한다.
+ * 예: "네, 오전 9시 50분에 알람 맞출게요." */
+static void do_alarm_command(const char *heard, const char *tag)
+{
+    char reply[320] = "";
+    st_set_answer("");
+    st_set_error("");
+    if (!alarm_handle_tag(tag, timesync_epoch(), reply, sizeof(reply)) || reply[0] == '\0') {
+        snprintf(reply, sizeof(reply), "알람 명령을 처리하지 못했어요.");
+        st_set_error("알람 태그 해석 실패");
+    }
+    st_set_answer(reply);
+    st_set_state("playing", false);
+    ui_voice_qa(heard, reply, 120000);
+    const bool spoke = audio_tts_speak(reply);
+    st_set_state("idle", false);
+    if (!spoke) {
+        st_set_error(audio_last_error());
+        ui_post_note("안내 소리 재생 실패");
+        ui_voice_qa(heard, reply, 4000);
+    } else {
+        ui_post_note(reply);
+        ui_voice_qa(heard, reply, 6000);
+    }
+    ESP_LOGI(TAG, "알람 명령: \"%.120s\" → \"%.120s\" → \"%s\"", heard, tag, reply);
+}
+
+/* 알람 반복 사이 대기 — 100ms 조각으로 나누어 끄기 요청(alarm_ring_stop)에 빨리 반응한다 */
+static bool alarm_wait_ms(int ms)
+{
+    const int64_t end = esp_timer_get_time() + (int64_t)ms * 1000;
+    while (esp_timer_get_time() < end) {
+        if (alarm_ring_stop_requested()) {
+            return true;
+        }
+        int chunk = (int)((end - esp_timer_get_time()) / 1000);
+        if (chunk > 100) {
+            chunk = 100;
+        }
+        if (chunk < 10) {
+            chunk = 10;
+        }
+        vTaskDelay(pdMS_TO_TICKS(chunk));
+    }
+    return alarm_ring_stop_requested();
+}
+
+/* v0.6.5: 알람 울림 — 화면(UI_MODE_ALARM) + 딩동 + TTS("고니 님, 오전 9시 50분 알람입니다!")를
+ * 사용자가 끄거나 ALARM_RING_TIMEOUT_MS(2분)가 될 때까지 ALARM_RING_WAIT_MS 간격으로 반복한다.
+ * 끄기: 가운데 PWR·옆 물리 버튼(+/KEY·BOOT/-)·화면 터치 → alarm_ring_stop() → 중단 플래그를
+ * audio_play_abort_set()으로 넘겨 재생 중인 소리도 조각(64~128ms) 단위로 바로 멈춘다.
+ * 울린 일회성 알람은 alarm_ring_finish()에서 비활성화하고 NVS에 저장한다. */
+static void do_alarm_ring(int slot)
+{
+    alarm_slot_t it;
+    if (!alarm_get(slot, &it)) {
+        alarm_ring_finish(slot);
+        return;
+    }
+    const time_t now = timesync_epoch();
+    char hhmm[16];
+    char when[64];
+    char desc[80];
+    char speech[160];
+    alarm_format_kst(it.target, hhmm, sizeof(hhmm));
+    alarm_format_speech(it.target, now, when, sizeof(when));
+    if (it.kind == ALARM_KIND_TIMER) {
+        char dur[32];
+        if (it.label[0] != '\0') {
+            snprintf(dur, sizeof(dur), "%s", it.label);
+        } else {
+            alarm_format_duration(it.timer_sec, dur, sizeof(dur));
+        }
+        snprintf(desc, sizeof(desc), "%s 타이머", dur);
+        snprintf(speech, sizeof(speech), "고니 님, %s 타이머 시간입니다!", dur);
+    } else {
+        snprintf(desc, sizeof(desc), "%s 알람", when);
+        snprintf(speech, sizeof(speech), "고니 님, %s 알람입니다!", when);
+    }
+    st_set_error("");
+    st_set_answer(desc);
+    st_set_state("playing", false); /* KITT 스캐너 활발 모드 */
+    ui_show_alarm(hhmm, desc);
+    ESP_LOGI(TAG, "알람 울림 시작: slot=%d kind=%d %s — \"%s\"", slot, it.kind, hhmm, speech);
+
+    /* 볼륨: 0%(음소거)는 존중하고, 1~59%면 울림 동안만 60%로 올려 확실히 들리게 (NVS vol은 그대로) */
+    const int vol0 = audio_volume_get();
+    const bool boosted = (vol0 > 0 && vol0 < ALARM_TEMP_MIN_VOL);
+    if (boosted) {
+        audio_volume_temp_set(ALARM_TEMP_MIN_VOL);
+    }
+    audio_play_abort_set(alarm_ring_stop_ptr());
+
+    /* TTS 문장은 첫 회에 한 번만 받아 PSRAM에 캐시해 반복 재생한다 (API 절약 + 반복이 바로 시작) */
+    if (s_alarm_wav == NULL) {
+        s_alarm_wav = (uint8_t *)alloc_big(ALARM_TTS_BUF_MAX);
+    }
+    s_alarm_wav_len = 0;
+    int tts_tries = 0;
+
+    const int64_t t_start = esp_timer_get_time();
+    bool timed_out = false;
+    while (!alarm_ring_stop_requested()) {
+        if ((esp_timer_get_time() - t_start) >= (int64_t)ALARM_RING_TIMEOUT_MS * 1000) {
+            timed_out = true;
+            break;
+        }
+        audio_play_dingdong();
+        if (alarm_ring_stop_requested()) {
+            break;
+        }
+        if (s_alarm_wav_len > 0) {
+            audio_play_wav_memory(s_alarm_wav, s_alarm_wav_len);
+        } else if (oai_key_is_set() && s_alarm_wav != NULL && tts_tries < ALARM_TTS_TRIES_MAX) {
+            tts_tries++;
+            if (audio_tts_wav_buffer(speech, s_alarm_wav, ALARM_TTS_BUF_MAX, &s_alarm_wav_len)) {
+                if (s_alarm_wav_len > 0) {
+                    audio_play_wav_memory(s_alarm_wav, s_alarm_wav_len);
+                }
+            } else {
+                s_alarm_wav_len = 0;
+                ESP_LOGW(TAG, "알람 TTS 실패(%d/%d): %s", tts_tries, ALARM_TTS_TRIES_MAX, audio_last_error());
+            }
+        }
+        if (alarm_wait_ms(ALARM_RING_WAIT_MS)) {
+            break;
+        }
+    }
+    const bool stopped = alarm_ring_stop_requested();
+    audio_play_abort_set(NULL);
+    if (boosted) {
+        audio_volume_temp_set(-1);
+    }
+    if (s_alarm_wav != NULL) {
+        heap_caps_free(s_alarm_wav);
+        s_alarm_wav = NULL;
+    }
+    s_alarm_wav_len = 0;
+    alarm_ring_finish(slot); /* 일회성 알람 자동 비활성화 + NVS 저장 + 울림 상태 해제 */
+    st_set_state("idle", false);
+    ui_return_to_clock();
+    ESP_LOGI(TAG, "알람 종료: slot=%d (%s)", slot, stopped ? "사용자가 끔" : (timed_out ? "2분 시간 초과" : "종료"));
+}
+
 /* ---------- v0.6.4: 음성 브리핑 명령 · 연속 대화 ---------- */
 
 /* 공백·문장부호를 지우고 영문 소문자/숫자/한글(UTF-8)만 남긴다 (브리핑·종료 의사 판정용) */
@@ -930,6 +1086,10 @@ static void conversation_followup_loop(int turn)
             ESP_LOGW(TAG, "연속 답변 실패: %s", aerr[0] != '\0' ? aerr : "(사유 없음)");
             return;
         }
+        if (audio_chat_is_alarm(answer)) {
+            do_alarm_command(text, answer); /* v0.6.5: 보드 자체 알람·타이머 명령 */
+            return;
+        }
         if (audio_chat_is_pickle(answer)) {
             do_pickle_dispatch(text); /* 피클 명령이면 ntfy로 전달하고 대화를 마친다 */
             return;
@@ -1098,6 +1258,11 @@ static void do_record_cmd(int max_sec, bool from_wake)
         ui_voice_listen(true, "생각 중");
         ui_post_note("답변 생각 중");
         if (audio_chat_answer(text, answer, sizeof(answer), aerr, sizeof(aerr))) {
+            /* v0.6.5: 보드 자체 알람·타이머 태그([ALARM_...])면 피클로 보내지 않고 여기서 처리한다 */
+            if (audio_chat_is_alarm(answer)) {
+                do_alarm_command(text, answer);
+                return;
+            }
             /* v0.6.0: 피클 실행이 필요한 명령이면 ntfy로 전달하고 "피클에 전달했어요!"로 답한다 */
             if (audio_chat_is_pickle(answer)) {
                 do_pickle_dispatch(text);
@@ -1288,6 +1453,12 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
             st_set_state("idle", false);
             *out_msg = m;
             return true;
+        }
+        /* v0.6.5: 도래한 자체 알람이 있으면 마이크를 닫고 돌아가 — 음성 태스크가 알람을 울린다 */
+        if (timesync_valid() && alarm_has_due(timesync_epoch())) {
+            audio_mic_close();
+            st_set_state("idle", false);
+            return false;
         }
 
         int16_t frame[HOTWORD_FRAME_SAMPLES];
@@ -1482,6 +1653,16 @@ static void voice_task(void *arg)
 {
     (void)arg;
     while (true) {
+        /* v0.6.5: 보드 자체 알람 확인 — 도래한 알람이 있으면 지금 울리게 한다.
+         *  상시 호출어 감시 중에는 hotword_monitor_loop가 30ms마다 alarm_has_due()를 보고 빠져나오고,
+         *  큐 대기(100ms) 중에는 이 자리에서 0.1초 안에 잡는다. */
+        if (!alarm_ring_active() && timesync_valid()) {
+            const int aslot = alarm_take_due(timesync_epoch());
+            if (aslot >= 0) {
+                do_alarm_ring(aslot);
+                continue;
+            }
+        }
         if (s_hotword && oai_key_is_set() && s_wake_buf != NULL && s_pre_ring != NULL &&
             wifi_mgr_state() == WIFI_MGR_CONNECTED) {
             voice_msg_t pending;
@@ -1523,6 +1704,13 @@ static void button_volume_step(int delta)
  *  후속 청취 중에는 녹음 캡처로 s_recording=true라 voice_is_active()가 참이므로 이 검사를 먼저 한다. */
 static void pwr_back_to_clock(const char *source)
 {
+    /* v0.6.5: 알람이 울리는 중이면 PWR은 알람 끄기 — 소리·반복을 멈추고 알람 화면을 닫아 시계로 돌린다 */
+    if (alarm_ring_active()) {
+        alarm_ring_stop();
+        ui_return_to_clock();
+        ESP_LOGI(TAG, "PWR 짧게 누름(%s) → 알람 끄기", source);
+        return;
+    }
     if (s_conv_listening) {
         s_conv_cancel = true;
         if (ui_return_to_clock()) {
@@ -1637,16 +1825,30 @@ static void key_task(void *arg)
                                  b->name, (unsigned)(held * 1000 / configTICK_RATE_HZ));
                     }
                 } else if (!b->long_fired && (now - b->pressed_at) < pdMS_TO_TICKS(BTN_LONG_PRESS_MS)) {
-                    /* 짧게 눌렀다 뗌 → 볼륨 ±10 + 소리 크기 바 */
-                    button_volume_step((i == 0) ? BTN_VOL_STEP : -BTN_VOL_STEP);
+                    /* 짧게 눌렀다 뗌 → 볼륨 ±10 + 소리 크기 바.
+                     * v0.6.5: 알람이 울리는 중이면 볼륨 대신 알람 끄기 */
+                    if (alarm_ring_active()) {
+                        alarm_ring_stop();
+                        ui_return_to_clock();
+                        ESP_LOGI(TAG, "%s 짧게 누름 → 알람 끄기", b->name);
+                    } else {
+                        button_volume_step((i == 0) ? BTN_VOL_STEP : -BTN_VOL_STEP);
+                    }
                 }
             }
-            /* "+/KEY"를 1초 이상 누르고 있으면 녹음 시작/중지 (기존 KEY3 기능) */
+            /* "+/KEY"를 1초 이상 누르고 있으면 녹음 시작/중지 (기존 KEY3 기능)
+             * v0.6.5: 알람 울림 중이면 녹음 대신 알람 끄기 */
             if (i == 0 && b->stable == b->pressed_level && !b->long_fired &&
                 (now - b->pressed_at) >= pdMS_TO_TICKS(BTN_LONG_PRESS_MS)) {
                 b->long_fired = true;
-                ESP_LOGI(TAG, "%s 길게 누름 → 녹음 시작/중지", b->name);
-                send_cmd(CMD_KEY_PRESS, 0);
+                if (alarm_ring_active()) {
+                    alarm_ring_stop();
+                    ui_return_to_clock();
+                    ESP_LOGI(TAG, "%s 길게 누름 → 알람 끄기", b->name);
+                } else {
+                    ESP_LOGI(TAG, "%s 길게 누름 → 녹음 시작/중지", b->name);
+                    send_cmd(CMD_KEY_PRESS, 0);
+                }
             }
         }
         /* v0.6.3: AXP2101 INTSTS2(0x49) bit3 PKEY Short Press IRQ도 약 150ms마다 확인한다.
