@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.9.0"
+#define FW_VERSION "0.9.1"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -190,6 +190,11 @@
 #define ALARM_RING_WAIT_MS     5000         /* 한 번 울린 뒤 다음 반복까지 쉬는 시간 (반복 주기 약 7초) */
 #define ALARM_RING_TIMEOUT_MS  120000       /* 아무도 끄지 않을 때 스스로 멈추는 최대 시간 */
 #define ALARM_TEMP_MIN_VOL     60           /* 볼륨 1~59%일 때만 울림 동안 60%로 임시 상향 (0%는 존중, NVS vol 미변경) */
+/* v0.9.1: 알람 울림 중 음성 끄기 — 스피커가 닫힌 반이중 상태에서 마이크로 "알겠어"/"알람 멈춰"를 듣는다 */
+#define ALARM_VOICE_LISTEN_MS   3000        /* 알람 사이 대기 중 마이크를 열어 말소리를 듣는 시간 (30ms 프레임) */
+#define ALARM_VOICE_MAX_REC_MS  2500        /* 유효 발화(끄기 명령)로 보고 녹음하는 최대 길이 */
+#define ALARM_VOICE_MIN_SPEECH_MS 250       /* 이만큼(30ms 프레임 누적) 말소리가 있어야 STT로 보낸다 */
+#define ALARM_VOICE_END_SILENCE_MS 600      /* 발화가 시작된 뒤 이만큼 조용하면 녹음을 끝낸다 */
 
 /* v0.5.0 — 퇴근 전 마감 체크 화면: 오늘 체크 상태를 NVS에 날짜와 함께 저장한다 */
 #define NVS_KEY_CHK_DATE "chk_date" /* u32 YYYYMMDD */

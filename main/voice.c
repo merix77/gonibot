@@ -884,7 +884,9 @@ static bool alarm_wait_ms(int ms)
 }
 
 /* v0.6.6: 커스텀 알람음 — SD카드에 /sdcard/sounds/alarm.wav가 있으면 기본 딩동 대신 그 WAV를
- *  재생하고, 없거나 재생에 실패하면 예전처럼 딩동으로 폴백한다. voice 태스크에서만 부른다. */
+ *  재생하고, 없거나 재생에 실패하면 예전처럼 딩동으로 폴백한다. voice 태스크에서만 부른다.
+ *  v0.9.1: 기본 딩동은 스피커를 한 번만 열고 160ms 워밍업 뒤 "딩-동"을 두 번 이어 내는
+ *  audio_play_alarm_chime()으로 바꿨다(첫 음이 잘려 "삡" 한 번만 들리던 문제). */
 static bool alarm_sound_play(void)
 {
     if (memo_store_on_sd() && sd_alarm_sound_exists()) {
@@ -894,13 +896,217 @@ static bool alarm_sound_play(void)
         }
         ESP_LOGW(TAG, "커스텀 알람음 재생 실패 → 딩동 폴백: %s", audio_last_error());
     }
-    return audio_play_dingdong();
+    return audio_play_alarm_chime();
+}
+
+/* v0.9.1: 알람 울림 중 음성 끄기 — 인식된 문장에 끄기 키워드가 있는지.
+ *  공백·문장부호는 무시하고 이어 붙인 compact 문자열에서 여러 글자 키워드를 찾고,
+ *  "꺼"·"ok"처럼 짧아서 다른 낱말 안에 우연히 들어가기 쉬운 말은 낱말 경계(tokens)로만 인정한다.
+ *  ("알겠어", "알람 멈춰", "그만", "꺼줘", "꺼", "오케이", "됐어" → true / "꺼내 줘", "꺼져", "book" → false)
+ *  호스트 단위 테스트에서 이 함수 본문만 떼어 컴파일할 수 있게 한 함수 안에 모두 들어 있다. */
+static bool alarm_voice_stop_match(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return false;
+    }
+    char compact[192];
+    char tokens[200]; /* 앞뒤와 낱말 사이를 공백 하나로 둘러싼 형태: " 꺼 멈춰 " */
+    size_t co = 0;
+    size_t to = 0;
+    tokens[to++] = ' ';
+    bool in_token = false;
+    for (const unsigned char *p = (const unsigned char *)text; *p != '\0' && co + 4 < sizeof(compact); p++) {
+        const unsigned char c = *p;
+        if (c < 0x80) {
+            if (isalnum(c)) {
+                const char lc = (char)tolower(c);
+                compact[co++] = lc;
+                if (to + 2 < sizeof(tokens)) {
+                    if (!in_token) {
+                        tokens[to++] = ' ';
+                    }
+                    tokens[to++] = lc;
+                }
+                in_token = true;
+            } else {
+                in_token = false;
+            }
+        } else {
+            compact[co++] = (char)c; /* 한글 UTF-8 바이트 그대로 */
+            if (to + 2 < sizeof(tokens)) {
+                if (!in_token) {
+                    tokens[to++] = ' ';
+                }
+                tokens[to++] = (char)c;
+            }
+            in_token = true;
+        }
+    }
+    compact[co] = '\0';
+    if (to + 1 < sizeof(tokens)) {
+        tokens[to++] = ' ';
+    }
+    tokens[to] = '\0';
+
+    static const char *const phrases[] = {
+        "알겠어", "알았어", "알람멈", "알람꺼", "알람정지", "알람끝", "알람그만",
+        "멈춰", "멈추", "그만", "꺼줘", "됐어", "오케이", "확인", "일어났",
+        "중지", "정지", "시끄", "조용",
+    };
+    for (size_t i = 0; i < sizeof(phrases) / sizeof(phrases[0]); i++) {
+        if (strstr(compact, phrases[i]) != NULL) {
+            return true;
+        }
+    }
+    /* 한 글자 "꺼"와 "ok"는 낱말 단위로만: "꺼" / "꺼요" / "꺼라" / "꺼버려" / "ok" / "okay" */
+    static const char *const words[] = {
+        " 꺼 ", " 꺼요 ", " 꺼라 ", " 꺼버려 ", " 꺼버려줘 ", " ok ", " okay ",
+    };
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+        if (strstr(tokens, words[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* v0.9.1: 알람 울림 중 음성 끄기 — 30ms 서브프레임 RMS로 말소리를 잡아 s_rec_buf+44에 녹음한다.
+ *  ALARM_VOICE_LISTEN_MS(3초) 동안 마이크를 열어 말소리(30ms RMS > VOICE_VAD_MIN_RMS)를 기다리고,
+ *  말소리가 시작되면 첫 음절이 잘리지 않게 90ms 앞 여유부터 최대 ALARM_VOICE_MAX_REC_MS까지 이어 녹음한다.
+ *  유효 발화(누적 ALARM_VOICE_MIN_SPEECH_MS 이상 & 피크 VOICE_STT_MIN_PEAK 이상)면 녹음한 샘플 수를
+ *  s_rec_buf+44 첫 칸부터 돌려주고, 없으면 0. alarm_ring_stop_requested()(버튼·터치 끄기)면 즉시 빠져나온다. */
+static int alarm_voice_capture(void)
+{
+    if (s_rec_buf == NULL) {
+        return 0;
+    }
+    if (!audio_mic_open()) {
+        ESP_LOGW(TAG, "알람 음성 끄기: 마이크 열기 실패 — %s", audio_last_error());
+        return 0;
+    }
+    int16_t *dst = (int16_t *)(s_rec_buf + 44);
+    const int frame = HOTWORD_FRAME_SAMPLES; /* 30ms = 480 샘플 */
+    const int listen_frames = ALARM_VOICE_LISTEN_MS / 30;
+    const int max_speech_samples = AUDIO_REC_RATE * ALARM_VOICE_MAX_REC_MS / 1000;
+    const int max_total = AUDIO_REC_RATE * (ALARM_VOICE_LISTEN_MS + ALARM_VOICE_MAX_REC_MS) / 1000; /* 5.5초 < s_rec_buf 10초 */
+    int total = 0;
+    int speech_start = -1; /* 발화 시작 샘플 위치 (3프레임 = 90ms 앞 여유 포함) */
+    int speech_ms = 0;
+    int silence_ms = 0;
+    int peak = 0;
+    bool done = false;
+    for (int f = 0; f < listen_frames + ALARM_VOICE_MAX_REC_MS / 30 && !done; f++) {
+        if (alarm_ring_stop_requested()) {
+            break;
+        }
+        if (total + frame > max_total) {
+            break;
+        }
+        const int n = audio_mic_read(dst + total, frame);
+        if (n <= 0) {
+            break;
+        }
+        int64_t sum = 0;
+        for (int i = 0; i < n; i++) {
+            const int32_t v = dst[total + i];
+            sum += (int64_t)v * v;
+        }
+        const int rms = (int)sqrtf((float)sum / (float)n);
+        if (rms > peak) {
+            peak = rms;
+        }
+        mic_level_publish(rms);
+        if (rms > VOICE_VAD_MIN_RMS) {
+            if (speech_start < 0) {
+                speech_start = total - 3 * frame;
+                if (speech_start < 0) {
+                    speech_start = 0;
+                }
+            }
+            speech_ms += 30;
+            silence_ms = 0;
+        } else if (speech_start >= 0) {
+            silence_ms += 30;
+            if (silence_ms >= ALARM_VOICE_END_SILENCE_MS) {
+                done = true;
+            }
+        }
+        total += n;
+        if (speech_start >= 0 && total - speech_start >= max_speech_samples) {
+            done = true;
+        }
+        if (speech_start < 0 && (f + 1) >= listen_frames) {
+            break; /* 듣기 시간 3초 동안 말소리가 없음 */
+        }
+    }
+    audio_mic_close();
+    if (speech_start < 0 || speech_ms < ALARM_VOICE_MIN_SPEECH_MS || peak < VOICE_STT_MIN_PEAK) {
+        return 0;
+    }
+    int samples = total - speech_start;
+    if (samples > max_speech_samples) {
+        samples = max_speech_samples;
+    }
+    if (speech_start > 0) {
+        memmove(dst, dst + speech_start, (size_t)samples * sizeof(int16_t));
+    }
+    return samples;
+}
+
+/* v0.9.1: 알람 반복 사이 대기 — 기존 alarm_wait_ms(ALARM_RING_WAIT_MS) 구간에 음성 끄기 감지를 얹는다.
+ *  스피커가 닫힌 반이중 상태라 자기 소리 오탐이 없다.
+ *  1) 120ms 여운 뒤 약 3초 마이크를 열어 말소리를 잡는다 (버튼·터치 끄기 요청이 오면 즉시 true).
+ *  2) 유효 발화가 있으면 Whisper STT로 바꿔 끄기 키워드(alarm_voice_stop_match)가 있으면
+ *     alarm_ring_stop() + sd_log + 짧은 확인 비프 → true (울림 종료·화면 복귀).
+ *  3) 말소리가 없거나 키워드가 아니면 남은 시간만큼 기존처럼 쉬고 false (다음 반복 계속).
+ *  oai_key_is_set()이 꺼져 있으면 기존 alarm_wait_ms()로 안전 폴백. */
+static bool alarm_wait_voice_or_stop(void)
+{
+    if (!oai_key_is_set() || s_rec_buf == NULL) {
+        return alarm_wait_ms(ALARM_RING_WAIT_MS);
+    }
+    if (alarm_wait_ms(120)) {
+        return true; /* 재생 여운 뒤 마이크 열기 */
+    }
+    const int64_t t0 = esp_timer_get_time();
+    const int samples = alarm_voice_capture();
+    if (alarm_ring_stop_requested()) {
+        return true;
+    }
+    if (samples > 0) {
+        wav_write_header(s_rec_buf, (uint32_t)samples * 2);
+        const size_t wav_len = 44 + (size_t)samples * 2;
+        char heard[MEMO_TEXT_MAX] = "";
+        char err[128] = "";
+        if (audio_stt_wav(s_rec_buf, wav_len, heard, sizeof(heard), err, sizeof(err), STT_PROMPT_KO)) {
+            if (heard[0] != '\0' && !stt_is_hallucination(heard) && !stt_is_prompt_echo(heard)) {
+                ESP_LOGI(TAG, "알람 중 들은 말: \"%.120s\"", heard);
+                if (alarm_voice_stop_match(heard)) {
+                    alarm_ring_stop();
+                    sd_log("ALARM", "음성으로 끔: \"%.70s\"", heard);
+                    audio_play_abort_set(NULL); /* 끄기 플래그가 켜진 뒤라 확인 비프는 중단 없이 재생 */
+                    audio_play_beep(1568, 90);
+                    ESP_LOGI(TAG, "알람 음성 끄기: \"%.120s\"", heard);
+                    return true;
+                }
+            }
+        } else if (err[0] != '\0') {
+            ESP_LOGW(TAG, "알람 음성 끄기 STT 실패: %s", err);
+        }
+    }
+    if (alarm_ring_stop_requested()) {
+        return true;
+    }
+    const int elapsed_ms = (int)((esp_timer_get_time() - t0) / 1000);
+    const int remain = ALARM_RING_WAIT_MS - elapsed_ms;
+    return alarm_wait_ms(remain > 0 ? remain : 200);
 }
 
 /* v0.6.5: 알람 울림 — 화면(UI_MODE_ALARM) + 딩동 + TTS("고니 님, 오전 9시 50분 알람입니다!")를
  * 사용자가 끄거나 ALARM_RING_TIMEOUT_MS(2분)가 될 때까지 ALARM_RING_WAIT_MS 간격으로 반복한다.
  * 끄기: 가운데 PWR·옆 물리 버튼(+/KEY·BOOT/-)·화면 터치 → alarm_ring_stop() → 중단 플래그를
  * audio_play_abort_set()으로 넘겨 재생 중인 소리도 조각(64~128ms) 단위로 바로 멈춘다.
+ * v0.9.1: 떨림 사이 반이중 대기에서 "알겠어"/"알람 멈춰" 같은 음성 끄기도 듣는다(alarm_wait_voice_or_stop).
  * 울린 일회성 알람은 alarm_ring_finish()에서 비활성화하고 NVS에 저장한다. */
 static void do_alarm_ring(int slot)
 {
@@ -976,7 +1182,8 @@ static void do_alarm_ring(int slot)
                 ESP_LOGW(TAG, "알람 TTS 실패(%d/%d): %s", tts_tries, ALARM_TTS_TRIES_MAX, audio_last_error());
             }
         }
-        if (alarm_wait_ms(ALARM_RING_WAIT_MS)) {
+        /* v0.9.1: 대기 중 음성 끄기 감지 — "알겠어"/"알람 멈춰" 등이면 여기서 끄고 빠져나온다 */
+        if (alarm_wait_voice_or_stop()) {
             break;
         }
     }

@@ -28,6 +28,10 @@ void audio_play_abort_set(volatile bool *flag);
 /* 효과음 — 16kHz 16bit mono PCM을 직접 만들어 ES8311로 재생 */
 bool audio_play_dingdong(void); /* 딩(1318Hz) → 동(1046Hz) */
 bool audio_play_beep(int freq_hz, int ms);
+/* v0.9.1: 알람 전용 딩-동 2연속 — 스피커를 한 번만 열고 160ms 무음 워밍업 뒤
+ *  딩(1318Hz 160ms) → 50ms 무음 → 동(1046Hz 220ms) → 180ms 무음 → 딩 → 동 → 60ms 무음
+ *  (진폭 0.60, 8ms 페이드). 조각마다 중단 플래그(audio_play_abort_set)를 확인한다. */
+bool audio_play_alarm_chime(void);
 /* v0.6.7: 부팅 비프음("삐빅") 전용 — 스피커를 한 번만 열고 160ms 무음 워밍업 뒤
  *  1568Hz 160ms → 70ms 무음 → 2093Hz 240ms → 60ms 무음(진폭 0.72, 8ms 페이드).
  *  볼륨 0%(음소거)면 즉시 false(무음 유지). 볼륨 1~74%는 이 비프 동안만 75%로 임시 상향하고

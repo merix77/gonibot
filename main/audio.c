@@ -414,6 +414,91 @@ bool audio_play_dingdong(void)
     return play_tone(1046, 260, 0.32f);
 }
 
+/* ---------- v0.9.1: 알람 딩-동 2연속 (워밍업 1회 + 바로 반복) ----------
+ *  기존 audio_play_dingdong()은 play_tone()을 두 번 불러(딩 → spk_close → spk_open → 동) 첫 음이
+ *  ES8311/PA 앰프 기동 시간에 잘려 "삡" 한 번만 들렸다. 부팅 비프음(v0.6.7)처럼 스피커를 한 번만
+ *  열고 160ms 무음 워밍업 뒤 "딩-동"을 두 번 이어 낸다(진폭 0.60, 8ms 페이드).
+ *  조각마다 s_play_abort를 확인해 버튼·터치 끄기(alarm_ring_stop)에 즉시 멈춘다.
+ *  기존 play_tone()·audio_play_dingdong()은 그대로 둔다. */
+#define ALARM_CHIME_FREQ_DING     1318
+#define ALARM_CHIME_FREQ_DONG     1046
+#define ALARM_CHIME_AMP           0.60f
+#define ALARM_CHIME_FADE_MS       8
+#define ALARM_CHIME_WARMUP_MS     160
+#define ALARM_CHIME_DING_MS       160
+#define ALARM_CHIME_GAP_MS        50
+#define ALARM_CHIME_DONG_MS       220
+#define ALARM_CHIME_REPEAT_GAP_MS 180
+#define ALARM_CHIME_TAIL_MS       60
+
+/* 열려 있는 스피커(s_spk)로 freq_hz<=0이면 무음(0), 아니면 사인파(8ms 페이드) 조각을 쓴다.
+ *  조각 쓰기 전마다 중단 플래그를 확인한다(audio_play_dingdong과 달리 한 번 연 스피커를 이어 쓴다). */
+static bool alarm_chime_write(int freq_hz, int ms, float amp)
+{
+    const int total = AUDIO_REC_RATE * ms / 1000;
+    const int fade = AUDIO_REC_RATE * ALARM_CHIME_FADE_MS / 1000;
+    int pos = 0;
+    while (pos < total) {
+        if (play_abort()) {
+            set_err("재생 중단");
+            return false;
+        }
+        int chunk = total - pos;
+        if (chunk > TONE_BUF_SAMPLES) {
+            chunk = TONE_BUF_SAMPLES;
+        }
+        if (freq_hz <= 0) {
+            memset(s_tone_buf, 0, (size_t)chunk * sizeof(int16_t));
+        } else {
+            for (int i = 0; i < chunk; i++) {
+                const int k = pos + i;
+                float env = 1.0f;
+                if (k < fade) {
+                    env = (float)k / (float)fade;
+                } else if (k > total - fade) {
+                    env = (float)(total - k) / (float)fade;
+                }
+                const float v =
+                    sinf(2.0f * AUDIO_PI * (float)freq_hz * (float)k / (float)AUDIO_REC_RATE) * amp * env;
+                s_tone_buf[i] = (int16_t)(v * 32767.0f);
+            }
+            audio_apply_gain(s_tone_buf, chunk, audio_gain_q8());
+        }
+        if (esp_codec_dev_write(s_spk, s_tone_buf, chunk * 2) != ESP_CODEC_DEV_OK) {
+            set_err("스피커 쓰기 실패");
+            return false;
+        }
+        pos += chunk;
+    }
+    return true;
+}
+
+bool audio_play_alarm_chime(void)
+{
+    if (!audio_bufs_ensure()) {
+        set_err("오디오 버퍼 메모리 없음");
+        return false;
+    }
+    if (get_spk() == NULL) {
+        return false;
+    }
+    if (!spk_open(AUDIO_REC_RATE)) {
+        return false;
+    }
+    const bool ok =
+        alarm_chime_write(0, ALARM_CHIME_WARMUP_MS, 0.0f) &&
+        alarm_chime_write(ALARM_CHIME_FREQ_DING, ALARM_CHIME_DING_MS, ALARM_CHIME_AMP) &&
+        alarm_chime_write(0, ALARM_CHIME_GAP_MS, 0.0f) &&
+        alarm_chime_write(ALARM_CHIME_FREQ_DONG, ALARM_CHIME_DONG_MS, ALARM_CHIME_AMP) &&
+        alarm_chime_write(0, ALARM_CHIME_REPEAT_GAP_MS, 0.0f) &&
+        alarm_chime_write(ALARM_CHIME_FREQ_DING, ALARM_CHIME_DING_MS, ALARM_CHIME_AMP) &&
+        alarm_chime_write(0, ALARM_CHIME_GAP_MS, 0.0f) &&
+        alarm_chime_write(ALARM_CHIME_FREQ_DONG, ALARM_CHIME_DONG_MS, ALARM_CHIME_AMP) &&
+        alarm_chime_write(0, ALARM_CHIME_TAIL_MS, 0.0f);
+    spk_close();
+    return ok;
+}
+
 /* ---------- v0.6.7: 부팅 비프음 전용 ----------
  *  v0.6.6까지는 boot_beep_once()가 audio_play_beep()을 따로 두 번 불러 매번 spk_open() → 60ms 출력 →
  *  spk_close()를 반복했다. ES8311/PA 앰프가 깨어나는 동안 첫 소리가 잘리고 진폭(0.30)도 약했다.

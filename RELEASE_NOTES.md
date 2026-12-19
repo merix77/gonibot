@@ -1,3 +1,35 @@
+## 고니봇 v0.9.1 — 알람 딩-동 2연속 · 알람 울림 중 음성으로 끄기
+
+알람 소리가 “삡” 한 번만 들리던 문제를 고치고, 알람이 울리는 중에 **“알겠어”, “알람 멈춰”, “꺼줘” 같은 말로 알람을 끌 수 있는** 버전입니다. v0.9.0의 시트 4곳 전체 데이터(64KB) 응답과 그 이전 기능은 그대로입니다.
+
+### 1. 알람음 `딩-동` 2연속 워밍업 (`main/audio.c/.h` · `main/voice.c`)
+
+- **원인**: 기존 `audio_play_dingdong()`은 `play_tone(1318, 170)` → `spk_close()` → `spk_open()` → `play_tone(1046, 260)`으로 스피커를 두 번 열고 닫았습니다. ES8311/PA 앰프가 깨어나는 동안 첫 음(`딩`)이 잘려 둘째 음만 `"삡"`처럼 한 번 들렸습니다.
+- **추가**: `audio_play_alarm_chime()` — 스피커를 **한 번만** 열고 부팅 비프음(`boot_beep_write()`) 패턴 그대로 이어 낸다:
+  `160ms 무음 워밍업` → `딩(1318Hz, 160ms)` → `무음 50ms` → `동(1046Hz, 220ms)` → `무음 180ms` → `딩(1318Hz, 160ms)` → `무음 50ms` → `동(1046Hz, 220ms)` → `무음 60ms` (진폭 `0.60f`, 8ms 페이드, 조각마다 `s_play_abort` 확인 → 버튼/터치 끄기 즉시 반응).
+- `voice.c` `alarm_sound_play()`가 커스텀 SD `alarm.wav`가 없을 때 `audio_play_alarm_chime()`을 부른다(커스텀 WAV·실패 시 폴백 그대로). 기존 `play_tone()`·`audio_play_dingdong()`·`audio_play_boot_beep()`는 건드리지 않았고, 알림음 테스트(`CMD_DINGDONG`)는 기존 `audio_play_dingdong()` 그대로다.
+
+### 2. 알람 울림 중 음성으로 끄기 (`main/voice.c` · `main/app_config.h`)
+
+- `do_alarm_ring()`의 반복 사이 대기(`alarm_wait_ms(ALARM_RING_WAIT_MS)` 5초)를 `alarm_wait_voice_or_stop()`로 확장했다. **스피커가 닫힌 반이중 상태**(알람음·TTS 재생이 끝난 뒤)라 자기 소리 오탐이 없다.
+  - 120ms 여운 뒤 약 **3초**(`ALARM_VOICE_LISTEN_MS 3000`) 마이크를 열어 **30ms 서브프레임 RMS**(`> VOICE_VAD_MIN_RMS 200`)로 말소리를 감지한다. 중간에 `alarm_ring_stop_requested()`(버튼·터치 끄기)면 즉시 탈출.
+  - 유효 발화가 잡히면(누적 **250ms 이상** `ALARM_VOICE_MIN_SPEECH_MS` & 피크 **≥ `VOICE_STT_MIN_PEAK` 220**, 첫 음절 앞 90ms 여유, 최대 **2.5초** `ALARM_VOICE_MAX_REC_MS`, 발화 뒤 600ms 침묵이면 종료) Whisper STT(`audio_stt_wav`, `STT_PROMPT_KO`)로 변환한다.
+  - 인식 문장에 끄기 키워드가 있으면 **`alarm_ring_stop()`** + `sd_log("ALARM", "음성으로 끔: …")` + 짧은 확인 비프(`audio_play_beep(1568, 90)`) → 화면 복귀·알람 종료(기존 종료 경로 그대로).
+  - 키워드(`alarm_voice_stop_match()`): `알겠어` `알았어` `알람 멈` `알람 꺼` `알람 정지` `알람 끝` `알람 그만` `멈춰` `멈추` `그만` `꺼줘` `됐어` `오케이` `확인` `일어났` `중지` `정지` `시끄` `조용`. 공백·문장부호는 무시하고 이어 붙인 문자열에서 찾되, 오탐 방지를 위해 한 글자 `꺼`와 `ok`는 **낱말 경계**(`꺼`·`꺼요`·`꺼라`·`꺼버려` / `ok`·`okay`)로만 인정한다(`꺼내 줘`, `꺼져`, `book` 등은 통과).
+  - 말소리가 없거나 키워드가 아니면 남은 시간만큼 쉬고 다음 반복(`딩-동 딩-동` + TTS)을 계속한다.
+  - `oai_key_is_set()`이 꺼져 있거나 녹음 버퍼가 없으면 기존 `alarm_wait_ms(ALARM_RING_WAIT_MS)`로 안전 폴백한다.
+  - 기존 버튼/터치 끄기(`PWR`, `+/KEY`, `BOOT/-`, 화면 터치)와 2분 타임아웃(`ALARM_RING_TIMEOUT_MS`)은 100% 그대로다.
+
+### 변경 파일
+`VERSION`, `main/app_config.h`, `main/audio.c`, `main/audio.h`, `main/voice.c`, `docs/index.html`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(전체 C 파일 + CMake 소스 목록).
+- 호스트 단위 테스트 `scratch/gonibot-check/alarm_voice_stop_test.py`(voice.c의 `alarm_voice_stop_match()` 본문을 그대로 떼어 컴파일): 끄기 40건(`알겠어`·`알람 멈춰`·`꺼`·`OK`·`조용히 해줘` 등) + 계속 20건(`꺼내 줘`·`꺼져`·`book`·`알람 맞춰줘` 등) + NULL 통과.
+- **실물 확인 필요**: 알람 울릴 때 “딩-동”이 두 번 또렷하게 들리는지,“알겠어”/“알람 멈춰”/“꺼줘”로 알람이 꺼지고 확인 비프 뒤 시계로 돌아오는지, 버튼·터치 끄기와 기존 기능이 그대로인지.
+
+---
+
 ## 고니봇 v0.9.0 — 구글 시트 4곳 전체 데이터(64KB) 수신·응답 확장
 
 아리가 구글 시트 4곳(매입원장·통합 납품/계산서·제일축산 일일매출·곤이네 가맥집 일일매출)의 **전체 데이터**를 알고 답하도록, `gonibot-prices.json`(구 스키마 약 1.5KB)을 받는 버퍼를 64KB로 키우고 gpt-4o-mini 시스템 프롬프트 안내를 확장한 버전입니다. 구 1.5KB 스키마와 새 전체 스키마를 모두 그대로 받습니다(하위 호환 100%). v0.8.0의 대화 끊김 개선(VAD 2.8초·미완성 문장 이어 듣기·첫 문장 먼저 말하기·바지-인)과 그 이전 기능은 그대로입니다.
