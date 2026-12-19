@@ -223,6 +223,21 @@ static cJSON *status_to_json(void)
     }
     cJSON_AddStringToObject(s, "ntfy_gist_topic", st->ntfy_topic);
 
+    /* v0.7.0: 비공개 Gist gonibot-prices.json (매입·납품·매출 요약) 수신 상태 */
+    {
+        prices_info_t pi;
+        status_client_get_prices_info(&pi);
+        cJSON *pr = cJSON_AddObjectToObject(s, "prices");
+        cJSON_AddBoolToObject(pr, "valid", pi.valid);
+        cJSON_AddBoolToObject(pr, "last_ok", pi.last_ok);
+        cJSON_AddBoolToObject(pr, "on_sd", pi.on_sd);
+        cJSON_AddStringToObject(pr, "updated", pi.updated);
+        cJSON_AddNumberToObject(pr, "purchase", pi.purchase_count);
+        cJSON_AddNumberToObject(pr, "delivery", pi.delivery_count);
+        cJSON_AddNumberToObject(pr, "fetched", (double)pi.fetched_epoch);
+        cJSON_AddStringToObject(pr, "error", pi.error);
+    }
+
     cJSON *miss = cJSON_AddArrayToObject(s, "missing");
     for (int i = 0; i < st->missing_count; i++) {
         cJSON_AddItemToArray(miss, cJSON_CreateString(st->missing[i]));

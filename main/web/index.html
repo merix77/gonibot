@@ -117,6 +117,7 @@
     <div class="row"><span>저장소</span><b id="stStorage" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
     <div class="row"><span>펌웨어 슬롯</span><b id="stSlot">-</b></div>
     <div class="row"><span>빌드</span><b id="stBuilt" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
+    <div class="row"><span>매입·납품 데이터</span><b id="stPrices" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
   </div>
 
   <div class="card">
@@ -660,6 +661,21 @@ function renderStatus(s, rotate){
     delivEl.innerHTML = '<span class="pill ok">없음</span>';
   }
   setText($('#alUpdated'), s.updated || '-');
+  /* v0.7.0: gonibot-prices.json (매입·납품·매출 데이터) — 상태 카드에 한 줄로 */
+  {
+    const p = s.prices || {};
+    const el = $('#stPrices');
+    if (el) {
+      if (p.valid) {
+        const upd = (p.updated || '').replace(/^\d{4}-/, '');
+        setText(el, '매입 ' + (p.purchase || 0) + '개 · 납품 ' + (p.delivery || 0) + '개' + (upd ? ' · ' + upd : ''));
+      } else if (p.error) {
+        setText(el, '아직 없음 (' + p.error + ')');
+      } else {
+        setText(el, '아직 없음');
+      }
+    }
+  }
   let f = '-';
   if (s.fetching) f = '받는 중…';
   else if (s.last_ok) f = fmtKst(s.fetched) + ' 성공';

@@ -23,6 +23,7 @@
 #include "nvs.h"
 
 #include "app_config.h"
+#include "sd_store.h"
 #include "timesync.h"
 #include "wifi_mgr.h"
 
@@ -380,6 +381,255 @@ void status_client_refresh_now(void)
     status_client_request_refresh();
 }
 
+/* ---------- v0.7.0: gonibot-prices.json (매입가·납품단가·마진·매출 요약) ----------
+ *  - 비공개 Gist의 gonibot-prices.json (초경량 압축 스키마 약 1.5KB)을 같은 5분 주기에 함께 받는다.
+ *  - 1차: GitHub Gist API(인증 불필요) 한 번으로 files["gonibot-prices.json"]["content"]를 꺼낸다
+ *         — raw CDN 404·캐시 지연을 피한다. 2차 폴백: raw Gist URL 직접 GET.
+ *  - 받은 원문은 PSRAM 8KB 버퍼 2개(현재/수신)를 번갈아 쓰며, gpt-4o-mini 시스템 프롬프트에
+ *    원문 그대로 들어간다(audio.c). SD카드가 마운트돼 있으면 /sdcard/gonibot_prices.json에 백업한다. */
+static char *s_prices_cur = NULL; /* 최신 원문 (PSRAM 8KB) */
+static char *s_prices_new = NULL; /* 받는 중 버퍼 (PSRAM 8KB) */
+static char *s_prices_api = NULL; /* Gist API 응답 전체 (PSRAM 48KB) */
+static size_t s_prices_len = 0;
+static prices_info_t s_pinfo;
+static bool s_prices_sd_tried = false;
+
+static char *prices_buf_alloc(size_t n, const char *what)
+{
+    bool in_psram = true;
+    char *p = (char *)heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p == NULL) {
+        in_psram = false;
+        p = (char *)calloc(1, n);
+    }
+    if (p != NULL) {
+        ESP_LOGI(TAG, "%s %u바이트 준비 (%s)", what, (unsigned)n, in_psram ? "PSRAM" : "내부RAM");
+    } else {
+        ESP_LOGE(TAG, "%s %u바이트 할당 실패", what, (unsigned)n);
+    }
+    return p;
+}
+
+void status_client_get_prices_info(prices_info_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        *out = s_pinfo;
+        xSemaphoreGive(s_mtx);
+    }
+}
+
+const char *status_client_prices_json(size_t *len_out)
+{
+    const char *p = NULL;
+    size_t n = 0;
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (s_pinfo.valid && s_prices_cur != NULL) {
+            p = s_prices_cur;
+            n = s_prices_len;
+        }
+        xSemaphoreGive(s_mtx);
+    } else if (s_pinfo.valid && s_prices_cur != NULL) {
+        p = s_prices_cur;
+        n = s_prices_len;
+    }
+    if (len_out != NULL) {
+        *len_out = n;
+    }
+    return p;
+}
+
+static bool prices_have_data(void)
+{
+    return s_pinfo.valid;
+}
+
+/* JSON에서 updated 시각 / 매입 개수 / 납품 개수만 뽑는다.
+ * v0.7.0 압축 스키마: {"u":"12-19 10:55","p":[[품명,원/kg,입고일]..],"d":[[거래처,품목,납품단가,원가,마진율]..],"s":{...}}
+ * (예전 긴 스키마 updated/purchase/delivery도 함께 받아 준다) */
+static bool prices_parse_meta(const char *json, char *updated, size_t updated_len, int *purchase, int *delivery)
+{
+    cJSON *root = cJSON_Parse(json);
+    if (root == NULL) {
+        return false;
+    }
+    if (updated != NULL && updated_len > 0) {
+        updated[0] = '\0';
+    }
+    *purchase = 0;
+    *delivery = 0;
+    const cJSON *ju = cJSON_GetObjectItemCaseSensitive(root, "u");
+    if (!cJSON_IsString(ju)) {
+        ju = cJSON_GetObjectItemCaseSensitive(root, "updated");
+    }
+    if (cJSON_IsString(ju) && ju->valuestring != NULL) {
+        copy_utf8(updated, updated_len, ju->valuestring);
+    }
+    const cJSON *jp = cJSON_GetObjectItemCaseSensitive(root, "p");
+    if (!cJSON_IsArray(jp)) {
+        jp = cJSON_GetObjectItemCaseSensitive(root, "purchase");
+    }
+    const cJSON *jd = cJSON_GetObjectItemCaseSensitive(root, "d");
+    if (!cJSON_IsArray(jd)) {
+        jd = cJSON_GetObjectItemCaseSensitive(root, "delivery");
+    }
+    bool ok = false;
+    if (cJSON_IsArray(jp) && cJSON_IsArray(jd)) {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, jp) {
+            (*purchase)++;
+        }
+        cJSON_ArrayForEach(it, jd) {
+            (*delivery)++;
+        }
+        ok = true;
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+/* Gist API 응답에서 files["gonibot-prices.json"]["content"] 문자열을 꺼내 dst에 복사 */
+static bool prices_extract_from_api(const char *api_json, char *dst, size_t dst_cap, size_t *out_len)
+{
+    cJSON *root = cJSON_Parse(api_json);
+    if (root == NULL) {
+        return false;
+    }
+    bool ok = false;
+    const cJSON *files = cJSON_GetObjectItemCaseSensitive(root, "files");
+    const cJSON *fp = (files != NULL) ? cJSON_GetObjectItemCaseSensitive(files, "gonibot-prices.json") : NULL;
+    const cJSON *jc = (fp != NULL) ? cJSON_GetObjectItemCaseSensitive(fp, "content") : NULL;
+    const cJSON *jt = (fp != NULL) ? cJSON_GetObjectItemCaseSensitive(fp, "truncated") : NULL;
+    if (cJSON_IsString(jc) && jc->valuestring != NULL && !cJSON_IsTrue(jt)) {
+        const size_t n = strlen(jc->valuestring);
+        if (n > 0 && n < dst_cap) {
+            memcpy(dst, jc->valuestring, n + 1);
+            if (out_len != NULL) {
+                *out_len = n;
+            }
+            ok = true;
+        }
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+/* HTTPS GET — 본문을 body(최대 body_cap-1)에 넣고 HTTP 상태를 돌려준다 (실패 시 0/-1) */
+static int prices_http_get(const char *url, char *body, int body_cap, int *len_out)
+{
+    int status = 0;
+    int len = 0;
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 8000,
+        .buffer_size = 1024,
+        .user_agent = "gonibot/" FW_VERSION,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (cli == NULL) {
+        *len_out = 0;
+        return -1;
+    }
+    esp_http_client_set_header(cli, "Cache-Control", "no-cache");
+    esp_http_client_set_header(cli, "Pragma", "no-cache");
+    esp_http_client_set_header(cli, "Accept", "application/vnd.github+json");
+    if (esp_http_client_open(cli, 0) != ESP_OK) {
+        esp_http_client_cleanup(cli);
+        *len_out = 0;
+        return 0;
+    }
+    esp_http_client_fetch_headers(cli);
+    status = esp_http_client_get_status_code(cli);
+    while (len < body_cap - 1) {
+        const int r = esp_http_client_read(cli, body + len, body_cap - 1 - len);
+        if (r <= 0) {
+            break;
+        }
+        len += r;
+    }
+    body[len] = '\0';
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    *len_out = len;
+    return status;
+}
+
+/* SD 백업 저장: gonibot_prices.tmp → gonibot_prices.json */
+static bool prices_save_sd(const char *json, size_t len)
+{
+    if (json == NULL || len == 0 || !sd_store_ready()) {
+        return false;
+    }
+    FILE *fp = fopen(SD_PRICES_TMP, "wb");
+    if (fp == NULL) {
+        ESP_LOGW(TAG, "시세 SD 백업 열기 실패: %s", SD_PRICES_TMP);
+        return false;
+    }
+    const size_t w = fwrite(json, 1, len, fp);
+    fclose(fp);
+    if (w != len) {
+        remove(SD_PRICES_TMP);
+        ESP_LOGW(TAG, "시세 SD 백업 쓰기 실패 (%u/%u바이트)", (unsigned)w, (unsigned)len);
+        return false;
+    }
+    remove(SD_PRICES_FILE);
+    if (rename(SD_PRICES_TMP, SD_PRICES_FILE) != 0) {
+        remove(SD_PRICES_TMP);
+        ESP_LOGW(TAG, "시세 SD 백업 이름 바꾸기 실패");
+        return false;
+    }
+    return true;
+}
+
+/* SD 백업을 읽어 캐시를 채운다 (SD 준비된 뒤 한 번, 시세 데이터가 없을 때만) */
+static bool prices_load_sd(void)
+{
+    if (!sd_store_ready()) {
+        return false;
+    }
+    FILE *fp = fopen(SD_PRICES_FILE, "rb");
+    if (fp == NULL) {
+        return false;
+    }
+    if (s_prices_cur == NULL) {
+        s_prices_cur = prices_buf_alloc(PRICES_BODY_MAX, "시세 버퍼");
+    }
+    if (s_prices_cur == NULL) {
+        fclose(fp);
+        return false;
+    }
+    const size_t n = fread(s_prices_cur, 1, PRICES_BODY_MAX - 1, fp);
+    fclose(fp);
+    if (n == 0) {
+        return false;
+    }
+    s_prices_cur[n] = '\0';
+    char upd[24] = "";
+    int pc = 0;
+    int dc = 0;
+    if (!prices_parse_meta(s_prices_cur, upd, sizeof(upd), &pc, &dc)) {
+        return false;
+    }
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+        memset(&s_pinfo, 0, sizeof(s_pinfo));
+        s_pinfo.valid = true;
+        s_pinfo.last_ok = false;
+        s_pinfo.on_sd = true;
+        snprintf(s_pinfo.updated, sizeof(s_pinfo.updated), "%s", upd);
+        s_pinfo.purchase_count = pc;
+        s_pinfo.delivery_count = dc;
+        snprintf(s_pinfo.error, sizeof(s_pinfo.error), "SD 백업");
+        s_prices_len = n;
+        xSemaphoreGive(s_mtx);
+    }
+    ESP_LOGI(TAG, "시세 SD 백업 불러옴: 매입 %d개 · 납품 %d개 (%s)", pc, dc, upd);
+    return true;
+}
+
 /* JSON 본문을 tmp로 해석. 성공하면 true */
 static bool parse_status_json(const char *body, status_snapshot_t *tmp)
 {
@@ -605,6 +855,134 @@ done:
     return false;
 }
 
+/* v0.7.0: gonibot-prices.json을 받아 PSRAM 버퍼에 두고 SD에 백업한다
+ *  1차 Gist API → files["gonibot-prices.json"]["content"], 실패하면 2차로 raw Gist URL 직접 GET */
+static bool fetch_prices_once(void)
+{
+    if (s_prices_cur == NULL) {
+        s_prices_cur = prices_buf_alloc(PRICES_BODY_MAX, "시세 버퍼");
+    }
+    if (s_prices_new == NULL) {
+        s_prices_new = prices_buf_alloc(PRICES_BODY_MAX, "시세 수신 버퍼");
+    }
+    if (s_prices_api == NULL) {
+        s_prices_api = prices_buf_alloc(PRICES_API_BODY_MAX, "Gist API 버퍼");
+    }
+    int status = 0;
+    int len = 0;
+    char errmsg[96] = "";
+    bool sd_ok = false;
+    bool got = false;
+
+    if (s_prices_cur == NULL || s_prices_new == NULL || s_prices_api == NULL) {
+        snprintf(errmsg, sizeof(errmsg), "시세 버퍼 없음");
+        goto done;
+    }
+
+    /* Gist RAW CDN 캐시 우회 — status 요청과 같은 증가 카운터를 쓴다 */
+    const time_t now_t = time(NULL);
+    unsigned long bust = (now_t > 0) ? (unsigned long)now_t : 0;
+    if (bust <= s_cache_bust) {
+        bust = s_cache_bust + 1;
+    }
+    s_cache_bust = bust;
+
+    /* 1차: Gist API 한 번으로 두 파일 중 gonibot-prices.json content를 꽂는다 */
+    {
+        char api_url[sizeof(GIST_API_URL) + 32];
+        snprintf(api_url, sizeof(api_url), "%s?t=%lu", GIST_API_URL, bust);
+        int alen = 0;
+        status = prices_http_get(api_url, s_prices_api, PRICES_API_BODY_MAX, &alen);
+        if (status == 200 && alen > 0 && alen < PRICES_API_BODY_MAX - 1) {
+            size_t clen = 0;
+            if (prices_extract_from_api(s_prices_api, s_prices_new, PRICES_BODY_MAX, &clen) && clen > 0) {
+                len = (int)clen;
+                got = true;
+            } else {
+                snprintf(errmsg, sizeof(errmsg), "API 응답에 prices content 없음");
+            }
+        } else if (status == 200 && alen > 0) {
+            snprintf(errmsg, sizeof(errmsg), "API 응답이 너무 큼 (%d바이트)", alen);
+        } else {
+            snprintf(errmsg, sizeof(errmsg), "API HTTP %d", status);
+        }
+    }
+
+    /* 2차 폴백: API가 실패하면 raw Gist URL을 직접 받는다 (압축 JSON이 그대로 본문) */
+    if (!got) {
+        char raw_url[sizeof(PRICES_URL_DEFAULT) + 32];
+        snprintf(raw_url, sizeof(raw_url), "%s?t=%lu", PRICES_URL_DEFAULT, bust);
+        int rlen = 0;
+        status = prices_http_get(raw_url, s_prices_new, PRICES_BODY_MAX, &rlen);
+        if (status == 200 && rlen > 0 && rlen < PRICES_BODY_MAX - 1) {
+            len = rlen;
+            got = true;
+        } else {
+            char raw_err[48];
+            if (status == 200 && rlen > 0) {
+                snprintf(raw_err, sizeof(raw_err), "raw 응답이 너무 큼 (%d바이트)", rlen);
+            } else {
+                snprintf(raw_err, sizeof(raw_err), "raw HTTP %d", status);
+            }
+            if (errmsg[0] != '\0') {
+                const size_t el = strlen(errmsg);
+                snprintf(errmsg + el, sizeof(errmsg) - el, ", %s", raw_err);
+            } else {
+                snprintf(errmsg, sizeof(errmsg), "%s", raw_err);
+            }
+        }
+    }
+    if (!got) {
+        if (errmsg[0] == '\0') {
+            snprintf(errmsg, sizeof(errmsg), "시세 없음");
+        }
+        goto done;
+    }
+
+    char upd[24] = "";
+    int pc = 0;
+    int dc = 0;
+    if (!prices_parse_meta(s_prices_new, upd, sizeof(upd), &pc, &dc)) {
+        snprintf(errmsg, sizeof(errmsg), "JSON 해석 실패");
+        goto done;
+    }
+
+    /* 현재 버퍼와 수신 버퍼를 맞바꿔 끼운다 (읽는 쪽은 이전 포인터를 그대로 쓸 수 있다) */
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+        char *old = s_prices_cur;
+        s_prices_cur = s_prices_new;
+        s_prices_new = old;
+        s_prices_len = (size_t)len;
+        memset(&s_pinfo, 0, sizeof(s_pinfo));
+        s_pinfo.valid = true;
+        s_pinfo.last_ok = true;
+        s_pinfo.last_status = status;
+        s_pinfo.fetched_epoch = (int64_t)now_t;
+        snprintf(s_pinfo.updated, sizeof(s_pinfo.updated), "%s", upd);
+        s_pinfo.purchase_count = pc;
+        s_pinfo.delivery_count = dc;
+        xSemaphoreGive(s_mtx);
+    }
+    sd_ok = prices_save_sd(s_prices_cur, (size_t)len);
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+        s_pinfo.on_sd = sd_ok;
+        xSemaphoreGive(s_mtx);
+    }
+    ESP_LOGI(TAG, "시세 갱신: 매입 %d개 · 납품 %d개 (%s, %d바이트)%s", pc, dc, upd, len,
+             sd_ok ? " · SD 백업" : "");
+    return true;
+
+done:
+    if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+        s_pinfo.last_ok = false;
+        s_pinfo.last_status = status;
+        snprintf(s_pinfo.error, sizeof(s_pinfo.error), "%s", errmsg);
+        xSemaphoreGive(s_mtx);
+    }
+    ESP_LOGW(TAG, "시세 요청 실패: %s", errmsg);
+    return false;
+}
+
 static void status_task(void *arg)
 {
     (void)arg;
@@ -612,6 +990,11 @@ static void status_task(void *arg)
     int fail_streak = 0; /* v0.4.5: 연결 뒤 연속 실패 횟수 */
 
     while (true) {
+        /* v0.7.0: SD카드가 준비되면 시세 백업을 한 번 불러 둔다 (시세 데이터가 없을 때만) */
+        if (!prices_have_data() && !s_prices_sd_tried && sd_store_ready()) {
+            s_prices_sd_tried = true;
+            prices_load_sd();
+        }
         if (wifi_mgr_state() != WIFI_MGR_CONNECTED) {
             was_connected = false;
             fail_streak = 0;
@@ -626,7 +1009,9 @@ static void status_task(void *arg)
         }
 
         const bool ok = fetch_once();
-        if (ok) {
+        const bool pok = fetch_prices_once(); /* v0.7.0: 시세·매출 요약도 같은 주기로 */
+        const bool all_ok = ok && pok;
+        if (all_ok) {
             fail_streak = 0;
         } else {
             fail_streak++;
@@ -634,7 +1019,7 @@ static void status_task(void *arg)
 
         /* 성공 5분. 실패는 v0.4.5부터 연결 직후 15초 간격으로 최대 3회 빠르게 재시도하고
            (DNS·인터넷이 늦게 열릴 때 바로 복구), 그 뒤에는 1분 간격으로 계속 시도한다 */
-        const uint32_t wait_ms = ok ? REFRESH_OK_MS :
+        const uint32_t wait_ms = all_ok ? REFRESH_OK_MS :
                                  (fail_streak <= FAST_RETRIES ? REFRESH_ERR_FAST_MS : REFRESH_ERR_MS);
         uint32_t slept = 0;
         while (slept < wait_ms) {
@@ -662,7 +1047,9 @@ void status_client_start(void)
     url_load();
     ntfy_override_load();
     memset(&s_snap, 0, sizeof(s_snap));
+    memset(&s_pinfo, 0, sizeof(s_pinfo));
     ESP_LOGI(TAG, "알림 폴링 시작 (5분마다): %.80s", s_url);
+    ESP_LOGI(TAG, "시세 폴링 함께 시작 (5분마다): %s", PRICES_URL_DEFAULT);
 
     /* v0.4.6: 내부 SRAM 절약 — 알림 폴링 태스크는 플래시(NVS/SPIFFS)를 쓰지 않으므로 스택을 PSRAM에 둔다.
        (NVS 읽기 url_load()는 여기 메인 태스크에서 이미 끝난다.) 실패하면 내부 RAM으로 폴백한다.

@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.6.9</div>
+    <div class="tag" id="ver">v0.7.0</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,16 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.7.0 — 매입가·납품단가·마진·매출 음성 응답 연동 (gonibot-prices.json)</h2>
+    <ul>
+      <li><b>아리가 직접 답한다</b>: “아리야”로 깨워 <b>“미전지 매입가 얼마야?”, “미라쥬 돈갈비 마진 얼마야?”, “이번 달 제일축산 매출 얼마야?”</b>처럼 물으면 피클로 넘기지 않고 보드의 gpt-4o-mini가 최신 매입가·납품단가·마진·매출 요약으로 직접 답합니다. 원가 → 판매가 → 단위당 남는 금액 → 판매가 기준 마진율 → 원가 대비 수익률 순서로 2~3문장, 1근=600g, <b>소매 매출과 납품 매출은 따로</b> 말합니다.</li>
+      <li><b>시세 데이터 수신</b>: 비공개 Gist의 <code>gonibot-prices.json</code>(압축 스키마 약 1.5KB — 매입 25개·납품 13개·소매/납품 매출)을 5분마다 상태 JSON과 함께 받습니다. GitHub Gist API로 바로 받아 raw CDN 404를 피하고, 실패하면 raw 주소로 폴백합니다. SD카드가 있으면 <code>/sdcard/gonibot_prices.json</code>에 백업합니다.</li>
+      <li><b>웹 상태 카드</b>: <code>http://gonibot.local</code> 상태 카드에 <b>매입 25개 · 납품 13개 · 12-19 10:55</b> 한 줄이 표시됩니다.</li>
+      <li>계속 유지: v0.6.9의 30ms 게이지, v0.6.7의 부팅 비프음 상향, v0.6.6의 128GB SD카드 4종 활용·SD 파랑/빨강 표시·알람 테두리 6색, v0.6.5의 보드 자체 알람·타이머, v0.6.4의 음성 브리핑·연속 대화, v0.6.3의 PWR 버튼 시계 복귀·호출 응답 “네, 주인님! 말씀하세요.”·KITT·gonibot.local, v0.6.2의 물리 버튼 볼륨·소리 크기 바·게인 ×3.5, v0.6.1의 한글 폰트 2,350자 전체, 브리핑 자동 낭독 꺼짐(<code>BRIEF_AUTOPLAY=0</code>).</li>
     </ul>
   </div>
 
@@ -257,7 +267,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.6.9 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.7.0 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

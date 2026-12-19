@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.6.9"
+#define FW_VERSION "0.7.0"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -28,6 +28,23 @@
  *  - 웹 페이지에서 다른 주소로 바꾸면 NVS "st_url"에 저장되고 그 주소를 쓴다. */
 #define STATUS_URL_DEFAULT \
     "https://gist.githubusercontent.com/merix77/d2eea9080c5b8b17ae58efa64f22921d/raw/gonibot-status.json"
+
+/* v0.7.0 — 비공개 Gist 시세·매출 요약 (gonibot-prices.json, 초경량 압축 스키마 약 1.5KB)
+ *  ── 스키마: {"u":"12-19 10:55", "p":[[품명,원/kg,입고일]..], "d":[[거래처,품목,납품단가,원가,마진율]..],
+ *              "s":{"j":[제일 소매 누적,일수,일평균,목표,달성률%,{일:매출}], "g":[가맥집 누적,일수,일평균,{일:매출}], "dm":납품 별도 합계}}
+ *  - 1차: GitHub Gist API(인증 불필요, 5분 주기 12회/시간 — 60회/시간 제한 대비 여유) 한 번으로
+ *         files["gonibot-prices.json"]["content"]를 바로 꺼낸다 (raw CDN 404·캐시 지연 방지).
+ *  - 2차 폴백: API가 실패하면 raw Gist URL을 직접 받는다.
+ *  - 본문은 PSRAM 8KB 버퍼(현재/수신)에 두고 gpt-4o-mini 시스템 프롬프트에 원문 그대로 주입한다(audio.c).
+ *  - SD카드(/sdcard)가 마운트돼 있으면 gonibot_prices.json으로 백업 저장하고, 없으면 PSRAM 캐시만 유지한다. */
+#define GIST_API_URL \
+    "https://api.github.com/gists/d2eea9080c5b8b17ae58efa64f22921d"
+#define PRICES_URL_DEFAULT \
+    "https://gist.githubusercontent.com/merix77/d2eea9080c5b8b17ae58efa64f22921d/raw/gonibot-prices.json"
+#define PRICES_BODY_MAX     8192             /* 압축 gonibot-prices.json 본문 (현재 1,564바이트 — 4~8KB 여유) */
+#define PRICES_API_BODY_MAX (48 * 1024)      /* Gist API 응답 전체 (메타·history 포함, 현재 약 15.7KB) */
+#define SD_PRICES_FILE     "/sdcard/gonibot_prices.json"
+#define SD_PRICES_TMP      "/sdcard/gonibot_prices.tmp"
 
 /* NVS — Wi-Fi는 최대 3슬롯(s0_ssid/s0_pass … s2_ssid/s2_pass) */
 #define NVS_NAMESPACE     "gonibot"

@@ -1,3 +1,32 @@
+## 고니봇 v0.7.0 — 매입가·납품단가·마진·매출 음성 응답 연동 (gonibot-prices.json)
+
+"아리야"로 물어보면 최신 매입단가·납품단가·마진·매출 요약을 보드가 직접 답합니다. 비공개 Gist의 `gonibot-prices.json`(초경량 압축 스키마, 약 1.5KB)을 상태 폴링과 같은 5분 주기로 함께 받아 `gpt-4o-mini` 시스템 프롬프트에 원문 그대로 넣습니다. v0.6.9의 30ms 게이지, 부팅 비프음, SD카드 4종 활용·SD 파랑/빨강, 알람 테두리 6색, 자체 알람·타이머, 브리핑, 연속 대화(`BRIEF_AUTOPLAY=0`), PWR 시계 복귀, KITT, mDNS, 물리 버튼 볼륨, 한글 폰트, "네, 주인님! 말씀하세요.", ntfy, 충전 상향, 배지 직행은 그대로입니다.
+
+### 1. gonibot-prices.json 수신 (`main/status_client.c/.h`, `main/app_config.h`)
+
+- `status` 폴링 태스크가 5분마다(부팅 직후 + 웹 [지금 새로고침]) 상태 JSON과 함께 시세 JSON도 받습니다.
+- 1차는 **GitHub Gist API** `GET https://api.github.com/gists/d2eea9080c5b8b17ae58efa64f22921d`(인증 불필요, User-Agent `gonibot/0.7.0`) 한 번으로 응답의 `files["gonibot-prices.json"]["content"]`를 바로 꺼냅니다 — raw Gist CDN의 404·캐시 지연을 피합니다. API가 실패하면 2차로 raw URL(`.../raw/gonibot-prices.json`)을 직접 받습니다.
+- 응답 전체 버퍼는 PSRAM 48KB(`PRICES_API_BODY_MAX`, 현재 약 15.7KB — 메타·history 포함), 압축 JSON 본문은 PSRAM 8KB 버퍼 2개(`PRICES_BODY_MAX`, 현재/수신)를 번갈아 씁니다. 스택에는 두지 않습니다.
+- 압축 스키마: `u` 기준 시각(예 `12-19 10:55`), `p` 매입 `[품명, 원/kg, 최근입고일]` 25개, `d` 납품 `[거래처, 품목, 납품단가, 대외비 원가, 판매가 기준 마진율]` 13개, `s.j` 제일축산 12월 소매 `[누적, 일수, 일평균, 월목표, 달성률%, {일:매출}]`, `s.g` 곤이네 가맥집 `[누적, 일수, 일평균, {일:매출}]`, `s.dm` 12월 납품 별도 매출 합계.
+- SD카드(/sdcard)가 마운트돼 있으면 `/sdcard/gonibot_prices.json`으로 백업 저장(`.tmp` → rename)하고, 부팅 뒤 시세 데이터가 아직 없으면 SD 백업을 먼저 불러옵니다. SD가 없으면 PSRAM 캐시만 유지합니다.
+- 웹 제어판 **상태** 카드에 `매입 25개 · 납품 13개 · 12-19 10:55` 한 줄 추가(`GET /api/info` → `status.prices`).
+
+### 2. gpt-4o-mini 시스템 프롬프트 (`main/audio.c`, `main/voice.c/.h`)
+
+- `audio_chat_answer()`가 시스템 프롬프트(`s_chat_sys`, 4KB → 20KB PSRAM)에 ① 지금 마감·납품 상태(`sales_missing`·`deliveries`·`updated`) ② 최신 `gonibot-prices.json` 원문과 스키마 설명 ③ 정육 마진 규칙을 붙입니다.
+- 매입가·납품단가·마진·매출·미입력·납품 질문은 `[PICKLE]`로 넘기지 않고 아리가 직접 답합니다. 원가 → 판매가 → 단위당 남는 금액 → 판매가 기준 마진율 → 원가 대비 수익률 순서로 짧고 또박또박 2~3문장, 1근=600g, 소매 매출과 납품 매출은 절대 섞지 않고 따로, 데이터에 없는 품목은 "시트 기준 목록에 없어요"/"업데이트 시각 기준이에요"라고 답하게 했습니다.
+- 요청 본문 버퍼 `CHAT_BODY_MAX` 10,240 → 32,768B(PSRAM). 답변 버퍼는 320 → 512B(`voice.c` 2곳, `voice_status_t.last_answer`) — 2~3문장 답이 잘리지 않게.
+- 기존 알람·타이머 프롬프트, 브리핑(`do_briefing()`), 연속 대화(최대 8턴/3분), ntfy `[PICKLE]` 흐름은 그대로입니다.
+
+### 변경 파일
+`VERSION`, `main/app_config.h`, `main/status_client.c/.h`, `main/audio.c`, `main/voice.c/.h`, `main/web_server.c`, `main/web/index.html`, `docs/index.html`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(전체 C 파일 + CMake 소스 목록).
+- **실물 확인 필요**: "아리야" 뒤 "미전지 매입가 얼마야?" / "미라쥬 돈갈비 마진 얼마야?" / "이번 달 제일축산 매출 얼마야?" 질문에 아리가 실제 데이터로 직접 답하는지, 웹 상태 카드의 `매입 25개 · 납품 13개 · 12-19 10:55` 표시, 기존 기능이 그대로인지.
+
+---
+
 ## 고니봇 v0.6.9 — 큰 눈 화면 마이크 게이지를 탁상시계 화면과 똑같이 (30ms 서브프레임 일치)
 
 큰 눈 화면의 마이크 게이지가 탁상시계 화면보다 낮고 둔하게 움직이던 것을 고쳤습니다. v0.6.8의 시계·눈 게이지 위치와 모양, 부팅 비프음, SD 4종/파랑·빨강 `SD`, 알람 다색 테두리, 자체 알람·타이머, 브리핑, 연속 대화, `BRIEF_AUTOPLAY=0`, PWR 시계 복귀, KITT, mDNS, 물리 버튼 볼륨, 한글 폰트, ntfy, 충전 상향, 배지 직행은 그대로입니다.

@@ -1159,7 +1159,7 @@ static void conversation_followup_loop(int turn)
             return;
         }
 
-        char answer[320] = "";
+        char answer[512] = ""; /* v0.7.0: 320→512 — 2~3문장 데이터 답변 잘림 방지 */
         char aerr[128] = "";
         st_set_answer("");
         st_set_state("transcribing", false);
@@ -1341,7 +1341,7 @@ static void do_record_cmd(int max_sec, bool from_wake)
      * v0.6.4: 최근 대화 맥락을 이어 답하고, 답변 뒤에는 후속 말을 자동으로 듣는 연속 대화 루프로 넘어간다. */
     if (from_wake && text[0] != '\0' && oai_key_is_set()) {
         conv_history_prepare(); /* 3분 경과·명시적 종료면 히스토리 초기화 */
-        char answer[320] = "";
+        char answer[512] = ""; /* v0.7.0: 320→512 — 2~3문장 데이터 답변 잘림 방지 */
         char aerr[128] = "";
         st_set_answer("");
         st_set_state("transcribing", false); /* 답을 기다리는 동안에도 KITT 스캐너 활발 모드 */
