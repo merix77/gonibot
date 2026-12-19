@@ -1,3 +1,26 @@
+## 고니봇 v0.7.1 — 말 끝나기 전에 끊기던 VAD 개선 (침묵 2.8초 · 30ms 음절 피크)
+
+"아리야"로 대화할 때 말이 끝나기 전에 녹음이 끊겨 "생각 중"으로 넘어가던 문제를 고쳤습니다. 발화 뒤 침묵 종료 시간을 1.5초 → 2.8초로 늘리고, 말하는 중에는 100ms 평균 소리 크기가 잠깐 내려가도 30ms 음절 피크가 살아 있으면 침묵으로 세지 않습니다. 수정은 `main/voice.c`의 `capture_pcm()` 한 곳뿐이며, v0.7.0의 매입가·납품단가·마진·매출 음성 응답, v0.6.9의 30ms 게이지 등 기존 기능은 그대로입니다.
+
+### 1. VAD 침묵 감지 (`main/voice.c`)
+
+- **원인**: `capture_pcm()`이 발화 후 `silence_ms >= 1500`(1.5초)만 되어도 즉시 녹음을 멈추고 "생각 중"으로 넘어갔고, 발화 여부는 100ms 평균 `rms > VOICE_SPEECH_RMS(250)`만 봤기 때문에 조용하게 말하거나 어미가 흐려지는 순간 평균이 250 아래로 떨어지면 말하는 도중에도 `silence_ms`가 누적됐습니다.
+- **수정**:
+  - `#define VOICE_END_SILENCE_MS 2800` 추가 — 발화 뒤 연속 침묵이 2.8초 이어질 때만 녹음을 종료합니다.
+  - 100ms 조각을 30ms 서브프레임(`HOTWORD_FRAME_SAMPLES` 480샘플)으로 나누는 루프에서 `max_sub_rms`(그 조각의 가장 큰 30ms RMS)를 계산합니다.
+  - 발화 시작 판정은 기존처럼 100ms 평균 `rms > VOICE_SPEECH_RMS`만 유지(소음 오발화 방지). 이미 발화가 시작된 뒤(`speech == true`)에는 `rms > VOICE_SPEECH_RMS || max_sub_rms > VOICE_SPEECH_RMS`이면 `silence_ms = 0`으로 리셋해 30ms 음절 피크가 살아 있는 동안에는 중간에 끊기지 않습니다.
+  - 무음 취소(`no_speech_cancel_ms` → `peak >= VOICE_VAD_MIN_RMS`이면 발화 인정) 판정과 호출어 감시(`hotword_monitor_loop`)·호출어 판정은 그대로입니다.
+  - 다른 모듈(`status_client.c`, `audio.c`, `ui.c`, `deskclock.c`, `alarm.c`, `web_server.c` 등)은 수정하지 않았습니다.
+
+### 변경 파일
+`VERSION`, `main/app_config.h`, `main/voice.c`, `docs/index.html`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(`voice.c`, CMake 소스 목록).
+- **실물 확인 필요**: "아리야"로 깨워 중간에 잠깐 쉬거나 조용하게 이어 말할 때 "생각 중"으로 먼저 끊기지 않고 2.8초 침묵까지 듣는지, 말을 마친 뒤에는 기존처럼 답변으로 넘어가는지, 기존 기능이 그대로인지.
+
+---
+
 ## 고니봇 v0.7.0 — 매입가·납품단가·마진·매출 음성 응답 연동 (gonibot-prices.json)
 
 "아리야"로 물어보면 최신 매입단가·납품단가·마진·매출 요약을 보드가 직접 답합니다. 비공개 Gist의 `gonibot-prices.json`(초경량 압축 스키마, 약 1.5KB)을 상태 폴링과 같은 5분 주기로 함께 받아 `gpt-4o-mini` 시스템 프롬프트에 원문 그대로 넣습니다. v0.6.9의 30ms 게이지, 부팅 비프음, SD카드 4종 활용·SD 파랑/빨강, 알람 테두리 6색, 자체 알람·타이머, 브리핑, 연속 대화(`BRIEF_AUTOPLAY=0`), PWR 시계 복귀, KITT, mDNS, 물리 버튼 볼륨, 한글 폰트, "네, 주인님! 말씀하세요.", ntfy, 충전 상향, 배지 직행은 그대로입니다.

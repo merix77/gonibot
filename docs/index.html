@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.7.0</div>
+    <div class="tag" id="ver">v0.7.1</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,15 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.7.1 — 말 끝나기 전에 끊기던 VAD 개선 (침묵 2.8초 · 30ms 음절 피크)</h2>
+    <ul>
+      <li><b>말 끊김 개선</b>: “아리야”로 대화할 때 말이 끝나기 전에 녹음이 끊겨 “생각 중”으로 넘어가던 문제를 고쳤습니다. 발화 뒤 침묵 종료 시간을 <b>1.5초 → 2.8초</b>(<code>VOICE_END_SILENCE_MS</code>)로 늘렸습니다.</li>
+      <li><b>30ms 음절 피크</b>: 100ms 평균 소리 크기가 잠깐 250 아래로 떨어져도, 그 안의 30ms 서브프레임 피크(<code>max_sub_rms</code>)가 살아 있으면 말하는 중으로 보고 침묵 시간을 리셋합니다. 발화 시작 판정은 기존처럼 100ms 평균만 봐서 소음 오발화는 막습니다.</li>
+      <li>수정은 <code>main/voice.c</code> <code>capture_pcm()</code> 한 곳뿐입니다. v0.7.0의 매입가·납품단가·마진·매출 음성 응답, v0.6.9의 30ms 게이지, v0.6.7 부팅 비프음, v0.6.6 SD카드 4종·알람 테두리, v0.6.5 자체 알람·타이머, v0.6.4 브리핑·연속 대화, v0.6.3 PWR 복귀·호출 응답·KITT·gonibot.local, v0.6.2 물리 버튼 볼륨·게인 ×3.5, v0.6.1 한글 폰트는 그대로입니다.</li>
     </ul>
   </div>
 
@@ -267,7 +276,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.7.0 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.7.1 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

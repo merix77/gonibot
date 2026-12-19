@@ -67,6 +67,7 @@ static const char *TAG = "voice";
 #define VOICE_VAD_NOISE_ADD   40    /* v0.4.11: 소음 ×3에 더하는 여유분 — 집 17→91(→최소 200), 가게 200→640 */
 #define VOICE_VAD_NOISE_INIT  100   /* v0.4.11: 감시 시작 때 바탕 소음 초기값(300 → 100, 첫 문턱 940 → 340으로 빨리 적응) */
 #define VOICE_SPEECH_RMS      250   /* v0.4.7: 900 → 500 → v0.4.11: 250 (조용한 방 원거리 명령이 무음 취급돼 취소되지 않게) */
+#define VOICE_END_SILENCE_MS  2800  /* v0.7.1: 1500 → 2800 (말 끝나기 전에 "생각 중"으로 끊기지 않게 — 어미가 흐려진 뒤 2.8초 기다린다) */
 #define VOICE_WAKE_LOUD_FRAMES 2    /* v0.4.9: 3 → v0.4.11: 2 (30ms 프레임 2개 = 60ms 연속이면 호출어 후보 — 조용한 방 반응을 빠르게) */
 /* v0.4.8 */
 #define VOICE_STT_MIN_PEAK    220   /* v0.4.9: 450 → v0.4.11: 220 (집 원거리 호출어 후보 피크가 220 이상이면 Whisper로 보낸다) */
@@ -430,7 +431,7 @@ static void wav_write_header(uint8_t *h, uint32_t pcm_bytes)
 /* ---------- 녹음 캡처 ---------- */
 
 /* s_rec_buf+44에 PCM을 채우고 샘플 수(16bit mono 샘플)를 돌려준다.
- * 취소/너무 짧음이면 0. stop_on_silence=true면 발화 후 1.5초 침묵에 멈추고
+ * 취소/너무 짧음이면 0. stop_on_silence=true면 발화 후 2.8초(VOICE_END_SILENCE_MS) 침묵에 멈추고
  * no_speech_cancel_ms 동안 아무 소리도 없으면 취소한다 ("아리야" 호출 후 명령 녹음용).
  * peak_out에는 녹음 중 가장 큰 100ms RMS를 넣는다 (v0.4.8: 너무 조용한 클립 판정). */
 static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_ms, bool *cancelled,
@@ -491,6 +492,7 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
         /* v0.6.9: 화면 게이지는 시계 화면(hotword_monitor_loop)과 같은 30ms 서브프레임 RMS로 발행한다.
          * 100ms 평균 RMS는 음절 피크가 뭉개져 게이지가 시계 화면보다 낮고 둔하게 움직였다.
          * 녹음/VAD용 rms(위 100ms 평균)와 VOICE_SPEECH_RMS 판정은 위 그대로 두고 게이지 호출만 나눈다. */
+        int max_sub_rms = 0;
         for (int off = 0; off < n; off += HOTWORD_FRAME_SAMPLES) {
             const int len = (n - off < HOTWORD_FRAME_SAMPLES) ? (n - off) : HOTWORD_FRAME_SAMPLES;
             int64_t ssum = 0;
@@ -498,13 +500,22 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
                 const int32_t v = dst[total + off + i];
                 ssum += (int64_t)v * v;
             }
-            mic_level_publish((int)sqrtf((float)ssum / (float)len)); /* v0.6.9: 30ms 서브프레임마다 */
+            const int sub_rms = (int)sqrtf((float)ssum / (float)len);
+            if (sub_rms > max_sub_rms) {
+                max_sub_rms = sub_rms; /* v0.7.1: 30ms 음절 피크 (100ms 평균이 낮아도 말하는 중인지 판단) */
+            }
+            mic_level_publish(sub_rms); /* v0.6.9: 30ms 서브프레임마다 */
         }
         if (rms > peak) {
             peak = rms;
         }
+        /* v0.7.1: 발화 시작 판정은 기존처럼 100ms 평균(rms)만 본다(소음 오발화 방지).
+         * 이미 발화가 시작된 뒤에는 어미가 흐려져 100ms 평균이 250 아래로 떨어져도
+         * 30ms 음절 피크(max_sub_rms)가 살아 있으면 말하는 중으로 보고 침묵 시간을 리셋한다. */
         if (rms > VOICE_SPEECH_RMS) {
             speech = true;
+            silence_ms = 0;
+        } else if (speech && max_sub_rms > VOICE_SPEECH_RMS) {
             silence_ms = 0;
         } else {
             silence_ms += 100;
@@ -520,13 +531,13 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
                      * 그 사이 100ms 피크가 호출어를 잡았던 수준(VOICE_VAD_MIN_RMS 200)을 넘었으면
                      * 조용한 방의 작은 말소리로 보고 취소하지 않는다(예전: "못 들었어요"). */
                     if (peak >= VOICE_VAD_MIN_RMS) {
-                        speech = true; /* 이후로는 1.5초 침묵 규칙으로만 끝난다 */
+                        speech = true; /* 이후로는 2.8초 침묵 규칙으로만 끝난다 */
                     } else {
                         cancel = true; /* 이 시간 동안 아무 소리도 없으면 취소 */
                         break;
                     }
                 }
-            } else if (silence_ms >= 1500) {
+            } else if (silence_ms >= VOICE_END_SILENCE_MS) {
                 stop = true;
                 break;
             }
