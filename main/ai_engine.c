@@ -267,32 +267,190 @@ size_t ai_stt_prefix_build(char *dst, size_t cap, const ai_stt_conf_t *conf, con
     if (dst == NULL || cap < 256 || conf == NULL || conf->model[0] == '\0') {
         return 0;
     }
-    char lang[96] = "";
-    if (conf->send_language) {
-        snprintf(lang, sizeof(lang),
-                 "--%s\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nko\r\n", AI_STT_BOUNDARY);
-    }
-    char prompt_part[420] = "";
-    if (prompt != NULL && prompt[0] != '\0') {
-        snprintf(prompt_part, sizeof(prompt_part),
-                 "--%s\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n%s\r\n", AI_STT_BOUNDARY,
-                 prompt);
-    }
-    const int n = snprintf(dst, cap,
-                           "--%s\r\n"
-                           "Content-Disposition: form-data; name=\"model\"\r\n\r\n%s\r\n"
-                           "--%s\r\n"
-                           "Content-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n"
-                           "%s"
-                           "%s"
-                           "--%s\r\n"
-                           "Content-Disposition: form-data; name=\"file\"; filename=\"memo.wav\"\r\n"
-                           "Content-Type: audio/wav\r\n\r\n",
-                           AI_STT_BOUNDARY, conf->model, AI_STT_BOUNDARY, lang, prompt_part, AI_STT_BOUNDARY);
+    /* v0.9.5: lang[96]·prompt_part[420] 임시 배열을 없애고 dst에 바로 이어 쓴다(voice 태스크 스택 절약).
+     *  출력 바이트는 v0.9.4와 동일하다. */
+    size_t o = 0;
+    int n = snprintf(dst, cap,
+                     "--%s\r\n"
+                     "Content-Disposition: form-data; name=\"model\"\r\n\r\n%s\r\n"
+                     "--%s\r\n"
+                     "Content-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n",
+                     AI_STT_BOUNDARY, conf->model, AI_STT_BOUNDARY);
     if (n <= 0 || (size_t)n >= cap) {
         return 0;
     }
-    return (size_t)n;
+    o = (size_t)n;
+    if (conf->send_language) {
+        n = snprintf(dst + o, cap - o,
+                     "--%s\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nko\r\n", AI_STT_BOUNDARY);
+        if (n <= 0 || (size_t)n >= cap - o) {
+            return 0;
+        }
+        o += (size_t)n;
+    }
+    if (prompt != NULL && prompt[0] != '\0') {
+        n = snprintf(dst + o, cap - o,
+                     "--%s\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n%s\r\n", AI_STT_BOUNDARY, prompt);
+        if (n <= 0 || (size_t)n >= cap - o) {
+            return 0;
+        }
+        o += (size_t)n;
+    }
+    n = snprintf(dst + o, cap - o,
+                 "--%s\r\n"
+                 "Content-Disposition: form-data; name=\"file\"; filename=\"memo.wav\"\r\n"
+                 "Content-Type: audio/wav\r\n\r\n",
+                 AI_STT_BOUNDARY);
+    if (n <= 0 || (size_t)n >= cap - o) {
+        return 0;
+    }
+    o += (size_t)n;
+    return o;
+}
+
+/* v0.9.5: Gemini 네이티브 generateContent 요청 본문(JSON).
+ *  POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent
+ *  - systemInstruction: 기존 시스템 프롬프트(시트 JSON·날씨·장기 기억·알람 태그 규칙 포함)
+ *  - contents: 단일 user 턴 — 히스토리는 한 덩어리 텍스트로 붙인다(MINIMAL thinking 멀티턴의
+ *    thoughtSignature 요구를 피한다).
+ *  - tools: [{"google_search":{}}] (grounding=true) — 모델이 필요할 때 Google 실시간 검색을 실행한다.
+ *  - generationConfig: temperature 0.3 · maxOutputTokens 2048 · thinkingConfig.thinkingLevel "minimal"
+ *    (Gemini Helium은 minimal을 지원 — 2026-12 공식 문서). */
+int ai_gem_native_body_build(char *dst, size_t cap, const char *model, const char *system,
+                             const char *const *hist_roles, const char *const *hist_texts, int hist_n,
+                             const char *question, bool grounding)
+{
+    if (dst == NULL || cap < 512 || model == NULL || model[0] == '\0' || question == NULL) {
+        return -1;
+    }
+    dst[0] = '\0';
+    int n = 0;
+    if (ai_append(dst, cap, &n, "{\"systemInstruction\":{\"parts\":[{\"text\":\"") != 0 ||
+        ai_append_escaped(dst, cap, &n, system != NULL ? system : "") != 0 ||
+        ai_append(dst, cap, &n, "\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"") != 0) {
+        dst[0] = '\0';
+        return -1;
+    }
+    if (hist_n > 0) {
+        if (ai_append_escaped(dst, cap, &n, "[이전 대화]\n") != 0) {
+            dst[0] = '\0';
+            return -1;
+        }
+        for (int i = 0; i < hist_n; i++) {
+            const char *role = (hist_roles != NULL && hist_roles[i] != NULL) ? hist_roles[i] : "user";
+            const char *text = (hist_texts != NULL && hist_texts[i] != NULL) ? hist_texts[i] : "";
+            if (ai_append_escaped(dst, cap, &n, (strcmp(role, "assistant") == 0) ? "아리: " : "사용자: ") != 0 ||
+                ai_append_escaped(dst, cap, &n, text) != 0 || ai_append_escaped(dst, cap, &n, "\n") != 0) {
+                dst[0] = '\0';
+                return -1;
+            }
+        }
+        if (ai_append_escaped(dst, cap, &n, "[지금 질문]\n") != 0) {
+            dst[0] = '\0';
+            return -1;
+        }
+    }
+    if (ai_append_escaped(dst, cap, &n, question) != 0 ||
+        ai_append(dst, cap, &n, "\"}]}]") != 0) {
+        dst[0] = '\0';
+        return -1;
+    }
+    if (grounding) {
+        if (ai_append(dst, cap, &n, ",\"tools\":[{\"google_search\":{}}]") != 0) {
+            dst[0] = '\0';
+            return -1;
+        }
+    }
+    if (ai_append(dst, cap, &n,
+                  ",\"generationConfig\":{\"temperature\":0.30,\"maxOutputTokens\":%d,"
+                  "\"thinkingConfig\":{\"thinkingLevel\":\"minimal\"}}}",
+                  AI_CHAT_TOKENS_GEM) != 0) {
+        dst[0] = '\0';
+        return -1;
+    }
+    return n;
+}
+
+/* v0.9.5: TTS로 읽기 전 인용 표시를 지운다 (제자리 압축).
+ *  - [제목](URL) 마크다운 링크 → 통째로 제거 (TTS가 URL·출처를 읽지 않게)
+ *  - http://·https:// 맨 URL → 토큰 끝까지 제거
+ *  - [1]·[2,3]·[1-3] 숫자 각주 → 제거 ([MEM_SAVE: ...]·[PICKLE]·[ALARM_SET] 태그는 보존)
+ *  - 링크를 지운 자리에 남는 빈 괄호 ( ) → 제거 */
+void ai_clean_citations(char *s)
+{
+    if (s == NULL) {
+        return;
+    }
+    char *w = s;
+    char *p = s;
+    while (*p != '\0') {
+        if (*p == '[') {
+            char *close = strchr(p + 1, ']');
+            if (close != NULL && close[1] == '(') {
+                char *par = strchr(close + 2, ')');
+                if (par != NULL) {
+                    p = par + 1;
+                    continue;
+                }
+            }
+            if (isdigit((unsigned char)p[1])) {
+                char *q = p + 1;
+                bool ok = true;
+                bool any = false;
+                while (*q != '\0' && *q != ']') {
+                    if (isdigit((unsigned char)*q)) {
+                        any = true;
+                    } else if (*q != ',' && *q != '-' && *q != ' ') {
+                        ok = false;
+                        break;
+                    }
+                    q++;
+                }
+                if (ok && any && *q == ']') {
+                    p = q + 1;
+                    continue;
+                }
+            }
+        }
+        if (strncmp(p, "https://", 8) == 0 || strncmp(p, "http://", 7) == 0) {
+            char *q = p;
+            while (*q != '\0' && *q != ' ' && *q != ')' && *q != ']' && *q != '>' && *q != '"' && *q != '\n' &&
+                   *q != '\t') {
+                q++;
+            }
+            p = q;
+            continue;
+        }
+        if (*p == '(') {
+            char *q = p + 1;
+            while (*q == ' ' || *q == '\t') {
+                q++;
+            }
+            if (*q == ')') {
+                p = q + 1;
+                continue;
+            }
+        }
+        *w++ = *p++;
+    }
+    *w = '\0';
+    /* 링크가 빠져 빈 괄호만 남은 경우 () 제거 — 예: "맑습니다([기상청](https://...))." → "맑습니다." */
+    char *r = s;
+    w = s;
+    while (*r != '\0') {
+        if (*r == '(') {
+            char *q = r + 1;
+            while (*q == ' ' || *q == '\t') {
+                q++;
+            }
+            if (*q == ')') {
+                r = q + 1;
+                continue;
+            }
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
 }
 
 /* ==== AI_PURE_END ==== */
@@ -560,7 +718,8 @@ void ai_engine_tail4(const char *value, char *out, size_t len)
     out[take] = '\0';
 }
 
-void ai_engine_note_chat(bool ok, bool fallback)
+void ai_engine_note_chat(bool ok, ai_prov_t prov, const char *model, bool fallback, bool retry, int status,
+                         uint32_t ms, const char *stage)
 {
     if (ok) {
         s_stats.chat_ok++;
@@ -570,15 +729,33 @@ void ai_engine_note_chat(bool ok, bool fallback)
     } else {
         s_stats.chat_fail++;
     }
+    snprintf(s_stats.last_chat_prov, sizeof(s_stats.last_chat_prov), "%s", ai_prov_name(prov));
+    snprintf(s_stats.last_chat_model, sizeof(s_stats.last_chat_model), "%s", model != NULL ? model : "");
+    s_stats.last_chat_ok = ok;
+    s_stats.last_chat_fallback = fallback;
+    s_stats.last_chat_retry = retry;
+    s_stats.last_chat_status = status;
+    s_stats.last_chat_ms = ms;
+    snprintf(s_stats.last_chat_stage, sizeof(s_stats.last_chat_stage), "%s", stage != NULL ? stage : "");
 }
 
-void ai_engine_note_stt(bool ok)
+void ai_engine_note_stt(bool ok, bool groq, const char *model, int status, uint32_t ms)
 {
     if (ok) {
         s_stats.stt_ok++;
     } else {
         s_stats.stt_fail++;
     }
+    snprintf(s_stats.last_stt_prov, sizeof(s_stats.last_stt_prov), "%s", groq ? "groq" : "openai");
+    snprintf(s_stats.last_stt_model, sizeof(s_stats.last_stt_model), "%s", model != NULL ? model : "");
+    s_stats.last_stt_ok = ok;
+    s_stats.last_stt_status = status;
+    s_stats.last_stt_ms = ms;
+}
+
+void ai_engine_set_ground_state(const char *state)
+{
+    snprintf(s_stats.ground_state, sizeof(s_stats.ground_state), "%s", state != NULL ? state : "");
 }
 
 void ai_engine_stats(ai_stats_t *out)

@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
@@ -47,6 +48,40 @@
 #include "wifi_mgr.h"
 
 static const char *TAG = "gonibot";
+
+/* v0.9.5: 재부팅 원인 이름 — 부팅 직후 esp_reset_reason()을 시리얼 로그·SD 로그·/api/info에 남긴다.
+ *  PANIC·TASK_WDT·INT_WDT·BROWNOUT 등이 보이면 크래시·워치독·전원인지 바로 구분된다. */
+const char *boot_reset_reason_name(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:
+        return "POWERON";
+    case ESP_RST_EXT:
+        return "EXT_PIN";
+    case ESP_RST_SW:
+        return "SW_RESET";
+    case ESP_RST_PANIC:
+        return "PANIC";
+    case ESP_RST_INT_WDT:
+        return "INT_WDT";
+    case ESP_RST_TASK_WDT:
+        return "TASK_WDT";
+    case ESP_RST_WDT:
+        return "WDT";
+    case ESP_RST_DEEPSLEEP:
+        return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT:
+        return "BROWNOUT";
+    case ESP_RST_SDIO:
+        return "SDIO";
+    case ESP_RST_USB:
+        return "USB";
+    case ESP_RST_JTAG:
+        return "JTAG";
+    default:
+        return "UNKNOWN";
+    }
+}
 
 static bool s_was_connected = false;
 static uint32_t s_brief_hash = 0;
@@ -149,10 +184,12 @@ static void status_timer_cb(lv_timer_t *t)
 
 void app_main(void)
 {
+    const esp_reset_reason_t rr = esp_reset_reason();
     ESP_LOGI(TAG, "================================");
     ESP_LOGI(TAG, " 고니봇 펌웨어 v%s", FW_VERSION);
     ESP_LOGI(TAG, " 보드: Waveshare ESP32-S3-Touch-AMOLED-2.16 (480x480)");
     ESP_LOGI(TAG, " 모드: 탁상시계+큰 눈+알림 상세, 자동 회전, 스피커/마이크, 음성메모, Wi-Fi 3슬롯");
+    ESP_LOGI(TAG, " 리셋 원인: %s (%d) — 직전이 PANIC/WDT이면 크래시 재부팅", boot_reset_reason_name(rr), (int)rr);
     ESP_LOGI(TAG, "================================");
 
     esp_err_t ret = nvs_flash_init();
@@ -208,7 +245,7 @@ void app_main(void)
 
     /* v0.6.6: SD카드에 저장된 탁상시계 배경 이미지가 있으면 적용 (없거나 꺼져 있으면 기존 검은 화면 그대로) */
     ui_wallpaper_refresh();
-    sd_log("BOOT", "준비 완료 v%s", FW_VERSION);
+    sd_log("BOOT", "준비 완료 v%s · 리셋 원인 %s(%d)", FW_VERSION, boot_reset_reason_name(rr), (int)rr);
 
     ESP_LOGI(TAG, "준비 완료 (v%s)", FW_VERSION);
 }

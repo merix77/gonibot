@@ -315,6 +315,10 @@ void voice_get_status(voice_status_t *out)
     out->memo_on_sd = memo_store_on_sd();
     out->wake_reply_cached = (s_wake_wav != NULL);
     snprintf(out->memo_error, sizeof(out->memo_error), "%s", memo_store_last_error());
+    /* v0.9.5 진단: voice 태스크 스택 하이워터마크(바이트) — 재부팅 원인 추적·여유 확인 */
+    if (s_voice_task != NULL) {
+        out->stack_free = (int)uxTaskGetStackHighWaterMark(s_voice_task);
+    }
 }
 
 /* v0.4.14: 브리핑 낭독·음성 처리 중이면 KITT 스캐너를 더 밝고 빠르게 — SPIFFS 조희 없이 상태만 읽는다 */

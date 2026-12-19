@@ -60,6 +60,9 @@
 
 static const char *TAG = "web";
 
+/* v0.9.5: main.c의 재부팅 원인 이름 (부팅 직후 esp_reset_reason()을 해석) */
+const char *boot_reset_reason_name(esp_reset_reason_t r);
+
 /* EMBED_FILES "web/index.html" → 심볼명은 파일명 기준(_binary_index_html_*) */
 extern const uint8_t web_index_html_start[] asm("_binary_index_html_start");
 extern const uint8_t web_index_html_end[] asm("_binary_index_html_end");
@@ -471,6 +474,30 @@ static void ai_status_json(cJSON *o)
     cJSON_AddNumberToObject(a, "chat_ok", (double)st.chat_ok);
     cJSON_AddNumberToObject(a, "chat_fail", (double)st.chat_fail);
     cJSON_AddNumberToObject(a, "fallback_ok", (double)st.fallback_ok);
+    cJSON_AddNumberToObject(a, "stt_ok", (double)st.stt_ok);
+    cJSON_AddNumberToObject(a, "stt_fail", (double)st.stt_fail);
+    /* v0.9.5 진단 — 마지막 호출의 엔진·소요시간(ms)·HTTP 상태·폴백 여부 (/api/info·웹 카드 표시) */
+    cJSON_AddStringToObject(a, "last_stt_prov", st.last_stt_prov);
+    cJSON_AddStringToObject(a, "last_stt_model", st.last_stt_model);
+    cJSON_AddBoolToObject(a, "last_stt_ok", st.last_stt_ok);
+    cJSON_AddNumberToObject(a, "last_stt_status", st.last_stt_status);
+    cJSON_AddNumberToObject(a, "last_stt_ms", (double)st.last_stt_ms);
+    cJSON_AddStringToObject(a, "last_chat_prov", st.last_chat_prov);
+    cJSON_AddStringToObject(a, "last_chat_model", st.last_chat_model);
+    cJSON_AddBoolToObject(a, "last_chat_ok", st.last_chat_ok);
+    cJSON_AddBoolToObject(a, "last_chat_fallback", st.last_chat_fallback);
+    cJSON_AddBoolToObject(a, "last_chat_retry", st.last_chat_retry);
+    cJSON_AddNumberToObject(a, "last_chat_status", st.last_chat_status);
+    cJSON_AddNumberToObject(a, "last_chat_ms", (double)st.last_chat_ms);
+    cJSON_AddStringToObject(a, "last_chat_stage", st.last_chat_stage);
+    cJSON_AddStringToObject(a, "ground_state", st.ground_state[0] != '\0' ? st.ground_state : "try");
+    {
+        uint32_t tts_ms = 0;
+        bool tts_cache = false;
+        audio_tts_last_info(&tts_ms, &tts_cache);
+        cJSON_AddNumberToObject(a, "last_tts_ms", (double)tts_ms);
+        cJSON_AddBoolToObject(a, "last_tts_cache", tts_cache);
+    }
 }
 
 /* POST /api/ai  {prov?, gem_key?, groq_key?, model?} — v0.9.4 AI 엔진 설정
@@ -573,6 +600,12 @@ static esp_err_t api_info_get(httpd_req_t *req)
 
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "ver", FW_VERSION);
+    /* v0.9.5: 직전 재부팅 원인 (POWERON·PANIC·TASK_WDT·BROWNOUT 등) — 크래시 재부팅 추적 */
+    {
+        const esp_reset_reason_t rr = esp_reset_reason();
+        cJSON_AddStringToObject(o, "reset_reason", boot_reset_reason_name(rr));
+        cJSON_AddNumberToObject(o, "reset_reason_code", (int)rr);
+    }
     cJSON_AddStringToObject(o, "mode", (wifi_mgr_state() == WIFI_MGR_CONNECTED) ? "sta" : "setup");
     cJSON_AddStringToObject(o, "ssid", wifi_mgr_ssid());
     cJSON_AddStringToObject(o, "ip", wifi_mgr_ip());
@@ -689,6 +722,8 @@ static esp_err_t api_info_get(httpd_req_t *req)
         cJSON_AddBoolToObject(v, "memo_on_sd", vs.memo_on_sd);
         cJSON_AddStringToObject(v, "storage",
                                 !memo_store_mounted() ? "none" : (vs.memo_on_sd ? "sdcard" : "spiffs"));
+        /* v0.9.5 진단: voice 태스크 남은 스택(바이트) */
+        cJSON_AddNumberToObject(v, "stack_free", vs.stack_free);
     }
 
     cJSON *slots = cJSON_AddArrayToObject(o, "slots");

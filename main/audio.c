@@ -15,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs.h"
 
 #include "app_config.h"
@@ -26,6 +27,7 @@
 #include "archive_store.h"
 #include "status_client.h"
 #include "timesync.h"
+#include "weather.h"
 
 static const char *TAG = "audio";
 
@@ -47,7 +49,8 @@ static const char *TAG = "audio";
  * v0.7.0: 시스템 프롬프트에 시세 JSON(이스케이프 포함 약 8.5KB)이 들어가 10,240 → 32,768B.
  * v0.9.0: 시트 4곳 전체 JSON(60KB까지, 따옴표 이스케이프로 늘어남)이 들어가도록 32,768 → 98,304B (여전히 PSRAM 힙). */
 #define CHAT_BODY_MAX    98304
-#define CHAT_RESP_MAX    4096
+/* v0.9.5: Gemini 네이티브 응답은 groundingMetadata(검색어·출처 URL·HTML 조각)가 붙어 4KB를 넘을 수 있다 — PSRAM 32KB */
+#define CHAT_RESP_MAX    32768
 /* v0.6.4: 최근 대화 히스토리 (user/assistant 메시지 최대 6개 = 3번 주고받음, PSRAM 힙) */
 #define CHAT_HIST_MAX    6
 #define CHAT_HIST_TEXT   320
@@ -1093,6 +1096,20 @@ static esp_http_client_handle_t tts_http_open(const char *text)
     return cli;
 }
 
+/* v0.9.5 진단: 마지막 TTS 준비(캐시 읽기 또는 OpenAI 받기, 재생 시간 제외) 소요 ms와 캐시 히트 여부 */
+static uint32_t s_last_tts_ms = 0;
+static bool s_last_tts_cache = false;
+
+void audio_tts_last_info(uint32_t *ms, bool *cache_hit)
+{
+    if (ms != NULL) {
+        *ms = s_last_tts_ms;
+    }
+    if (cache_hit != NULL) {
+        *cache_hit = s_last_tts_cache;
+    }
+}
+
 bool audio_tts_speak(const char *text)
 {
     /* v0.4.13: 브리핑 목소리 끊김 제거.
@@ -1102,6 +1119,7 @@ bool audio_tts_speak(const char *text)
      * v0.6.6: SD카드가 있으면 같은 문구의 TTS WAV를 SD카드에 캐시해 두 번째부터는 API를 부르지 않는다.
      * v0.9.3: 캐시는 main/tts_cache.c — 문구 정규화 + 64bit FNV 해시 + 240B 이하 상한 + 통계/비우기.
      *  SD카드가 없거나 캐시 미스면 예전 그대로 TTS API로 받아 재생한 뒤 저장한다. */
+    const int64_t t_prep = esp_timer_get_time();
     uint8_t *buf = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
     if (buf == NULL) {
         set_err("브리핑 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
@@ -1116,6 +1134,8 @@ bool audio_tts_speak(const char *text)
     }
     if (!from_cache) {
         if (!audio_tts_wav_buffer(text, buf, AUDIO_WAV_BUF_MAX, &len)) {
+            s_last_tts_ms = (uint32_t)((esp_timer_get_time() - t_prep) / 1000);
+            s_last_tts_cache = false;
             heap_caps_free(buf);
             return false;
         }
@@ -1127,6 +1147,8 @@ bool audio_tts_speak(const char *text)
     } else {
         ESP_LOGI(TAG, "TTS SD 캐시 재생: %s (%uKB) — API 호출 없음", ckey, (unsigned)(len / 1024));
     }
+    s_last_tts_ms = (uint32_t)((esp_timer_get_time() - t_prep) / 1000);
+    s_last_tts_cache = from_cache;
     const bool ok = audio_play_wav_memory(buf, len);
     /* 처음 받은 WAV는 재생을 마친 뒤 SD카드에 저장해 다음부터 API 없이 재생한다 (재생 지연 없음) */
     if (ok && !from_cache && ckey[0] != '\0' && len >= 64 && memcmp(buf, "RIFF", 4) == 0) {
@@ -1184,6 +1206,7 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
 bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_len, char *err_out,
                    size_t err_len, const char *prompt)
 {
+    const int64_t t_start = esp_timer_get_time();
     if (text_out != NULL && text_len > 0) {
         text_out[0] = '\0';
     }
@@ -1243,7 +1266,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
     cfg.url = sc.url;
     cfg.method = HTTP_METHOD_POST;
     cfg.crt_bundle_attach = esp_crt_bundle_attach;
-    cfg.timeout_ms = 60000;
+    cfg.timeout_ms = 20000; /* v0.9.5: 호출어 확인이 60초 멈추지 않게 20초(정상 응답은 보통 1~3초) */
     cfg.buffer_size = HTTP_BUF;
     cfg.buffer_size_tx = HTTP_BUF;
     cfg.max_redirection_count = 5;
@@ -1265,6 +1288,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
     esp_http_client_set_header(cli, "Content-Type", "multipart/form-data; boundary=" AI_STT_BOUNDARY);
 
     bool ok = false;
+    int status = 0;
     char *resp = s_stt_resp;
     int got = 0;
     resp[0] = '\0';
@@ -1295,7 +1319,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
     }
 
     esp_http_client_fetch_headers(cli);
-    const int status = esp_http_client_get_status_code(cli);
+    status = esp_http_client_get_status_code(cli);
     while (got < STT_RESP_MAX - 1) {
         const int r = esp_http_client_read(cli, resp + got, STT_RESP_MAX - 1 - got);
         if (r <= 0) {
@@ -1304,7 +1328,6 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
         got += r;
     }
     resp[got] = '\0';
-    ai_engine_note_stt(status == 200);
 
     {
         cJSON *root = cJSON_Parse(resp);
@@ -1345,6 +1368,15 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
 done:
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
+    /* v0.9.5: 마지막 STT 엔진·소요시간·HTTP 상태를 기록·로그한다 (호출어 감시/질문 공통) */
+    {
+        const uint32_t ms = (uint32_t)((esp_timer_get_time() - t_start) / 1000);
+        ai_engine_note_stt(ok, sc.groq, sc.model, status, ms);
+        ESP_LOGI(TAG, "STT %s %s(%s) %ums HTTP %d", ok ? "성공" : "실패", sc.groq ? "groq" : "openai", sc.model,
+                 (unsigned)ms, status);
+        sd_log("AI", "STT %s %s %ums HTTP %d", ok ? "OK" : "FAIL", sc.groq ? "groq" : "openai", (unsigned)ms,
+               status);
+    }
     return ok;
 }
 
@@ -1437,6 +1469,15 @@ static void chat_sys_append_data(char *buf, int cap, int *len, const char *quest
 {
     /* v0.9.2: 장기 기억은 큰 시트 JSON보다 앞에 둔다 — JSON이 커도 기억이 잘리지 않게 */
     chat_sys_append_memories(buf, cap, len);
+    /* v0.9.5: 공릉동 현재 날씨 1줄(Open-Meteo, weather.c가 20분마다 갱신) — 날씨 질문에 바로 답한다(0ms) */
+    {
+        int wtemp = 0;
+        int wcode = 0;
+        if (weather_get(&wtemp, &wcode)) {
+            chat_sys_append(buf, cap, len, "현재 공릉동 날씨: %d°C, %s\n", wtemp, weather_code_kr(wcode));
+            chat_sys_append(buf, cap, len, "날씨·기온·우산 질문은 위 현재 공릉동 날씨 값을 바로 답한다. ");
+        }
+    }
     /* v0.9.3: 아카이브 안내(최신 날짜 몇 개) + 질문이 가리키는 날짜의 대화·시세만 */
     if (question != NULL && buf != NULL && len != NULL && *len > 0 && *len < cap - 1) {
         const size_t w = archive_prompt_append(buf + *len, (size_t)(cap - *len), question);
@@ -1507,6 +1548,8 @@ static void chat_clean_text(char *s)
     if (s == NULL) {
         return;
     }
+    /* v0.9.5: 검색 그라운딩 인용 마크다운 [제목](URL)·맨 URL·[1] 각주를 TTS 전에 지운다 */
+    ai_clean_citations(s);
     size_t o = 0;
     bool prev_space = false;
     for (const char *p = s; *p != '\0'; p++) {
@@ -1555,9 +1598,10 @@ static void chat_hist_push(const char *role, const char *text)
  *  두뇌는 OpenAI gpt-5.4-mini 또는 Gemini gemini-helium(OpenAI 호환)이고 응답 모양이 같아
  *  요청 본문은 ai_engine.c의 ai_chat_body_build(), 응답 해석은 아래 chat_take_answer()가 맡는다. */
 
-/* 요청을 보내고 응답 본문을 resp에 담는다. 전송까지 성공하면 true(HTTP 상태는 *status_out). */
-static bool chat_http_call(const char *url, const char *key, const char *body, int body_len, char *resp,
-                           int resp_cap, int *status_out, char *err_out, size_t err_len)
+/* 요청을 보내고 응답 본문을 resp에 담는다. 전송까지 성공하면 true(HTTP 상태는 *status_out).
+ *  v0.9.5: xgoog=true면 Gemini 네이티브(x-goog-api-key 헤더), false면 Bearer(OpenAI·Gemini OpenAI 호환). */
+static bool chat_http_call(const char *url, const char *key, bool xgoog, const char *body, int body_len,
+                           char *resp, int resp_cap, int *status_out, char *err_out, size_t err_len)
 {
     if (status_out != NULL) {
         *status_out = 0;
@@ -1580,10 +1624,14 @@ static bool chat_http_call(const char *url, const char *key, const char *body, i
         return false;
     }
 
-    char auth[AI_KEY_MAX + 16];
-    snprintf(auth, sizeof(auth), "Bearer %s", key);
-    esp_http_client_set_header(cli, "Authorization", auth);
-    memset(auth, 0, sizeof(auth));
+    if (xgoog) {
+        esp_http_client_set_header(cli, "x-goog-api-key", key);
+    } else {
+        char auth[AI_KEY_MAX + 16];
+        snprintf(auth, sizeof(auth), "Bearer %s", key);
+        esp_http_client_set_header(cli, "Authorization", auth);
+        memset(auth, 0, sizeof(auth));
+    }
     esp_http_client_set_header(cli, "Content-Type", "application/json");
 
     bool ok = false;
@@ -1674,6 +1722,101 @@ static bool chat_take_answer(char *resp, int status, char *answer_out, size_t an
     return ok;
 }
 
+/* v0.9.5: UTF-8 글자 경계를 지켜 문자열을 answer_out 뒤에 이어 붙인다(자리가 모자라면 잘라서 멈춤). */
+static void append_utf8(char *dst, size_t cap, size_t *used, const char *src)
+{
+    if (dst == NULL || used == NULL || src == NULL || *used >= cap - 1) {
+        return;
+    }
+    const size_t rem = cap - 1 - *used;
+    const size_t l = strlen(src);
+    size_t take = (l <= rem) ? l : rem;
+    if (take < l) {
+        /* 잘린 자리가 글자 중간이면 다음 글자의 시작 바이트 앞까지 줄인다 */
+        while (take > 0 && ((unsigned char)src[take] & 0xC0) == 0x80) {
+            take--;
+        }
+    }
+    memcpy(dst + *used, src, take);
+    *used += take;
+    dst[*used] = '\0';
+}
+
+/* v0.9.5: Gemini 네이티브 generateContent 응답에서 답 텍스트만 꺼낸다.
+ *  candidates[0].content.parts[] 중 thought=true(생각 파트)가 아닌 text만 이어 붙인다. */
+static bool gem_native_take_answer(char *resp, int status, char *answer_out, size_t answer_len, char *err_out,
+                                   size_t err_len)
+{
+    cJSON *root = cJSON_Parse(resp);
+    bool ok = false;
+    if (status == 200 && root != NULL) {
+        const cJSON *cands = cJSON_GetObjectItemCaseSensitive(root, "candidates");
+        const cJSON *c0 = cJSON_IsArray(cands) ? cJSON_GetArrayItem(cands, 0) : NULL;
+        const cJSON *content = (c0 != NULL) ? cJSON_GetObjectItemCaseSensitive(c0, "content") : NULL;
+        const cJSON *parts = (content != NULL) ? cJSON_GetObjectItemCaseSensitive(content, "parts") : NULL;
+        size_t used = 0;
+        if (answer_out != NULL && answer_len > 0) {
+            answer_out[0] = '\0';
+        }
+        if (cJSON_IsArray(parts)) {
+            const cJSON *pt = NULL;
+            cJSON_ArrayForEach(pt, parts) {
+                const cJSON *th = cJSON_GetObjectItemCaseSensitive(pt, "thought");
+                if (cJSON_IsTrue(th)) {
+                    continue;
+                }
+                const cJSON *tx = cJSON_GetObjectItemCaseSensitive(pt, "text");
+                if (cJSON_IsString(tx) && tx->valuestring != NULL) {
+                    append_utf8(answer_out, answer_len, &used, tx->valuestring);
+                }
+            }
+        }
+        if (used > 0) {
+            chat_clean_text(answer_out);
+            mem_store_apply_tags(answer_out);
+            ok = (answer_out[0] != '\0');
+            if (!ok && err_out != NULL) {
+                snprintf(err_out, err_len, "빈 답변");
+            }
+        } else if (err_out != NULL) {
+            snprintf(err_out, err_len, "응답에 답이 없습니다");
+        }
+    } else {
+        char emsg[96] = "";
+        if (root != NULL) {
+            const cJSON *je = cJSON_GetObjectItemCaseSensitive(root, "error");
+            if (cJSON_IsObject(je)) {
+                const cJSON *jm = cJSON_GetObjectItemCaseSensitive(je, "message");
+                if (cJSON_IsString(jm) && jm->valuestring != NULL) {
+                    snprintf(emsg, sizeof(emsg), "%s", jm->valuestring);
+                }
+            }
+        }
+        if (err_out != NULL) {
+            if (emsg[0] != '\0') {
+                snprintf(err_out, err_len, "Gemini 검색 HTTP %d: %s", status, emsg);
+            } else {
+                snprintf(err_out, err_len, "Gemini 검색 HTTP %d", status);
+            }
+        }
+        ESP_LOGW(TAG, "Gemini 네이티브(검색) 실패 HTTP %d (본문 %u바이트)", status, (unsigned)strlen(resp));
+    }
+    if (root != NULL) {
+        cJSON_Delete(root);
+    }
+    return ok;
+}
+/* v0.9.5 진단/안전 상태 — Gemini Google 검색 그라운딩과 reasoning_effort 재시도 기억 */
+static int s_ground_state = 0; /* 0=아직 모름(try) · 1=사용 가능(ok) · 2=이번 부팅 끔(off) · 3=잠시 쉼(cool) */
+static int64_t s_ground_retry_us = 0;
+static char s_no_reasoning_model[AI_MODEL_MAX] = "";
+
+static void ground_state_set(int st)
+{
+    s_ground_state = st;
+    ai_engine_set_ground_state(st == 1 ? "ok" : (st == 2 ? "off" : (st == 3 ? "cool" : "try")));
+}
+
 bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len, char *err_out,
                        size_t err_len)
 {
@@ -1698,6 +1841,8 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
         }
         return false;
     }
+
+    const int64_t t_start = esp_timer_get_time();
 
     /* v0.9.4: 두뇌(OpenAI gpt-5.4-mini / Gemini gemini-helium)와 모델 ID는 ai_engine이 정한다.
      *  llm_model을 직접 넣었으면 그 모델을, 비어 있으면 provider 기본 모델을 쓴다. */
@@ -1724,7 +1869,8 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
         const int w = ((kt.tm_wday % 7) + 7) % 7;
         snprintf(s_chat_sys, CHAT_SYS_MAX, CHAT_SYSTEM_KO, kt.tm_year + 1900, kt.tm_mon + 1, kt.tm_mday,
                  kt.tm_hour, kt.tm_min, wd[w]);
-        /* v0.7.0: 마감·납품 상태 요약과 최신 gonibot-prices.json 원문을 이어 붙인다 */
+        /* v0.7.0: 마감·납품 상태 요약과 최신 gonibot-prices.json 원문을 이어 붙인다
+         * v0.9.5: 공릉동 현재 날씨 1줄도 여기서 붙인다(weather.c) */
         int sl = (int)strlen(s_chat_sys);
         if (sl > CHAT_SYS_MAX - 1) {
             sl = CHAT_SYS_MAX - 1;
@@ -1744,36 +1890,124 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
 
     ai_chat_conf_t conf;
     ai_chat_conf_fill(&conf, prov, model_ov, false);
-    int body_len = ai_chat_body_build(s_chat_body, CHAT_BODY_MAX, &conf, s_chat_sys, hist_roles, hist_texts,
-                                      hist_n, question);
-    if (body_len <= 0) {
-        memset(key, 0, sizeof(key));
-        if (err_out != NULL) {
-            snprintf(err_out, err_len, "요청이 너무 깁니다");
-        }
-        return false;
-    }
-
-    int status = 0;
-    bool transport = chat_http_call(conf.url, key, s_chat_body, body_len, s_chat_resp, CHAT_RESP_MAX, &status,
-                                   err_out, err_len);
-    bool ok = transport && chat_take_answer(s_chat_resp, status, answer_out, answer_len, err_out, err_len);
-    bool fallback = false;
-
-    /* 모델을 직접 바꿔 reasoning_effort를 거부당했을 때(HTTP 400) — 같은 두뇌로 한 번만, 없이 재시도 */
-    if (!ok && transport && status == 400 && conf.reasoning_effort != NULL) {
+    /* v0.9.5: 이 모델이 reasoning_effort를 400으로 거부한 적이 있으면(이번 부팅) 처음부터 빼고 보낸다
+     *  — 매 질문마다 400 왕복 + 큰 본문 재전송으로 길어지는 지연을 막는다. */
+    if (conf.reasoning_effort != NULL && s_no_reasoning_model[0] != '\0' &&
+        strcmp(s_no_reasoning_model, conf.model) == 0) {
         ai_chat_conf_fill(&conf, prov, model_ov, true);
-        body_len = ai_chat_body_build(s_chat_body, CHAT_BODY_MAX, &conf, s_chat_sys, hist_roles, hist_texts,
-                                      hist_n, question);
-        if (body_len > 0) {
-            transport = chat_http_call(conf.url, key, s_chat_body, body_len, s_chat_resp, CHAT_RESP_MAX,
-                                       &status, err_out, err_len);
-            ok = transport && chat_take_answer(s_chat_resp, status, answer_out, answer_len, err_out, err_len);
-            ESP_LOGW(TAG, "%s가 reasoning_effort를 거부 → 없이 재시도 (%s)", ai_prov_name(prov),
-                     ok ? "성공" : "실패");
+    }
+
+    bool ok = false;
+    bool fallback = false;
+    bool retry = false;
+    bool ground_failed = false;
+    int final_status = 0;
+    ai_prov_t used_prov = prov;
+    char used_model[AI_MODEL_MAX];
+    snprintf(used_model, sizeof(used_model), "%s", conf.model);
+    char stage[32] = "";
+
+    /* v0.9.5: Gemini는 먼저 네이티브 generateContent + google_search 그라운딩으로 실시간 검색 답변을 시도한다.
+     *  Google 공식 문서(2026-12): OpenAI 호환 엔드포인트는 google_search 그라운딩 미지원, 네이티브 google_search
+     *  도구만 지원. 무료 티어 gemini-helium은 문서상 그라운딩 "Not available"이라 400/403/429가 올 수 있다
+     *  → 그 경우 조용히 일반 Gemini(OpenAI 호환)로 폴백하고, 이번 부팅(또는 잠시) 동안 검색 시도를 건너뛴다. */
+    if (prov == AI_PROV_GEMINI) {
+        const int64_t now_us = esp_timer_get_time();
+        bool allow = true;
+        if (s_ground_state == 2) {
+            allow = false;
+        } else if (s_ground_state == 3 && now_us < s_ground_retry_us) {
+            allow = false;
+        }
+        if (allow) {
+            const int glen = ai_gem_native_body_build(s_chat_body, CHAT_BODY_MAX, conf.model, s_chat_sys,
+                                                      hist_roles, hist_texts, hist_n, question, true);
+            if (glen > 0) {
+                char gurl[192];
+                snprintf(gurl, sizeof(gurl), GEM_NATIVE_URL_FMT, conf.model);
+                int gstatus = 0;
+                char gerr[128] = "";
+                const bool gt = chat_http_call(gurl, key, true, s_chat_body, glen, s_chat_resp, CHAT_RESP_MAX,
+                                               &gstatus, gerr, sizeof(gerr));
+                if (gt && gem_native_take_answer(s_chat_resp, gstatus, answer_out, answer_len, gerr,
+                                                 sizeof(gerr))) {
+                    ok = true;
+                    final_status = gstatus;
+                    ground_state_set(1);
+                    snprintf(stage, sizeof(stage), "gemini-search");
+                    ESP_LOGI(TAG, "Gemini+Google검색 답변 %u바이트", (unsigned)strlen(answer_out));
+                } else {
+                    ground_failed = true;
+                    if (gt && (gstatus == 429 || gstatus >= 500)) {
+                        ground_state_set(3); /* 검색 한도·서버 오류 — 30분 뒤 다시 */
+                        s_ground_retry_us = esp_timer_get_time() + 30LL * 60 * 1000000;
+                    } else if (gt && (gstatus == 400 || gstatus == 401 || gstatus == 403 || gstatus == 404)) {
+                        ground_state_set(2); /* 이번 부팅 동안 검색 옵션 끔 (미지원·무료 티어) */
+                    } else {
+                        ground_state_set(3); /* 네트워크 오류 — 10분 뒤 다시 */
+                        s_ground_retry_us = esp_timer_get_time() + 10LL * 60 * 1000000;
+                    }
+                    ESP_LOGW(TAG, "Gemini Google 검색 그라운딩 실패(HTTP %d, %s) → 검색 없이 일반 Gemini로 계속%s",
+                             gstatus, gerr[0] != '\0' ? gerr : "사유 없음",
+                             s_ground_state == 2 ? " (이번 부팅 검색 끔)" : " (잠시 뒤 다시 시도)");
+                    sd_log("AI", "Gemini 검색 그라운딩 실패 HTTP %d → 일반 Gemini 폴백 (%s)", gstatus,
+                           s_ground_state == 2 ? "이번 부팅 검색 끔" : "잠시 쉼");
+                }
+            } else {
+                ground_failed = true;
+                ESP_LOGW(TAG, "Gemini 검색 요청 본문이 너무 큼 → 검색 없이 계속");
+            }
         }
     }
-    memset(key, 0, sizeof(key));
+
+    /* v0.9.4: OpenAI 호환 chat/completions (OpenAI 또는 Gemini) — 검색 그라운딩을 못 쓴 경우의 본 경로 */
+    if (!ok) {
+        int body_len = ai_chat_body_build(s_chat_body, CHAT_BODY_MAX, &conf, s_chat_sys, hist_roles, hist_texts,
+                                          hist_n, question);
+        if (body_len <= 0) {
+            memset(key, 0, sizeof(key));
+            if (err_out != NULL) {
+                snprintf(err_out, err_len, "요청이 너무 깁니다");
+            }
+            const uint32_t ems = (uint32_t)((esp_timer_get_time() - t_start) / 1000);
+            ai_engine_note_chat(false, prov, used_model, false, false, 0, ems, ground_failed ? "검색실패→본문오류" : "본문오류");
+            return false;
+        }
+
+        int status = 0;
+        bool transport = chat_http_call(conf.url, key, false, s_chat_body, body_len, s_chat_resp, CHAT_RESP_MAX,
+                                        &status, err_out, err_len);
+        bool ok2 = transport && chat_take_answer(s_chat_resp, status, answer_out, answer_len, err_out, err_len);
+        final_status = status;
+
+        /* 모델을 직접 바꿔 reasoning_effort를 거부당했을 때(HTTP 400) — 같은 두뇌로 한 번만, 없이 재시도 */
+        if (!ok2 && transport && status == 400 && conf.reasoning_effort != NULL) {
+            snprintf(s_no_reasoning_model, sizeof(s_no_reasoning_model), "%s", conf.model);
+            ai_chat_conf_fill(&conf, prov, model_ov, true);
+            body_len = ai_chat_body_build(s_chat_body, CHAT_BODY_MAX, &conf, s_chat_sys, hist_roles, hist_texts,
+                                          hist_n, question);
+            if (body_len > 0) {
+                transport = chat_http_call(conf.url, key, false, s_chat_body, body_len, s_chat_resp, CHAT_RESP_MAX,
+                                           &status, err_out, err_len);
+                ok2 = transport && chat_take_answer(s_chat_resp, status, answer_out, answer_len, err_out, err_len);
+                final_status = status;
+                retry = ok2;
+                ESP_LOGW(TAG, "%s가 reasoning_effort를 거부 → 없이 재시도 (%s)", ai_prov_name(prov),
+                         ok2 ? "성공" : "실패");
+            }
+        }
+        ok = ok2;
+        snprintf(used_model, sizeof(used_model), "%s", conf.model);
+        if (ok) {
+            if (ground_failed) {
+                snprintf(stage, sizeof(stage), "검색실패→%s", ai_prov_name(prov));
+            } else if (retry) {
+                snprintf(stage, sizeof(stage), "%s·재시도", ai_prov_name(prov));
+            } else {
+                snprintf(stage, sizeof(stage), "%s", ai_prov_name(prov));
+            }
+        }
+    }
 
     /* Gemini 실패(429 한도·네트워크·키 오류)인데 OpenAI 키가 있으면 조용히 gpt-5.4-mini로 1회 폴백 */
     if (!ok && prov == AI_PROV_GEMINI) {
@@ -1787,23 +2021,56 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
             if (fb_len > 0) {
                 int fb_status = 0;
                 char fb_err[128] = "";
-                const bool fbt = chat_http_call(fb.url, okey, s_chat_body, fb_len, s_chat_resp, CHAT_RESP_MAX,
+                const bool fbt = chat_http_call(fb.url, okey, false, s_chat_body, fb_len, s_chat_resp, CHAT_RESP_MAX,
                                                 &fb_status, fb_err, sizeof(fb_err));
                 if (fbt && chat_take_answer(s_chat_resp, fb_status, answer_out, answer_len, fb_err,
                                             sizeof(fb_err))) {
                     ok = true;
                     fallback = true;
+                    final_status = fb_status;
+                    used_prov = AI_PROV_OPENAI;
+                    snprintf(used_model, sizeof(used_model), "%s", fb.model);
+                    if (err_out != NULL && err_len > 0) {
+                        err_out[0] = '\0';
+                    }
+                    if (ground_failed) {
+                        snprintf(stage, sizeof(stage), "검색실패→%s→openai", ai_prov_name(prov));
+                    } else {
+                        snprintf(stage, sizeof(stage), "%s→openai", ai_prov_name(prov));
+                    }
                     ESP_LOGW(TAG, "Gemini 실패 → OpenAI %s 폴백 성공", fb.model);
-                    sd_log("두뇌 Gemini 실패 → OpenAI %s 폴백 (HTTP %d)", fb.model, fb_status);
+                    sd_log("AI", "두뇌 Gemini 실패 → OpenAI %s 폴백 (HTTP %d)", fb.model, fb_status);
                 } else {
-                    ESP_LOGW(TAG, "Gemini·OpenAI 폴백 모두 실패 (%s)", fb_err);
+                    if (err_out != NULL && err_len > 0 && fb_err[0] != '\0') {
+                        snprintf(err_out, err_len, "%s", fb_err);
+                    }
+                    ESP_LOGW(TAG, "Gemini·OpenAI 폴백 모두 실패 (%s)", fb_err[0] != '\0' ? fb_err : "사유 없음");
                 }
             }
             memset(okey, 0, sizeof(okey));
         }
     }
+    memset(key, 0, sizeof(key));
 
-    ai_engine_note_chat(ok, fallback);
+    if (ok && stage[0] == '\0') {
+        if (fallback) {
+            snprintf(stage, sizeof(stage), "%s→openai", ai_prov_name(prov));
+        } else if (retry) {
+            snprintf(stage, sizeof(stage), "%s·재시도", ai_prov_name(prov));
+        } else {
+            snprintf(stage, sizeof(stage), "%s", ai_prov_name(used_prov));
+        }
+    }
+    if (!ok && stage[0] == '\0') {
+        snprintf(stage, sizeof(stage), "%s", ground_failed ? "검색실패→실패" : "실패");
+    }
+    const uint32_t ms = (uint32_t)((esp_timer_get_time() - t_start) / 1000);
+    ai_engine_note_chat(ok, used_prov, used_model, fallback, retry, final_status, ms, stage);
+    ESP_LOGI(TAG, "LLM %s %s(%s) %ums HTTP %d (%s%s)", ok ? "성공" : "실패", ai_prov_name(used_prov), used_model,
+             (unsigned)ms, final_status, fallback ? "폴백" : "", retry ? " 재시도" : "");
+    sd_log("AI", "LLM %s %s %s %ums HTTP %d%s%s", ok ? "OK" : "FAIL", ai_prov_name(used_prov), used_model,
+           (unsigned)ms, final_status, fallback ? " 폴백" : "", retry ? " 재시도" : "");
+
     if (ok) {
         /* v0.6.4: 성공한 일반 답변만 대화 맥락에 남긴다([PICKLE] 표시답은 맥락에 넣지 않는다)
          * v0.6.5: 알람 태그답([ALARM_...])도 맥락에 넣지 않는다 */
@@ -1812,7 +2079,7 @@ bool audio_chat_answer(const char *question, char *answer_out, size_t answer_len
             chat_hist_push("assistant", answer_out);
         }
         ESP_LOGI(TAG, "Chat 답변 %u바이트 (히스토리 %d개, %s%s)", (unsigned)strlen(answer_out), s_chat_hist_n,
-                 ai_prov_name(conf.prov), fallback ? "→openai 폴백" : "");
+                 ai_prov_name(used_prov), fallback ? "→openai 폴백" : "");
     }
     return ok;
 }

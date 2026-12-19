@@ -455,6 +455,20 @@ static void now_hms(char *out, size_t cap)
     snprintf(out, cap, "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
 }
 
+/* v0.9.5: 대화 아카이브 버퍼(약 4.2KB) — PSRAM 우선, 없으면 내부 RAM. */
+#define ARC_CHAT_EQ_MAX   512
+#define ARC_CHAT_EA_MAX   1536
+#define ARC_CHAT_LINE_MAX 2200
+
+static void *arc_alloc(size_t n)
+{
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p == NULL) {
+        p = heap_caps_malloc(n, MALLOC_CAP_8BIT);
+    }
+    return p;
+}
+
 void archive_chat_append(const char *q, const char *a)
 {
     if (q == NULL || q[0] == '\0' || a == NULL || a[0] == '\0') {
@@ -486,13 +500,23 @@ void archive_chat_append(const char *q, const char *a)
     }
     char ts[16];
     now_hms(ts, sizeof(ts));
-    char eq[512];
-    char ea[1536];
-    archive_json_escape(eq, sizeof(eq), q);
-    archive_json_escape(ea, sizeof(ea), a);
-    char line[2200];
-    const int n = snprintf(line, sizeof(line), "{\"t\":\"%s\",\"q\":\"%s\",\"a\":\"%s\"}\n", ts, eq, ea);
-    if (n <= 0 || (size_t)n >= sizeof(line)) {
+    /* v0.9.5: 답변 직후 재부팅 원인 — eq·ea·line 4.2KB를 voice 태스크(10KB) 스택에 두면
+     *  호출어 감시 프레임(hotword_monitor_loop)과 do_record_cmd 프레임이 살아 있는 상태에서
+     *  이 함수의 프레임 + newlib snprintf/fopen 이 스택을 넘어 패닉 재부팅했다.
+     *  큰 버퍼는 PSRAM 힙(없으면 내부 RAM)으로 옮기고 스택에는 포인터만 둔다. */
+    char *buf = (char *)arc_alloc(ARC_CHAT_EQ_MAX + ARC_CHAT_EA_MAX + ARC_CHAT_LINE_MAX);
+    if (buf == NULL) {
+        set_err("대화 로그 버퍼 메모리 없음");
+        return;
+    }
+    char *eq = buf;
+    char *ea = buf + ARC_CHAT_EQ_MAX;
+    char *line = buf + ARC_CHAT_EQ_MAX + ARC_CHAT_EA_MAX;
+    archive_json_escape(eq, ARC_CHAT_EQ_MAX, q);
+    archive_json_escape(ea, ARC_CHAT_EA_MAX, a);
+    const int n = snprintf(line, ARC_CHAT_LINE_MAX, "{\"t\":\"%s\",\"q\":\"%s\",\"a\":\"%s\"}\n", ts, eq, ea);
+    if (n <= 0 || (size_t)n >= ARC_CHAT_LINE_MAX) {
+        heap_caps_free(buf);
         return;
     }
     arc_lock();
@@ -504,6 +528,7 @@ void archive_chat_append(const char *q, const char *a)
         set_err("대화 로그를 열지 못했습니다 (%s)", path);
     }
     arc_unlock();
+    heap_caps_free(buf);
 }
 
 static uint32_t hash_str(const char *s, size_t n)

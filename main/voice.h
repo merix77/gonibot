@@ -44,6 +44,7 @@ typedef struct {
     bool memo_on_sd;                /* v0.5.0: SD카드(/sdcard)에 저장 중이면 true, 아니면 SPIFFS(/storage) */
     bool wake_reply_cached;         /* "네, 주인님!" 응답 WAV 캐시 준비됨 (v0.6.0) */
     char memo_error[96];            /* 마지막 메모 저장 실패 사유 */
+    int stack_free;                 /* v0.9.5 진단: voice 태스크 남은 스택(바이트, 하이워터마크) */
 } voice_status_t;
 
 void voice_init(void);

@@ -442,7 +442,8 @@
     <div class="muted" style="margin-top:12px">
       v0.9.4: 두뇌를 <b>OpenAI gpt-5.4-mini</b> 또는 <b>Gemini 무료(gemini-helium)</b>로, 듣기를 <b>OpenAI gpt-transcribe</b> 또는
       <b>Groq whisper-large-v3-turbo</b>로 바꿉니다. Gemini가 한도(429)·네트워크·키 오류로 실패하면 OpenAI 키가 있을 때 조용히 gpt-5.4-mini로 한 번 더 시도합니다.
-      말하기(TTS)는 지금처럼 OpenAI tts-1이라 OpenAI 키가 필요합니다(같은 멘트는 SD 캐시로 다시 재생). Gemini 무료 티어는 Google이 입력·응답을 제품 개선에 쓸 수 있습니다.
+      말하기(TTS)는 지금처럼 OpenAI tts-1이라 OpenAI 키가 필요합니다(같은 멘트는 SD 캐시로 다시 재생). Gemini 무료 티어는 Google이 입력·응답을 제품 개선에 쓸 수 있습니다.<br>
+      v0.9.5: Gemini는 Google 검색 그라운딩(실시간 검색)을 먼저 시도하고, 무료 티어 등으로 막혀 있으면 검색 없이 일반 Gemini로 조용히 넘어갑니다(→ 필요 시 OpenAI). 공릉동 현재 날씨는 보드가 바로 프롬프트에 넣어 답합니다.
     </div>
   </div>
 
@@ -700,7 +701,11 @@ function renderVoice(i){
     const ear = a.stt_prov === 'groq' ? 'Groq 무료 (' + a.stt_model + ')' : 'OpenAI (' + a.stt_model + ')';
     const mouth = a.tts_ready ? 'OpenAI TTS (' + a.tts_model + ')' : '없음 (OpenAI 키 필요)';
     setText($('#aiNow'), '두뇌: ' + brain + ' · 듣기: ' + ear + ' · 말하기: ' + mouth);
-    setText($('#aiStats'), '성공 ' + (a.chat_ok || 0) + ' · 실패 ' + (a.chat_fail || 0) + ' · 폴백 성공 ' + (a.fallback_ok || 0));
+    setText($('#aiStats'), '성공 ' + (a.chat_ok || 0) + ' · 실패 ' + (a.chat_fail || 0) + ' · 폴백 성공 ' + (a.fallback_ok || 0)
+      + (a.last_stt_prov ? ' · STT ' + a.last_stt_prov + ' ' + (a.last_stt_ms || 0) + 'ms' : '')
+      + (a.last_chat_prov ? ' · 답변 ' + a.last_chat_prov + (a.last_chat_fallback ? '(폴백)' : '') + ' ' + (a.last_chat_ms || 0) + 'ms' : '')
+      + (a.last_tts_ms ? ' · 말하기 ' + a.last_tts_ms + 'ms' + (a.last_tts_cache ? '(캐시)' : '') : '')
+      + (a.ground_state === 'off' ? ' · 검색그라운딩 끔' : ''));
     setText($('#aiGemState'), a.gem_set ? '저장됨 (끝 ' + (a.gem_tail || '----') + ')' : '없음');
     setText($('#aiGroqState'), a.groq_set ? '저장됨 (끝 ' + (a.groq_tail || '----') + ')' : '없음 — OpenAI로 듣습니다');
     /* 서버 값이 바뀔 때만 다시 채운다 — 0.8초마다 덮어써 사용자가 고른 값·입력 중인 값을 지우지 않게 */

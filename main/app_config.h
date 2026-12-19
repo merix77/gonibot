@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.9.4"
+#define FW_VERSION "0.9.5"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -148,6 +148,10 @@
 #define AI_KEY_MAX   200
 #define AI_MODEL_MAX 64
 #define GEM_CHAT_URL   "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+/* v0.9.5: Gemini 네이티브 generateContent — Google 검색 그라운딩(google_search)을 쓸 수 있는 경로.
+ *  OpenAI 호환 엔드포인트는 google_search 그라운딩을 지원하지 않는다(2026-12 공식 문서·포럼).
+ *  무료 티어 등에서 그라운딩이 거부(400/403/429)되면 audio.c가 바로 일반 Gemini(OpenAI 호환)로 폴백한다. */
+#define GEM_NATIVE_URL_FMT "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
 #define GEM_CHAT_MODEL "gemini-helium"
 #define AI_CHAT_TOKENS_GEM 2048   /* thinking 몫까지 넉넉히 — 작으면 빈 문자열이 올 수 있다 */
 /* 듣기(Groq) — OpenAI 호환 /audio/transcriptions. 무료 티어에서도 whisper-large-v3-turbo를 쓸 수 있고 한국어가 좋다. */

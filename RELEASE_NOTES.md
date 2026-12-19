@@ -1,3 +1,36 @@
+## 고니봇 v0.9.5 — 답변 직후 재부팅 근본 수정 · 호출어/답변 지연 진단·개선 · 공릉동 날씨 주입 · Gemini 실시간 검색(안전 폴백)
+
+실물 v0.9.4에서 "아리가 내 물음에 대답하고 재부팅돼"(답변 TTS 직후 재부팅)와 "키 넣었는데 호출어 응답·답변이 느려"라는 제보,
+"공릉동 날씨뿐 아니라 다른 것도 AI가 실시간 정보를 답해 줘야"라는 요청을 한 번에 반영했습니다. v0.9.4 이하의 기존 기능은 손대지 않았습니다.
+
+### 1. 답변 직후 재부팅 — 원인과 수정 (`main/archive_store.c`)
+- **원인**: 답변 TTS가 끝난 직후 `voice.c`가 부르는 블랙박스 아카이브 `archive_chat_append()`가 지역 배열 `eq[512]·ea[1536]·line[2200]`(약 4.2KB)을 **voice 태스크(10KB) 스택**에 두었습니다. 호출어 감시 루프(`hotword_monitor_loop`)와 `do_record_cmd` 프레임이 살아 있는 상태라 이 함수 프레임과 newlib `snprintf`/`fopen`이 스택을 넘었습니다(x86 32비트 -O2 근사: voice_task 2,124 + do_record_cmd 1,372 + archive_chat_append 4,492 = 7,988바이트 + libc). v0.9.3에서 추가된 이 경로를 실물에서 처음 타는 순간이 v0.9.4 첫 음성 질문이었습니다.
+- **수정**: `eq`·`ea`·`line`을 **PSRAM 힙(실패 시 내부 RAM) 한 번 할당**으로 옮기고 끝나면 해제합니다. `archive_chat_append` 스택 프레임은 4.5KB → **0.4KB**로 줄었습니다. 기록 형식·파일 이름·64KB 분할·조회 API는 그대로입니다.
+
+### 2. 재부팅 원인 추적 (`main/main.c`, `main/web_server.c`, `main/voice.c`)
+- 부팅 직후 `esp_reset_reason()`을 시리얼 로그와 SD 로그(`BOOT`), `/api/info`의 `reset_reason`·`reset_reason_code`에 남깁니다(POWERON·PANIC·TASK_WDT·INT_WDT·BROWNOUT 등).
+- `/api/info`의 `voice.stack_free`에 voice 태스크 남은 스택(하이워터마크, 바이트)을 노출합니다. 재발 시 바로 확인할 수 있습니다.
+
+### 3. 호출어/답변 지연 — 원인 점검과 최소 개선 (`main/audio.c`, `main/ai_engine.c/.h`)
+- **점검 결과**: 현재 STT·LLM·TTS는 호출마다 새 `esp_http_client`를 열어 **매번 DNS+TCP+TLS 핸드셰이크**를 합니다(호출어 확인 STT → 질문 STT → 두뇌 LLM → TTS 순으로 한 번 대화에 최대 4번). 타임아웃은 STT 60초 · LLM 30초 · TTS 45초였고, Gemini가 400을 반환하면 매 질문마다 같은 큰 본문을 다시 빌드·전송했으며, 상태를 보여 주는 지표가 없어 어디서 지연되는지 확인할 수 없었습니다.
+- **진단 추가**: 마지막 호출의 엔진·소요시간·HTTP 상태를 기록합니다 — STT(`last_stt_prov/model/ok/ms/status`), LLM(`last_chat_prov/model/ok/fallback/retry/status/ms/stage`), TTS 준비(`last_tts_ms`·`last_tts_cache`, 재생 시간 제외), Gemini 검색 상태(`ground_state`: try/ok/off/cool). SD 로그(`AI`)에 `STT OK groq 1432ms HTTP 200`·`LLM OK gemini gemini-helium 2451ms HTTP 200`처럼 남고, `/api/info`의 `ai` 객체와 웹 「🧠 AI 엔진 설정」 카드 「최근 호출」 줄에 바로 보입니다.
+- **개선**: ① `reasoning_effort`를 HTTP 400으로 거부한 모델은 **이번 부팅 동안 그 파라미터를 빼고 바로 전송**(질문마다 400 왕복 + 20KB대 본문 재전송 생략). ② STT 타임아웃 60초 → **20초**(호출어 확인이 1분 멈추지 않게). ③ STT multipart 머리말을 임시 배열 없이 바로 작성(voice 스택 절약, 출력 바이트 동일).
+- 이후 실물에서 `/api/info`의 `ai.last_stt_ms`·`ai.last_chat_ms`·`ai.last_tts_ms`·`ai.last_chat_stage`를 보면 병목(예: Groq STT ms, Gemini 폴백 여부, TTS API ms)이 바로 드러납니다.
+
+### 4. 공릉동 현재 날씨 1줄 주입 (`main/audio.c`)
+- `weather_get(&temp, &code)`가 유효하면 시스템 프롬프트에 `현재 공릉동 날씨: %d°C, %s` 한 줄(`weather_code_kr`)을 넣습니다. “날씨 어때?” 같은 질문에 추가 요청 없이(0ms) 바로 답합니다. 날씨 값은 기존 `weather.c`(Open-Meteo, 20분 갱신) 그대로입니다.
+
+### 5. Gemini 실시간 Google 검색(그라운딩) + 안전 폴백 (`main/ai_engine.c`, `main/audio.c`, `main/app_config.h`)
+- 2026-12 공식 문서 기준: **OpenAI 호환 엔드포인트(`/v1beta/openai/...`)는 `google_search` 그라운딩 미지원**, Gemini 네이티브 `POST /v1beta/models/{model}:generateContent`에 `tools:[{"google_search":{}}]`(헤더 `x-goog-api-key`)로 지원합니다. Gemini Helium은 `thinkingConfig.thinkingLevel: "minimal"`을 지원합니다.
+- Gemini 두뇌일 때 **네이티브 + `google_search`를 먼저 시도**합니다(히스토리는 단일 user 턴 텍스트로 병합 — MINIMAL 멀티턴 thoughtSignature 제약 회피, `systemInstruction`에 기존 64KB 시트·날씨·기억 프롬프트 그대로). 응답은 `candidates[0].content.parts[]` 중 `thought`가 아닌 `text`만 이어 붙입니다.
+- **안전 폴백**: 무료 티어의 `gemini-helium`은 공식 가격표상 그라운딩이 **Not available**이라 400/403/429가 올 수 있습니다. 그 경우 ① 그 질문은 **바로 일반 Gemini(OpenAI 호환) → 필요 시 OpenAI** 순으로 답하고, ② 400/401/403/404는 이번 부팅 동안 검색 시도를 끔(`off`), 429/5xx/네트워크는 30분(네트워크 10분) 뒤 다시 시도(`cool`)로 지연이 반복되지 않게 합니다. 대화 자체는 막히지 않습니다.
+- **TTS 인용 정리**: 응답에 끼어든 `[제목](URL)` 마크다운 링크·맨 `http(s)://` URL·`[1]`/`[2,3]` 각주·빈 괄호를 `chat_clean_text()`에서 제거합니다. `[PICKLE]`·`[MEM_SAVE: ...]`·`[ALARM_...]` 태그는 보존합니다. 응답 버퍼는 그라운딩 메타데이터를 담도록 4KB → 32KB(PSRAM)로 늘렸습니다.
+
+### 검증
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(CMake 소스 목록 확인 포함).
+- 호스트 단위 시험 11종 전부 통과 — 기존 10종 + 신규 `gemini_native_test.py`(네이티브 요청 JSON 실제 `json.loads` 검증·그라운딩 도구 유무·히스토리 병합·인용 정리 30항목).
+- 실기 확인: v0.9.5 설치 후 “아리야” → 질문 → 답변 뒤 재부팅 없이 유지되는지, `/api/info`의 `reset_reason`(직전 v0.9.4에서 재부팅이었다면 PANIC/TASK_WDT 등)·`voice.stack_free`, `ai.last_*_ms`·`ground_state`·`last_chat_stage` 확인.
+
 ## 고니봇 v0.9.4 — AI 두뇌·귀 최신 모델 (gpt-5.4-mini · Gemini 무료 gemini-helium · gpt-transcribe · Groq)
 
 “대화 수준이 좀 낮다 / 돈 안 드는 모델 없나 / Gemini가 좋을 것 같다 / 최적의 성능으로 올려 달라”는 요청에 맞춰 **AI 두뇌(LLM)와 듣기(STT)만** 최신·최적 모델로 올린 버전입니다. v0.9.3의 SD 6종(음성 메모·TTS 캐시·블랙박스·효과음·SD 이사·PIN 백업)과 v0.9.2·v0.9.1·v0.9.0·v0.8.0 기능은 손대지 않았습니다.

@@ -50,6 +50,21 @@ typedef struct {
     uint32_t fallback_ok;  /* Gemini 실패 → OpenAI 폴백 성공 횟수 */
     uint32_t stt_ok;
     uint32_t stt_fail;
+    /* v0.9.5 진단 — 마지막 호출의 엔진·소요시간(ms)·HTTP 상태 (/api/info·sd_log로 병목 확인) */
+    char last_stt_prov[8];       /* "groq" | "openai" | "" */
+    char last_stt_model[AI_MODEL_MAX];
+    bool last_stt_ok;
+    int last_stt_status;
+    uint32_t last_stt_ms;
+    char last_chat_prov[8];      /* 실제 답을 낸 두뇌: "gemini" | "openai" | "" */
+    char last_chat_model[AI_MODEL_MAX];
+    bool last_chat_ok;
+    bool last_chat_fallback;     /* Gemini 실패 → OpenAI 폴백 */
+    bool last_chat_retry;        /* 400 → reasoning_effort 없이 재시도 */
+    int last_chat_status;
+    uint32_t last_chat_ms;       /* 재시도·폴백까지 포함한 전체 소요 */
+    char last_chat_stage[32];    /* gemini-search | gemini | 검색실패→gemini | gemini→openai 등 */
+    char ground_state[12];       /* Gemini Google 검색 그라운딩: try | ok | off | cool */
 } ai_stats_t;
 
 #define AI_STT_BOUNDARY "----gonibotBoundary7MA4YWxkTrZu0gW"
@@ -85,6 +100,18 @@ int ai_stt_conf_fill(ai_stt_conf_t *out, bool groq);
  *  성공 시 길이, 실패 시 0. 뒤에 WAV 본문을 붙이고 "\r\n--boundary--\r\n"로 끝낸다. */
 size_t ai_stt_prefix_build(char *dst, size_t cap, const ai_stt_conf_t *conf, const char *prompt);
 
+/* v0.9.5: Gemini 네이티브 generateContent 요청 본문(JSON) 만들기.
+ *  contents는 단일 user 턴(이전 대화는 한 덩어리 텍스트로 붙인다 — MINIMAL thinking은
+ *  멀티턴에서 thoughtSignature를 요구하므로 단일 턴으로 안전하게 보낸다).
+ *  grounding=true면 tools:[{"google_search":{}}]를 넣는다. 성공 시 본문 길이, 실패 시 -1. */
+int ai_gem_native_body_build(char *dst, size_t cap, const char *model, const char *system,
+                             const char *const *hist_roles, const char *const *hist_texts, int hist_n,
+                             const char *question, bool grounding);
+
+/* v0.9.5: TTS로 읽기 전 인용 표시 제거 — [제목](URL) 링크·맨 URL·[1] 각주·빈 괄호를 제자리에서 지운다.
+ *  [PICKLE]·[MEM_SAVE: ...]·[ALARM_...] 같은 대괄호 태그는 건드리지 않는다(숫자만 든 각주만). */
+void ai_clean_citations(char *s);
+
 /* ---------- 기기 함수 (NVS·키) ---------- */
 
 /* NVS에 저장된 원문 provider 문자열 (""=자동). 없으면 out="" */
@@ -117,6 +144,10 @@ bool ai_engine_tts_ready(void);
 /* 마지막 4글자만 복사 (웹 표시용). 키가 짧으면 있는 만큼. */
 void ai_engine_tail4(const char *value, char *out, size_t len);
 
-void ai_engine_note_chat(bool ok, bool fallback);
-void ai_engine_note_stt(bool ok);
+/* v0.9.5: 마지막 호출의 엔진·소요시간·HTTP 상태까지 기록 (카운터도 함께 갱신) */
+void ai_engine_note_chat(bool ok, ai_prov_t prov, const char *model, bool fallback, bool retry, int status,
+                         uint32_t ms, const char *stage);
+void ai_engine_note_stt(bool ok, bool groq, const char *model, int status, uint32_t ms);
+/* Gemini Google 검색 그라운딩 상태 문자열("try"/"ok"/"off"/"cool") */
+void ai_engine_set_ground_state(const char *state);
 void ai_engine_stats(ai_stats_t *out);

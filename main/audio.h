@@ -51,6 +51,9 @@ bool audio_play_wav_url(const char *url, int timeout_ms);
  * v0.4.13: WAV 전체를 PSRAM에 받은 뒤 audio_play_wav_memory()로 재생 (스트리밍 끊김 제거). */
 bool audio_tts_speak(const char *text);
 
+/* v0.9.5 진단: 마지막 TTS 준비(캐시 읽기 또는 OpenAI 받기, 재생 시간 제외) 소요 ms와 SD 캐시 히트 여부 */
+void audio_tts_last_info(uint32_t *ms, bool *cache_hit);
+
 /* v0.4.8: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 주인님!" 캐시용).
  * dst는 RIFF WAV로 채워지고, 성공하면 true + *out_len(바이트). */
 bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *out_len);
