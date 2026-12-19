@@ -209,8 +209,9 @@ static void st_set_mic(int rms, int peak, int noise, int thresh)
 }
 
 /* ---------- v0.6.7: 탁상시계·큰 눈 화면 실시간 마이크 레벨 게이지용 ----------
- *  새 마이크 스트림을 열지 않고, hotword_monitor_loop(30ms 프레임)와 capture_pcm(100ms 조각)이
- *  이미 읽은 PCM의 RMS를 그대로 받아 0~100으로 정규화한 뒤 어택/릴리즈 스무딩해서 atomic 하나에 쓴다.
+ *  새 마이크 스트림을 열지 않고, hotword_monitor_loop(30ms 프레임)와 capture_pcm(100ms 조각을 v0.6.9부터
+ *  30ms 서브프레임 3.3개로 나눠 발행)이 이미 읽은 PCM의 RMS를 그대로 받아 0~100으로 정규화한 뒤
+ *  어택/릴리즈 스무딩해서 atomic 하나에 쓴다.
  *  voice 태스크 한 곳에서만 쓰고, UI(LVGL) 타이머는 voice_get_mic_level()로 읽기만 한다. */
 /* v0.6.8: 감도 개선 — 예전 선형(FULL 2000)은 보통 말소리(RMS 250~500)가 12~25%밖에 안 돼 게이지가 거의 안 움직였다.
  *  바닥(FLOOR)을 눌러 두고 그 위에서 빨리 오르다 큰 소리에서 부드럽게 포화되는 곡선:
@@ -487,7 +488,18 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
             sum += (int64_t)v * v;
         }
         const int rms = (int)sqrtf((float)sum / (float)n);
-        mic_level_publish(rms); /* v0.6.7: 화면 게이지용 */
+        /* v0.6.9: 화면 게이지는 시계 화면(hotword_monitor_loop)과 같은 30ms 서브프레임 RMS로 발행한다.
+         * 100ms 평균 RMS는 음절 피크가 뭉개져 게이지가 시계 화면보다 낮고 둔하게 움직였다.
+         * 녹음/VAD용 rms(위 100ms 평균)와 VOICE_SPEECH_RMS 판정은 위 그대로 두고 게이지 호출만 나눈다. */
+        for (int off = 0; off < n; off += HOTWORD_FRAME_SAMPLES) {
+            const int len = (n - off < HOTWORD_FRAME_SAMPLES) ? (n - off) : HOTWORD_FRAME_SAMPLES;
+            int64_t ssum = 0;
+            for (int i = 0; i < len; i++) {
+                const int32_t v = dst[total + off + i];
+                ssum += (int64_t)v * v;
+            }
+            mic_level_publish((int)sqrtf((float)ssum / (float)len)); /* v0.6.9: 30ms 서브프레임마다 */
+        }
         if (rms > peak) {
             peak = rms;
         }

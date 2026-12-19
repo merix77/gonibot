@@ -1,3 +1,23 @@
+## 고니봇 v0.6.9 — 큰 눈 화면 마이크 게이지를 탁상시계 화면과 똑같이 (30ms 서브프레임 일치)
+
+큰 눈 화면의 마이크 게이지가 탁상시계 화면보다 낮고 둔하게 움직이던 것을 고쳤습니다. v0.6.8의 시계·눈 게이지 위치와 모양, 부팅 비프음, SD 4종/파랑·빨강 `SD`, 알람 다색 테두리, 자체 알람·타이머, 브리핑, 연속 대화, `BRIEF_AUTOPLAY=0`, PWR 시계 복귀, KITT, mDNS, 물리 버튼 볼륨, 한글 폰트, ntfy, 충전 상향, 배지 직행은 그대로입니다.
+
+### 1. 큰 눈 화면 게이지 (`main/voice.c` `capture_pcm()`)
+
+- **원인**: 탁상시계 화면(`hotword_monitor_loop`)은 30ms 프레임마다 RMS를 재어 `mic_level_publish(rms)`를 초당 33회 부릅니다. 큰 눈 화면에서 음성을 녹음하는 `capture_pcm()`은 100ms 조각 전체의 평균 RMS를 초당 10회만 넘겼습니다. 100ms 평균은 음절 순간 피크가 뭉개져 30ms 값보다 낮고, 어택 스무딩(`>> 1`)도 3.3배 덜 돌아 게이지가 늦게 올라왔습니다.
+- **수정**: `capture_pcm()`이 읽어 온 100ms 조각(`n` 샘플, 보통 1600)을 **30ms 서브프레임(480샘플 = `AUDIO_REC_RATE * 30 / 1000`, `HOTWORD_FRAME_SAMPLES`)** 으로 나누어 각 서브프레임의 RMS를 구하고, 서브프레임마다 `mic_level_publish(sub_rms)`를 부릅니다. 입력 크기와 스무딩 횟수가 `hotword_monitor_loop`와 완전히 같아져 눈 화면과 시계 화면의 게이지 체감이 같아집니다.
+- 녹음·VAD用 100ms `rms`·`peak`·`VOICE_SPEECH_RMS` 판정은 한 글자도 바꾸지 않았습니다.
+- 게이지 감도 곡선(`MIC_LEVEL_FLOOR_RMS 50`, `MIC_LEVEL_HALF_RMS 250`)과 400ms 타임아웃은 v0.6.8 그대로입니다.
+
+### 변경 파일
+`VERSION`, `main/app_config.h`, `main/voice.c`, `docs/index.html`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`.
+
+### 확인
+- `scratch/gonibot-check/check.sh` 문법/타입 검증 통과(`voice.c`, CMake 소스 목록).
+- **실물 확인 필요**: 큰 눈 화면에서 말할 때 게이지가 탁상시계 화면과 같은 세기·속도로 움직이는지, 기존 기능이 그대로인지.
+
+---
+
 ## 고니봇 v0.6.8 — 큰 눈·탁상시계 마이크 게이지 개선 (눈 아래·날짜 아래 가운데 확장 바) · 감도 상향
 
 v0.6.7의 마이크 레벨 게이지를 보기 좋게 다듬고 감도를 올린 버전입니다. 부팅 비프음(v0.6.7), SD 4종/파랑·빨강 `SD`, 알람 테두리, 자체 알람·타이머, 브리핑, 연속 대화, `BRIEF_AUTOPLAY=0`, PWR 시계 복귀, KITT, mDNS, 물리 버튼 볼륨, 한글 폰트, ntfy, 충전 상향, 배지 직행은 그대로입니다.
