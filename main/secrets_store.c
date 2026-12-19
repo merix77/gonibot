@@ -518,19 +518,12 @@ static bool apply_plain(const char *json)
     return true;
 }
 
+/* ESP-IDF 5.5의 mbedtls 3.6은 예전 mbedtls_pkcs5_pbkdf2_hmac(md_context) 대신
+ *  mbedtls_pkcs5_pbkdf2_hmac_ext(md_type, …)를 쓴다 (3.4+). */
 static bool derive_key(const char *pin, const uint8_t *salt, uint32_t iter, uint8_t key[SECS_KEY_LEN])
 {
-    mbedtls_md_context_t md;
-    mbedtls_md_init(&md);
-    const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    bool ok = false;
-    if (info != NULL && mbedtls_md_setup(&md, info, 1) == 0 &&
-        mbedtls_pkcs5_pbkdf2_hmac(&md, (const unsigned char *)pin, strlen(pin), salt, SECS_SALT_LEN, iter,
-                                  SECS_KEY_LEN, key) == 0) {
-        ok = true;
-    }
-    mbedtls_md_free(&md);
-    return ok;
+    return mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, (const unsigned char *)pin, strlen(pin), salt,
+                                         SECS_SALT_LEN, iter, SECS_KEY_LEN, key) == 0;
 }
 
 static void fill_random(uint8_t *dst, size_t n)
