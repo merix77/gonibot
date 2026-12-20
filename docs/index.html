@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.9.10</div>
+    <div class="tag" id="ver">v0.9.11</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,18 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.9.11 — [TTS] SD 로그 완비 · 테스트 멘트 재생 즉시 실행 · Groq HTTP 429 60분 쿨다운</h2>
+    <ul>
+      <li><b>배경</b>: 실물 v0.9.10 로그에서 Wi-Fi 절전 해제(<code>WIFI_PS_NONE</code>)로 STT가 대부분 <code>HTTP 200</code>(1.6~2.5초)으로 회복된 것을 확인했습니다. 남은 두 증상은 ① <b>테스트 멘트 재생</b>이 대부분 무음(어쩌다 한 번만 소리)이고 SD 로그에 <code>[TTS]</code>가 한 줄도 없음 ② Groq 무료 티어 <code>HTTP 429</code>가 매 호출 1.4~4초를 버린 뒤 OpenAI로 폴백하는 것이었습니다.</li>
+      <li><b>[TTS] SD 로그 완비</b>: <code>main/audio.c</code>의 <code>tts_speak_impl()</code> · <code>tts_http_open_buf()</code> · <code>audio_tts_wav_buffer()</code> · <code>wav_stream_play()</code>가 결과를 빠짐없이 <code>sd_log("TTS", …)</code>로 남깁니다 — 캐시 <code>캐시 OK &lt;key&gt; (&lt;KB&gt;KB, &lt;ms&gt;ms)</code> · 성공 <code>OK &lt;model&gt;/&lt;voice&gt; prep=&lt;ms&gt;ms &lt;KB&gt;KB</code> · 실패 <code>FAIL &lt;model&gt;/&lt;voice&gt; &lt;ms&gt;ms — &lt;사유&gt;</code> · 중단 <code>ABORT &lt;stage&gt; &lt;ms&gt;ms</code>, <code>CMD_TTS_TEST</code>는 <code>테스트 시작 phrase=N 대기=&lt;ms&gt;ms</code>·<code>테스트 OK/FAIL/ABORT</code>.</li>
+      <li><b>테스트 멘트 재생 즉시 실행</b>: 원인은 ① <code>capture_pcm()</code>이 녹음(호출어 접수 4초 대기·후속 청취 5초 대기) 중 큐에 들어온 다른 명령을 버리던 것 ② <code>voice</code> 태스크 한 줄이 호출어 후보 캐처(최대 1.3초)와 호출어 STT(정상 1.6~2.5초·실패 시 최대 20초) 동안 <code>CMD_TTS_TEST</code>를 묻어 두던 것 ③ Groq 429 폴백 1.4~4초 추가. 이제 <code>capture_pcm()</code>은 다른 명령을 모아 두었다가 녹음이 끝나면 큐에 돌려놓고(말이 없을 때 테스트 요청이 오면 듣기를 바로 접음), 호출어 후보 캐처 루프·캐처 직후·<code>reopen</code> 300ms 전마다 큐를 확인해 명령이 있으면 호출어 STT를 건너뛰고 즉시 처리합니다. <code>CMD_TTS_TEST</code> 진입 때 <code>play_abort</code>를 NULL로 되돌리고 명령 큐를 8→16칸으로 늘렸습니다.</li>
+      <li><b>Groq HTTP 429 60분 쿨다운</b>: Groq STT 3회 연속 실패의 스트릭에 <code>HTTP 429</code>(무료 한도 초과)가 있으면 <b>60분</b>(3,600,000ms) Groq를 건너뛰고 OpenAI <code>gpt-transcribe</code>로 직행합니다. 일시 오류(<code>HTTP &lt;= 0</code>·<code>5xx</code>·<code>408</code> 등)는 기존 5분 유지 — <code>stt_groq_cooldown_ms()</code> 순수 함수로 분리하고 쿨다운 로그에 실제 분(<code>60분</code>/<code>5분</code>)을 표기합니다.</li>
+      <li><b>write=-80 점검</b>: 실기 <code>write=-80</code>은 <code>MBEDTLS_ERR_NET_CONN_RESET</code>(-0x0050) — <code>mbedtls_net_send()</code>가 <code>write()</code>에서 <code>EPIPE/ECONNRESET</code>을 만난 값(상대가 연결을 끊음)이고, 일시 상태 <code>MBEDTLS_ERR_SSL_WANT_WRITE</code>(-0x6880)와 다릅니다. 같은 TLS 연결로 재시도해도 실패하므로 재시도 없이 STT 실패 사유에 오류 이름을 덧붙입니다.</li>
+      <li><b>그대로인 것</b>: v0.9.10 Wi-Fi 절전 해제·httpd keep-alive·<code>/api/info</code> 폴링 가드, v0.9.9 HTTPS 본문 4KB 청크·STT 폴백, v0.9.8 스피커 EQ·TTS 모델/성우, v0.9.7 TTS 조각 미리받기·눈 테마 3종·자동 야간모드.</li>
     </ul>
   </div>
 
@@ -420,7 +432,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.9.10 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.9.11 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

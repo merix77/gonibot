@@ -1,3 +1,13 @@
+## 고니봇 v0.9.11 — `[TTS]` SD 로그 완비 · `테스트 멘트 재생` 즉시 실행 · Groq `HTTP 429` 60분 쿨다운
+
+실물 v0.9.10 로그에서 Wi-Fi 절전 해제(`WIFI_PS_NONE`)로 STT가 대부분 `HTTP 200`으로 회복된 것을 확인했고, 남은 두 증상 — ① `테스트 멘트 재생`이 대부분 무음(어쩌다 한 번만 소리)이고 SD 로그에 `[TTS]`가 한 줄도 없음 ② Groq 무료 티어 `HTTP 429`가 매 호출 1.4~4초를 버린 뒤 OpenAI로 폴백 — 을 고친 최소 수정 판입니다.
+
+- **`[TTS]` SD 로그 완비**: `main/audio.c`의 `tts_speak_impl()` · `tts_http_open_buf()` · `audio_tts_wav_buffer()` · `wav_stream_play()`가 결과를 빠짐없이 `sd_log("TTS", …)`로 남깁니다 — 캐시 히트 `캐시 OK <key> (<KB>KB, <ms>ms)`, 성공 `OK <model>/<voice> prep=<ms>ms <KB>KB`, 실패 `FAIL <model>/<voice> <ms>ms — <사유>`(HTTP 코드·버퍼 부족·`played_frames=0`·연결 실패 포함), 중단 `ABORT <stage> <ms>ms`. `voice.c` `CMD_TTS_TEST`는 `테스트 시작 phrase=N 대기=<ms>ms` / `테스트 OK·FAIL·ABORT`를 남깁니다.
+- **`테스트 멘트 재생` 즉시·확실한 재생**: 원인은 ① `capture_pcm()`이 녹음(호출어 접수 4초 대기·후속 청취 5초 대기) 중 큐에 들어온 다른 명령을 버리던 것(“그 밖의 명령은 녹음 중에는 버린다”) ② `voice` 태스크가 한 줄이라 `hotword_monitor_loop()`의 호출어 후보 캡처(최대 1.3초)와 호출어 STT(정상 1.6~2.5초, 실패 시 최대 20초 — 실기 로그에서 16~20초 실패가 반복) 동안 `CMD_TTS_TEST`가 묻히던 것 ③ Groq 429 폴백 1.4~4초 추가. 이제 `capture_pcm()`은 다른 명령을 버리지 않고 녹음이 끝난 뒤 큐에 돌려놓고(말이 없을 때 테스트 요청이 오면 듣기를 바로 접음), 호출어 후보 캡처 루프·캡처 직후·`reopen` 300ms 전마다 큐를 확인해 명령이 있으면 STT를 건너뛰고 즉시 처리합니다. `CMD_TTS_TEST` 진입 때 `play_abort`를 NULL로 되돌리고, 명령 큐를 8→16칸으로 늘렸습니다. `web/index.html`의 `#btnAudioTest1`·`#btnAudioTest2` 응답(`ok:false`·`error`)은 기존 `postJson()`이 `#audioCfgMsg`에 그대로 표시합니다(확인).
+- **Groq `HTTP 429` 60분 쿨다운 확대 + `write=-80` 점검**: Groq STT 3회 연속 실패의 스트릭에 `HTTP 429`(무료 한도 초과)가 있으면 **60분**(3,600,000ms) Groq를 건너뛰고 OpenAI `gpt-transcribe`로 직행합니다 — 일시 오류(`HTTP <= 0`, `5xx`, `408` 등)는 기존 5분(300,000ms). 쿨다운 로그의 분 표기도 실제 값(`60분`/`5분`)을 씁니다. 계산은 `STT_RETRY_PURE`의 `stt_groq_cooldown_ms()` 순수 함수로 분리했습니다. 실기 `write=-80`은 **`MBEDTLS_ERR_NET_CONN_RESET`(-0x0050)** — `mbedtls_net_send()`가 `write()`에서 `EPIPE/ECONNRESET`을 만난 값(상대가 연결을 끊음)이었고, 일시 상태 `MBEDTLS_ERR_SSL_WANT_WRITE`(-0x6880)와는 다릅니다. 같은 TLS 연결로 다시 써도 실패하므로 재시도하지 않았고, STT 실패 사유에 오류 이름(`[NET_CONN_RESET]`·`[TIMEOUT/ESP_FAIL]`·`[WANT_WRITE]`)을 덧붙이는 분류(`HTTP_WRITE_ERR_PURE`)만 넣었습니다.
+
+v0.9.10 Wi-Fi 절전 해제·웹서버 keep-alive·`/api/info` 폴링 가드, v0.9.9 HTTPS 본문 4KB 청크, v0.9.8 스피커 EQ·TTS 모델/성우, v0.9.7 TTS 조각 미리받기·눈 테마 3종·자동 야간모드는 손대지 않았습니다.
+
 ## 고니봇 v0.9.10 — Wi-Fi 모뎀 절전 해제(`WIFI_PS_NONE`) · 웹서버 keep-alive·타임아웃 · `/api/info` 폴링 가드
 
 실물 v0.9.8에서 `gonibot.local` → `ERR_CONNECTION_ABORTED`, IP 직접 접속 흰 화면 멈춤, `/api/info`가 전부 `-`로 멈추고 `.bin` OTA 업로드가 끊기던 문제를 고친 최소 수정 판입니다(신호 -43dB·배터리 65%로 양호).

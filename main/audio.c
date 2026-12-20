@@ -1179,6 +1179,20 @@ bool audio_play_boot_beep(void)
 
 /* ---------- WAV 스트리밍 재생 ---------- */
 
+/* v0.9.11: TTS 진단 SD 로그 [TTS] — wav_stream_play(아래)가 TTS 재생 중에만 이 표시를 보고 로그를 남긴다.
+ * 실기(2026-12-20 10:05~10:08)에서 `테스트 멘트 재생`이 무음인데 gonibot.log에 [TTS] 흔적이 한 줄도 없어
+ * 어디서 막혔는지(캐시 · OpenAI HTTP · 응답 수신 · 버퍼 할당 · 재생 중단/0프레임) 알 수 없었다.
+ * 로그 형식 — 캐시 히트: 캐시 OK <key> (<KB>KB, <ms>ms) · 성공: OK <model>/<voice> prep=<ms>ms <KB>KB ·
+ *  실패: FAIL <model>/<voice> <ms>ms — <audio_last_error()> · 중단: ABORT <stage> <ms>ms ·
+ *  단계: HTTP FAIL … · 수신 OK/FAIL … · 재생 OK/FAIL/ABORT … */
+static bool s_wav_tts_log = false;
+
+static int tts_ms_since(int64_t t0_us)
+{
+    return (int)((esp_timer_get_time() - t0_us) / 1000);
+}
+
+
 typedef struct {
     int kind; /* 0 = 메모리, 1 = 파일, 2 = HTTP */
     const uint8_t *mem;
@@ -1299,34 +1313,56 @@ static bool parse_wav_header(wav_src_t *s, wav_info_t *info)
 
 static bool wav_stream_play(wav_src_t *src)
 {
+    const int64_t t_wav = esp_timer_get_time(); /* v0.9.11: [TTS] 재생 시간 로그용 */
     if (!audio_bufs_ensure()) {
         set_err("오디오 버퍼 메모리 없음");
+        if (s_wav_tts_log) {
+            sd_log("TTS", "재생 FAIL — %s (%dms)", audio_last_error(), tts_ms_since(t_wav));
+        }
         return false;
     }
     wav_info_t w;
     memset(&w, 0, sizeof(w));
     if (!parse_wav_header(src, &w)) {
         set_err("WAV 헤더를 읽지 못했습니다");
+        if (s_wav_tts_log) {
+            sd_log("TTS", "재생 FAIL — %s (%dms)", audio_last_error(), tts_ms_since(t_wav));
+        }
         return false;
     }
     if (w.format != 1) {
         set_err("PCM WAV만 재생합니다 (format=%u)", (unsigned)w.format);
+        if (s_wav_tts_log) {
+            sd_log("TTS", "재생 FAIL — %s", audio_last_error());
+        }
         return false;
     }
     if (w.bits != 16 && w.bits != 8) {
         set_err("16bit/8bit PCM만 지원합니다 (%ubit)", (unsigned)w.bits);
+        if (s_wav_tts_log) {
+            sd_log("TTS", "재생 FAIL — %s", audio_last_error());
+        }
         return false;
     }
     if (w.channels != 1 && w.channels != 2) {
         set_err("1/2채널만 지원합니다 (%uch)", (unsigned)w.channels);
+        if (s_wav_tts_log) {
+            sd_log("TTS", "재생 FAIL — %s", audio_last_error());
+        }
         return false;
     }
     if (w.rate < 8000 || w.rate > 48000) {
         set_err("샘플레이트 범위 밖: %u Hz", (unsigned)w.rate);
+        if (s_wav_tts_log) {
+            sd_log("TTS", "재생 FAIL — %s", audio_last_error());
+        }
         return false;
     }
     esp_codec_dev_handle_t spk = get_spk();
     if (spk == NULL || !spk_open(w.rate)) {
+        if (s_wav_tts_log) {
+            sd_log("TTS", "재생 FAIL — 스피커 열기 실패 (%s)", audio_last_error());
+        }
         return false;
     }
 
@@ -1345,10 +1381,12 @@ static bool wav_stream_play(wav_src_t *src)
     const int want_max = (HTTP_BUF / frame) * frame;
     uint32_t played_frames = 0;
     bool ok = true;
+    bool aborted = false; /* v0.9.11: 중단 플래그로 멈췄는지 (ABORT [TTS] 로그 분기) */
 
     while (true) {
         if (play_abort()) {
             ok = false;
+            aborted = true;
             break;
         }
         int want = want_max;
@@ -1423,6 +1461,17 @@ static bool wav_stream_play(wav_src_t *src)
     if (ok && played_frames == 0) {
         set_err("WAV에 재생할 오디오 데이터가 없습니다");
         ok = false;
+    }
+    if (s_wav_tts_log) {
+        const int ms = tts_ms_since(t_wav);
+        if (aborted) {
+            set_err("재생 중단");
+            sd_log("TTS", "재생 ABORT — %s (%dms, %u프레임)", audio_last_error(), ms, (unsigned)played_frames);
+        } else if (!ok) {
+            sd_log("TTS", "재생 FAIL — %s (played_frames=%u, %dms)", audio_last_error(), (unsigned)played_frames, ms);
+        } else {
+            sd_log("TTS", "재생 OK %u프레임 %dms", (unsigned)played_frames, ms);
+        }
     }
     return ok;
 }
@@ -1593,6 +1642,42 @@ static bool http_write_all(esp_http_client_handle_t cli, const char *data, int l
     return http_write_all_ex(cli, data, len, NULL, NULL);
 }
 
+/* ==== HTTP_WRITE_ERR_PURE_BEGIN ==== */
+/* v0.9.11: esp_http_client_write()가 돌려주는 mbedTLS 오류 코드 구분 (호스트 단위 시험용 순수 구간)
+ *  ESP-IDF esp_http_client_write() → esp_transport_write() → esp_mbedtls_write()는 mbedtls_ssl_write()의
+ *  오류 코드를 그대로 돌려준다. 실기 로그의 write=-80은 MBEDTLS_ERR_NET_CONN_RESET(-0x0050)이다 —
+ *  mbedtls_net_send()가 write()에서 EPIPE/ECONNRESET을 만났을 때 돌려주는 값으로, 상대(서버·중간 NAT)가
+ *  연결을 끊은 것이다. 같은 TLS 연결로 다시 써도 똑같이 실패하므로 재시도하지 않는다.
+ *  일시 상태인 MBEDTLS_ERR_SSL_WANT_WRITE(-0x6880)와는 다른 값이다. write=-1은 ESP_FAIL·poll 타임아웃이다. */
+#define STT_WRITE_ERR_CONN_RESET (-0x0050) /* -80  : MBEDTLS_ERR_NET_CONN_RESET */
+#define STT_WRITE_ERR_WANT_WRITE (-0x6880) /*       MBEDTLS_ERR_SSL_WANT_WRITE (일시 상태) */
+#define STT_WRITE_WANT_RETRY_MAX 3         /* WANT_WRITE일 때만 이 횟수 안에서 재시도 (v0.9.11은 분류·로그만) */
+
+static bool stt_write_err_is_want_write(int w)
+{
+    return w == STT_WRITE_ERR_WANT_WRITE;
+}
+
+static bool stt_write_err_is_conn_reset(int w)
+{
+    return w == STT_WRITE_ERR_CONN_RESET;
+}
+
+static const char *stt_write_err_name(int w)
+{
+    if (stt_write_err_is_conn_reset(w)) {
+        return "NET_CONN_RESET";
+    }
+    if (stt_write_err_is_want_write(w)) {
+        return "WANT_WRITE";
+    }
+    if (w == -1) {
+        return "TIMEOUT/ESP_FAIL";
+    }
+    return "ERR";
+}
+/* ==== HTTP_WRITE_ERR_PURE_END ==== */
+
 /* UTF-8 문자열을 cap 바이트 안에 안전하게 복사 */
 static void copy_utf8(char *dst, size_t cap, const char *src)
 {
@@ -1652,17 +1737,21 @@ static size_t json_escape(char *dst, size_t cap, const char *src)
  *  두 요청이 겹쳐도 본문 버퍼가 서로 덮이지 않게 한다. */
 static esp_http_client_handle_t tts_http_open_buf(const char *text, char *body, size_t body_cap)
 {
+    const int64_t t_http = esp_timer_get_time(); /* v0.9.11: [TTS] HTTP 단계 시간 로그용 */
     if (text == NULL || text[0] == '\0') {
         set_err("읽을 글이 없습니다");
+        sd_log("TTS", "HTTP FAIL 요청 — %s", audio_last_error());
         return NULL;
     }
     if (body == NULL || body_cap < TTS_BODY_MAX) {
         set_err("TTS 요청 버퍼가 없습니다");
+        sd_log("TTS", "HTTP FAIL 요청 — %s", audio_last_error());
         return NULL;
     }
     char key[OAI_KEY_MAX + 1];
     if (!oai_key_get(key, sizeof(key))) {
         set_err("OpenAI 키가 없어 글을 읽을 수 없습니다");
+        sd_log("TTS", "HTTP FAIL 요청 — %s", audio_last_error());
         return NULL;
     }
 
@@ -1672,6 +1761,7 @@ static esp_http_client_handle_t tts_http_open_buf(const char *text, char *body, 
     if (n <= 0 || (size_t)n >= body_cap) {
         memset(key, 0, sizeof(key));
         set_err("TTS 요청이 너무 깁니다");
+        sd_log("TTS", "HTTP FAIL 요청 — %s", audio_last_error());
         return NULL;
     }
     const size_t esc = json_escape(body + n, body_cap - (size_t)n - 4, text);
@@ -1692,6 +1782,7 @@ static esp_http_client_handle_t tts_http_open_buf(const char *text, char *body, 
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (cli == NULL) {
         set_err("HTTP 클라이언트 생성 실패");
+        sd_log("TTS", "HTTP FAIL 클라이언트 — %s", audio_last_error());
         memset(key, 0, sizeof(key));
         return NULL;
     }
@@ -1705,11 +1796,13 @@ static esp_http_client_handle_t tts_http_open_buf(const char *text, char *body, 
 
     if (esp_http_client_open(cli, body_len) != ESP_OK) {
         set_err("OpenAI TTS 연결 실패");
+        sd_log("TTS", "HTTP FAIL 연결 — %s (%dms)", audio_last_error(), tts_ms_since(t_http));
         esp_http_client_cleanup(cli);
         return NULL;
     }
     if (!http_write_all(cli, body, body_len)) {
         set_err("OpenAI TTS 요청 전송 실패");
+        sd_log("TTS", "HTTP FAIL 전송 — %s (%dB, %dms)", audio_last_error(), body_len, tts_ms_since(t_http));
         esp_http_client_close(cli);
         esp_http_client_cleanup(cli);
         return NULL;
@@ -1724,6 +1817,7 @@ static esp_http_client_handle_t tts_http_open_buf(const char *text, char *body, 
             ESP_LOGW(TAG, "TTS 오류 응답: %.200s", ebuf);
         }
         set_err("OpenAI TTS 실패: HTTP %d", status);
+        sd_log("TTS", "HTTP FAIL %d — %dms %.120s", status, tts_ms_since(t_http), ebuf);
         esp_http_client_close(cli);
         esp_http_client_cleanup(cli);
         return NULL;
@@ -1764,11 +1858,15 @@ static bool tts_speak_impl(const char *text, bool answer_cue)
      *  audio_play_wav_memory()로 메모리에서 매끄럽게 재생하고 버퍼를 해제한다.
      * v0.6.6: SD카드가 있으면 같은 문구의 TTS WAV를 SD카드에 캐시해 두 번째부터는 API를 부르지 않는다.
      * v0.9.3: 캐시는 main/tts_cache.c — 문구 정규화 + 64bit FNV 해시 + 240B 이하 상한 + 통계/비우기.
-     *  SD카드가 없거나 캐시 미스면 예전 그대로 TTS API로 받아 재생한 뒤 저장한다. */
+     *  SD카드가 없거나 캐시 미스면 예전 그대로 TTS API로 받아 재생한 뒤 저장한다.
+     * v0.9.11: 결과를 SD 로그 [TTS]에 빠짐없이 남긴다 — 캐시 OK · OK · FAIL · ABORT. */
     const int64_t t_prep = esp_timer_get_time();
+    const char *model = audio_tts_model_get();
+    const char *voice = audio_tts_voice_get();
     uint8_t *buf = (uint8_t *)audio_big_alloc(AUDIO_WAV_BUF_MAX);
     if (buf == NULL) {
         set_err("브리핑 버퍼 메모리 없음 (%uKB)", (unsigned)(AUDIO_WAV_BUF_MAX / 1024));
+        sd_log("TTS", "FAIL %s/%s %dms — %s", model, voice, tts_ms_since(t_prep), audio_last_error());
         return false;
     }
     size_t len = 0;
@@ -1780,8 +1878,10 @@ static bool tts_speak_impl(const char *text, bool answer_cue)
     }
     if (!from_cache) {
         if (!audio_tts_wav_buffer(text, buf, AUDIO_WAV_BUF_MAX, &len)) {
-            s_last_tts_ms = (uint32_t)((esp_timer_get_time() - t_prep) / 1000);
+            const int fail_ms = tts_ms_since(t_prep);
+            s_last_tts_ms = (uint32_t)fail_ms;
             s_last_tts_cache = false;
+            sd_log("TTS", "FAIL %s/%s %dms — %.90s", model, voice, fail_ms, audio_last_error());
             heap_caps_free(buf);
             return false;
         }
@@ -1792,13 +1892,24 @@ static bool tts_speak_impl(const char *text, bool answer_cue)
         ESP_LOGI(TAG, "TTS WAV %uKB 받음 → 메모리 재생", (unsigned)(len / 1024));
     } else {
         ESP_LOGI(TAG, "TTS SD 캐시 재생: %s (%uKB) — API 호출 없음", ckey, (unsigned)(len / 1024));
+        sd_log("TTS", "캐시 OK %s (%uKB, %dms)", ckey, (unsigned)(len / 1024), tts_ms_since(t_prep));
     }
-    s_last_tts_ms = (uint32_t)((esp_timer_get_time() - t_prep) / 1000);
+    const int prep_ms = tts_ms_since(t_prep);
+    s_last_tts_ms = (uint32_t)prep_ms;
     s_last_tts_cache = from_cache;
     if (answer_cue && !play_abort()) {
         audio_play_answer_cue(); /* v0.9.6: 답변 시작 직전 준비 차임 — 말 시작과 겹치지 않게 50ms 간격 포함 */
     }
+    s_wav_tts_log = true; /* v0.9.11: 이 재생 동안만 wav_stream_play가 [TTS] 재생 로그를 남긴다 */
     const bool ok = audio_play_wav_memory(buf, len);
+    s_wav_tts_log = false;
+    if (ok) {
+        sd_log("TTS", "OK %s/%s prep=%dms %uKB", model, voice, prep_ms, (unsigned)(len / 1024));
+    } else if (play_abort()) {
+        sd_log("TTS", "ABORT 재생 %dms", tts_ms_since(t_prep));
+    } else {
+        sd_log("TTS", "FAIL %s/%s %dms — %.90s", model, voice, tts_ms_since(t_prep), audio_last_error());
+    }
     /* 처음 받은 WAV는 재생을 마친 뒤 SD카드에 저장해 다음부터 API 없이 재생한다 (재생 지연 없음) */
     if (ok && !from_cache && ckey[0] != '\0' && len >= 64 && memcmp(buf, "RIFF", 4) == 0) {
         tts_cache_store(ckey, buf, len);
@@ -2430,16 +2541,18 @@ bool audio_tts_speak_pair(const char *first, const char *second)
  * 성공하면 true, *out_len에 받은 바이트 수. */
 bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *out_len)
 {
+    const int64_t t_buf = esp_timer_get_time(); /* v0.9.11: [TTS] 수신 시간 로그용 */
     if (out_len != NULL) {
         *out_len = 0;
     }
     if (dst == NULL || cap < 1024) {
         set_err("TTS 받을 버퍼가 없습니다");
+        sd_log("TTS", "수신 FAIL — %s", audio_last_error());
         return false;
     }
     esp_http_client_handle_t cli = tts_http_open(text);
     if (cli == NULL) {
-        return false;
+        return false; /* 원인은 tts_http_open_buf가 [TTS] HTTP FAIL …로 남겼다 */
     }
     size_t got = 0;
     bool ok = true;
@@ -2461,8 +2574,13 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
         set_err("TTS 응답이 WAV가 아닙니다");
         ok = false;
     }
-    if (ok && out_len != NULL) {
-        *out_len = got;
+    if (ok) {
+        if (out_len != NULL) {
+            *out_len = got;
+        }
+        sd_log("TTS", "수신 OK %uKB %dms", (unsigned)(got / 1024), tts_ms_since(t_buf));
+    } else {
+        sd_log("TTS", "수신 FAIL — %s (%uB, %dms)", audio_last_error(), (unsigned)got, tts_ms_since(t_buf));
     }
     return ok;
 }
@@ -2478,6 +2596,9 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
  *  - OpenAI 키가 없으면 쿨다운하지 않고 Groq를 계속 시도한다(유일한 듣기 엔진이므로). */
 #define STT_GROQ_FAIL_COOLDOWN_N 3
 #define STT_GROQ_COOLDOWN_MS     (5 * 60 * 1000)
+/* v0.9.11: HTTP 429(무료 티어 한도 초과)는 5분 쿨다운으로는 5분마다 다시 429에 걸려 매 호출 1.4~4초를 버렸다 →
+ *  실패 스트릭에 429가 있으면 60분 동안 Groq를 건너뛰고 OpenAI gpt-transcribe로 직행한다. 일시 오류(HTTP <= 0, 5xx, 408)는 5분 유지. */
+#define STT_GROQ_429_COOLDOWN_MS (60 * 60 * 1000)
 
 static bool stt_should_fallback(bool groq_failed, int status, bool oai_set)
 {
@@ -2495,6 +2616,12 @@ static bool stt_groq_enter_cooldown(int fail_streak)
     return fail_streak >= STT_GROQ_FAIL_COOLDOWN_N;
 }
 
+/* v0.9.11: 3회 연속 실패로 쿨다운에 들어갈 때의 길이(ms) — 스트릭에 HTTP 429가 있었으면 60분, 아니면 5분 */
+static int stt_groq_cooldown_ms(bool saw_429)
+{
+    return saw_429 ? STT_GROQ_429_COOLDOWN_MS : STT_GROQ_COOLDOWN_MS;
+}
+
 /* 지금 Groq를 건너뛰고 OpenAI를 써야 하는가 (쿨다운 중 + OpenAI 키 있음) */
 static bool stt_groq_skip_now(int64_t cool_until_us, int64_t now_us, bool oai_set)
 {
@@ -2504,6 +2631,7 @@ static bool stt_groq_skip_now(int64_t cool_until_us, int64_t now_us, bool oai_se
 
 /* Groq 연속 실패 상태 (voice 태스크 한 곳에서만 접근) */
 static int s_stt_groq_fail_streak = 0;
+static bool s_stt_groq_saw_429 = false; /* v0.9.11: 이번 연속 실패에 HTTP 429(한도 초과)가 있었는지 */
 static int64_t s_stt_groq_cool_until_us = 0;
 
 /* 한 엔진(groq 또는 openai)으로 STT 요청을 한 번 보낸다.
@@ -2617,6 +2745,13 @@ static bool stt_http_once(bool groq, const uint8_t *wav, size_t len, char *text_
                          wav_w, status);
             } else {
                 snprintf(err_out, err_len, "음성 전송 실패 (%d/%d바이트, write=%d)", wav_sent, (int)len, wav_w);
+            }
+            /* v0.9.11: mbedTLS 오류 코드 이름을 덧붙인다 — write=-80 = NET_CONN_RESET(상대가 연결을 끊음), -1 = TIMEOUT/ESP_FAIL */
+            if (wav_w < 0) {
+                const size_t n = strlen(err_out);
+                if (n + 2 < err_len) {
+                    snprintf(err_out + n, err_len - n, " [%s]", stt_write_err_name(wav_w));
+                }
             }
         }
         goto done;
@@ -2735,17 +2870,23 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
         int gstatus = 0;
         if (stt_http_once(true, wav, len, text_out, text_len, gerr, sizeof(gerr), prompt, &gstatus)) {
             s_stt_groq_fail_streak = 0;
+            s_stt_groq_saw_429 = false;
             if (err_out != NULL && err_len > 0) {
                 err_out[0] = '\0';
             }
             return true;
         }
         s_stt_groq_fail_streak++;
+        if (gstatus == 429) {
+            s_stt_groq_saw_429 = true; /* v0.9.11: 무료 한도 초과 — 이 실패 스트릭은 60분 쿨다운 */
+        }
         if (stt_groq_enter_cooldown(s_stt_groq_fail_streak) && oai_set) {
-            s_stt_groq_cool_until_us = esp_timer_get_time() + (int64_t)STT_GROQ_COOLDOWN_MS * 1000;
+            const int cool_ms = stt_groq_cooldown_ms(s_stt_groq_saw_429);
+            s_stt_groq_cool_until_us = esp_timer_get_time() + (int64_t)cool_ms * 1000;
             sd_log("AI", "Groq STT %d회 연속 실패(HTTP %d) — %u분 동안 건너뛰고 OpenAI로 직행", s_stt_groq_fail_streak,
-                   gstatus, (unsigned)(STT_GROQ_COOLDOWN_MS / 60000));
+                   gstatus, (unsigned)(cool_ms / 60000));
             s_stt_groq_fail_streak = 0;
+            s_stt_groq_saw_429 = false;
         }
         if (stt_should_fallback(true, gstatus, oai_set)) {
             char oerr[160] = "";

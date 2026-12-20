@@ -76,6 +76,9 @@ static const char *TAG = "voice";
 #define VOICE_SPEECH_RMS      250   /* v0.4.7: 900 → 500 → v0.4.11: 250 (조용한 방 원거리 명령이 무음 취급돼 취소되지 않게) */
 #define VOICE_END_SILENCE_MS  2800  /* v0.7.1: 1500 → 2800 (말 끝나기 전에 "생각 중"으로 끊기지 않게 — 어미가 흐려진 뒤 2.8초 기다린다) */
 #define VOICE_WAKE_LOUD_FRAMES 2    /* v0.4.9: 3 → v0.4.11: 2 (30ms 프레임 2개 = 60ms 연속이면 호출어 후보 — 조용한 방 반응을 빠르게) */
+/* v0.9.11: 큐·미룸 칸 — [테스트 멘트 재생] 명령이 녹음/호출어 루프에서 씹히지 않게 한다 */
+#define VOICE_CMD_QUEUE_LEN   16    /* v0.9.11: 8 → 16 (감시 루프가 잠깐 바쁠 때 여러 번 눌러도 안 밀리게) */
+#define VOICE_CMD_DEFER_MAX   16    /* 녹음 중 들어온 다른 명령을 녹음이 끝난 뒤로 미뤄 두는 칸 수 (큐와 같은 크기) */
 /* v0.4.8 */
 #define VOICE_STT_MIN_PEAK    180   /* v0.4.9: 450 → v0.4.11: 220 → v0.9.6: 180 (집 원거리 호출어 후보 피크 하한) */
 #define WAKE_CMD_WAIT_MS      4000  /* "네, 말씀하세요" 뒤 명령을 기다리는 시간 (2초 → 4초) */
@@ -131,6 +134,8 @@ static bool s_conv_hist_clear = true;
  *  s_tts_abort   — 끊기 요청 플래그(audio_play_abort_set으로 audio.c 재생 루프에도 넘긴다) */
 static volatile bool s_tts_playing = false;
 static volatile bool s_tts_abort = false;
+/* v0.9.11: 웹 [테스트 멘트 재생]이 큐에 들어온 시각(ms) — 핫워드 감시 루프가 처리할 때까지 기다린 시간을 [TTS] 로그에 남긴다 */
+static volatile uint32_t s_tts_test_req_ms = 0;
 
 static bool do_briefing(void);                  /* v0.6.4: 성공 여부를 돌려준다 */
 static void conversation_followup_loop(int turn); /* v0.6.4: TTS 뒤 자동 후속 청취 */
@@ -396,7 +401,11 @@ bool voice_play_alarm_sound_test(void)
 /* v0.9.8: 웹 [테스트 멘트 재생] — phrase 0/1 두 문구 중 하나를 TTS로 재생 */
 bool voice_play_tts_test(int phrase)
 {
-    return send_cmd(CMD_TTS_TEST, phrase == 1 ? 1 : 0);
+    const bool ok = send_cmd(CMD_TTS_TEST, phrase == 1 ? 1 : 0);
+    if (ok) {
+        s_tts_test_req_ms = (uint32_t)(esp_timer_get_time() / 1000); /* v0.9.11: 대기 시간 측정 시작 */
+    }
+    return ok;
 }
 
 bool voice_hotword_get(void)
@@ -486,8 +495,13 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
     bool stop = false;
     bool cancel = false;
     int peak = 0;
+    /* v0.9.11: 녹음 중 들어온 다른 명령(테스트 멘트 재생·메모 재생 등)을 버리지 않고 녹음이 끝난 뒤 처리하도록 모아 둔다.
+     *  예전에는 “그 밖의 명령은 녹음 중에는 버린다”여서 호출어·후속 듣기 중 눌린 [테스트 멘트 재생]이 통째로 사라졌다. */
+    voice_msg_t defer[VOICE_CMD_DEFER_MAX];
+    int defer_n = 0;
 
     while (total < max_samples && !stop && !cancel) {
+        /* ==== CMD_DRAIN_PURE_BEGIN ==== */
         voice_msg_t m;
         while (xQueueReceive(s_q, &m, 0) == pdTRUE) {
             if (m.cmd == CMD_RECORD_CANCEL) {
@@ -495,9 +509,18 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
             } else if (m.cmd == CMD_RECORD_STOP || m.cmd == CMD_RECORD_TOGGLE ||
                        m.cmd == CMD_KEY_PRESS) {
                 stop = true;
+            } else {
+                if (defer_n < VOICE_CMD_DEFER_MAX) {
+                    defer[defer_n++] = m;
+                }
+                /* v0.9.11: 아직 말이 없을 때 테스트 멘트 재생 요청이 오면 듣기를 바로 접고, 녹음이 끝난 뒤 그 명령을 처리한다.
+                 *  (호출어 뒤 4초 명령 대기·후속 청취 5초 대기 동안 테스트 버튼이 몇 초씩 묻히거나 씹히지 않게) */
+                if (m.cmd == CMD_TTS_TEST && stop_on_silence && !speech) {
+                    cancel = true;
+                }
             }
-            /* 그 밖의 명령은 녹음 중에는 버린다 */
         }
+        /* ==== CMD_DRAIN_PURE_END ==== */
         if (stop || cancel) {
             break;
         }
@@ -585,6 +608,14 @@ static int capture_pcm(int max_sec, bool stop_on_silence, int no_speech_cancel_m
     }
     if (peak_out != NULL) {
         *peak_out = peak;
+    }
+    /* v0.9.11: 녹음 중 모아 둔 다른 명령을 큐에 돌려놓는다 (마이크는 닫혔고 voice 태스크가 곧 처리한다) */
+    if (s_q != NULL) {
+        for (int i = 0; i < defer_n; i++) {
+            if (xQueueSend(s_q, &defer[i], 0) != pdTRUE) {
+                sd_log("VOICE", "명령 %d 재큐 실패 (큐 가득)", defer[i].cmd);
+            }
+        }
     }
     if (cancel || total < AUDIO_REC_RATE / 4) {
         return 0;
@@ -2346,6 +2377,15 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         const int post_base = total;
         int quiet_ms = 0;
         while ((total - post_base) < post_samples && total < wake_max) {
+            /* v0.9.11: 호출어 후보를 담는 동안(최대 1.3초) 큐에 명령이 오면 STT까지 가지 않고 바로 그 명령을 처리하러 나간다.
+             *  (전에는 후보 캡처 + 호출어 STT 가 끝나야만 큐를 봐서 [테스트 멘트 재생]이 몇 초 뒤에야 재생됐다) */
+            voice_msg_t qm;
+            if (xQueueReceive(s_q, &qm, 0) == pdTRUE) {
+                audio_mic_close();
+                st_set_state("idle", false);
+                *out_msg = qm;
+                return true;
+            }
             const int want = (post_samples - (total - post_base) < HOTWORD_FRAME_SAMPLES)
                                  ? (post_samples - (total - post_base))
                                  : HOTWORD_FRAME_SAMPLES;
@@ -2375,6 +2415,16 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
             }
         }
         audio_mic_close();
+
+        /* v0.9.11: 호출어 STT로 넘어가기 직전 마지막 확인 — 방금 큐에 들어온 명령이 있으면 STT를 건너뛰고 처리 */
+        {
+            voice_msg_t qm;
+            if (xQueueReceive(s_q, &qm, 0) == pdTRUE) {
+                st_set_state("idle", false);
+                *out_msg = qm;
+                return true;
+            }
+        }
 
         /* v0.4.9: 클립 전체 피크가 VOICE_STT_MIN_PEAK보다 낮으면(부스럭거림) Whisper 호출을 건너뛰고 다시 듣는다
          * v0.4.11: 450 → 220 (조용한 방 2~3m 호출어 후보를 버리지 않게) */
@@ -2424,6 +2474,16 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
 
         /* 호출어가 아니면 빠르게 다시 듣는다 (v0.4.7: 700ms + 1.5초 → 300ms + 0.8초) */
     reopen:
+        /* v0.9.11: 다시 듣기 전 300ms 쉬기 전에 큐부터 본다 — 쌓인 명령이 있으면 바로 처리 */
+        {
+            voice_msg_t qm;
+            if (xQueueReceive(s_q, &qm, 0) == pdTRUE) {
+                audio_mic_close();
+                st_set_state("idle", false);
+                *out_msg = qm;
+                return true;
+            }
+        }
         vTaskDelay(pdMS_TO_TICKS(300));
         if (!audio_mic_open()) {
             break;
@@ -2475,13 +2535,35 @@ static void handle_msg(const voice_msg_t *m)
         }
         st_set_state("idle", false);
         break;
-    case CMD_TTS_TEST:
+    case CMD_TTS_TEST: {
+        /* v0.9.11: 테스트 멘트 재생 — 진입·결과를 SD 로그 [TTS]에 남기고, 이전 재생에서 남은 중단 플래그가
+         *  새 재생을 막지 않도록 play_abort를 NULL로 되돌린 뒤 재생한다. */
+        const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        const uint32_t req_ms = s_tts_test_req_ms;
+        const uint32_t waited_ms = (req_ms != 0) ? (now_ms - req_ms) : 0;
+        const int phrase = (m->arg == 1) ? 1 : 0;
+        s_tts_abort = false;
+        audio_play_abort_set(NULL);
+        st_set_error("");
         st_set_state("playing", false);
-        if (!audio_tts_speak(m->arg == 1 ? AUDIO_TEST_PHRASE_2 : AUDIO_TEST_PHRASE_1)) {
+        sd_log("TTS", "테스트 시작 phrase=%d 대기=%ums", phrase, (unsigned)waited_ms);
+        const int64_t t0 = esp_timer_get_time();
+        const bool ok = audio_tts_speak(phrase == 1 ? AUDIO_TEST_PHRASE_2 : AUDIO_TEST_PHRASE_1);
+        const int ms = (int)((esp_timer_get_time() - t0) / 1000);
+        s_tts_test_req_ms = 0;
+        if (ok) {
+            sd_log("TTS", "테스트 OK phrase=%d 재생=%dms 대기=%ums", phrase, ms, (unsigned)waited_ms);
+        } else {
             st_set_error(audio_last_error());
+            if (strstr(audio_last_error(), "재생 중단") != NULL) {
+                sd_log("TTS", "테스트 ABORT phrase=%d %dms", phrase, ms);
+            } else {
+                sd_log("TTS", "테스트 FAIL phrase=%d %dms — %.80s", phrase, ms, audio_last_error());
+            }
         }
         st_set_state("idle", false);
         break;
+    }
     default:
         break; /* STOP/CANCEL은 녹음 루프가 직접 처리한다 */
     }
@@ -2749,7 +2831,7 @@ void voice_init(void)
         s_st_mtx = xSemaphoreCreateMutex();
     }
     if (s_q == NULL) {
-        s_q = xQueueCreate(8, sizeof(voice_msg_t));
+        s_q = xQueueCreate(VOICE_CMD_QUEUE_LEN, sizeof(voice_msg_t));
     }
     memset(&s_status, 0, sizeof(s_status));
     snprintf(s_status.state, sizeof(s_status.state), "idle");
