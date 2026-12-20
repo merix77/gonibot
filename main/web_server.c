@@ -1826,46 +1826,64 @@ static esp_err_t api_sd_bg_delete_post(httpd_req_t *req)
 }
 
 /* ---------- .bin 업로드 OTA ---------- */
-static esp_err_t api_ota_post(httpd_req_t *req)
+
+/* v0.9.10: /api/ota 실패를 SD 로그([OTA])와 응답 JSON에 함께 남긴다.
+ *  error  = 짧은 원인 키 (기존 문구 유지)
+ *  detail = 수치·esp_err_t 이름을 담은 사람이 읽는 설명 */
+static esp_err_t ota_fail(httpd_req_t *req, const char *error, const char *detail)
 {
-    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
-    if (part == NULL) {
-        return send_err(req, "no ota partition");
-    }
-    const int total_len = (int)req->content_len;
-    if (total_len <= 0) {
-        return send_err(req, "content-length required");
-    }
-    if ((uint32_t)total_len > part->size) {
-        return send_err(req, "file too large");
-    }
+    ESP_LOGE(TAG, "OTA 업로드 실패: %s — %s", error, detail);
+    sd_log("OTA", "업로드 실패: %s — %s", error, detail);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", false);
+    cJSON_AddStringToObject(o, "error", error);
+    cJSON_AddStringToObject(o, "detail", detail);
+    const esp_err_t err = send_json(req, o);
+    cJSON_Delete(o);
+    return err;
+}
 
-    esp_ota_handle_t handle = 0;
-    esp_err_t err = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &handle);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_ota_begin: %s", esp_err_to_name(err));
-        return send_err(req, "ota begin failed");
-    }
+/* ==== OTA_RECV_PURE_BEGIN ==== */
+/* v0.9.10: .bin 업로드 본문 수신 루프 — 호스트 단위 시험에서 그대로 컴파일한다.
+ *  - HTTPD_SOCK_ERR_TIMEOUT(-2): recv_wait_timeout(8초)마다 한 번씩 오는 정상 대기.
+ *    그 뒤 데이터가 다시 오면 이어진다. 다만 클라이언트가 죽어 반쯤 열린 소켓으로 무한정
+ *    돌지 않도록 '연속' 타임아웃이 OTA_RECV_TIMEOUT_MAX(60회 ≈ 8분)에 이르면 멈춘다.
+ *  - 0(상대가 닫음)·그 밖의 음수(소켓 오류)는 즉시 멈추고 어디까지 받았는지 돌려준다.
+ *  반환값: 0 성공 · 1 연결 끊김(r==0) · 2 소켓 오류(r<0) · 3 수신 대기 초과 · 4 flash 쓰기 실패 */
+#define OTA_RECV_TIMEOUT_MAX 60
 
-    char buf[1024];
+static int ota_recv_and_write(httpd_req_t *req, esp_ota_handle_t handle, char *buf, size_t buf_len,
+                              int total_len, int *written_out, int *last_r_out, int *timeouts_out,
+                              esp_err_t *write_err_out)
+{
     int remaining = total_len;
     int written = 0;
+    int timeouts = 0;
+    int consec = 0;
+    int last_r = 0;
     int last_pct = -1;
+    *write_err_out = ESP_OK;
+
     while (remaining > 0) {
-        const int want = (remaining < (int)sizeof(buf)) ? remaining : (int)sizeof(buf);
+        const int want = (remaining < (int)buf_len) ? remaining : (int)buf_len;
         const int r = httpd_req_recv(req, buf, (size_t)want);
+        last_r = r;
         if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            timeouts++;
+            consec++;
+            if (consec >= OTA_RECV_TIMEOUT_MAX) {
+                break; /* → 반환 3 (수신 대기 초과) */
+            }
             continue;
         }
         if (r <= 0) {
-            esp_ota_abort(handle);
-            return send_err(req, "upload interrupted");
+            break; /* 0: 상대가 닫음 · 음수: 소켓 오류 */
         }
-        err = esp_ota_write(handle, buf, (size_t)r);
-        if (err != ESP_OK) {
-            esp_ota_abort(handle);
-            ESP_LOGE(TAG, "esp_ota_write: %s", esp_err_to_name(err));
-            return send_err(req, "flash write failed");
+        consec = 0;
+        const esp_err_t werr = esp_ota_write(handle, buf, (size_t)r);
+        if (werr != ESP_OK) {
+            *write_err_out = werr;
+            break;
         }
         written += r;
         remaining -= r;
@@ -1878,18 +1896,100 @@ static esp_err_t api_ota_post(httpd_req_t *req)
             ui_post_note(note);
         }
     }
+    *written_out = written;
+    *last_r_out = last_r;
+    *timeouts_out = timeouts;
+    if (remaining == 0) {
+        return 0;
+    }
+    if (*write_err_out != ESP_OK) {
+        return 4;
+    }
+    if (last_r == HTTPD_SOCK_ERR_TIMEOUT) {
+        return 3;
+    }
+    return (last_r == 0) ? 1 : 2;
+}
+/* ==== OTA_RECV_PURE_END ==== */
+
+static esp_err_t api_ota_post(httpd_req_t *req)
+{
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    if (part == NULL) {
+        return ota_fail(req, "no ota partition", "다음 OTA 파티션이 없습니다 (파티션 테이블 확인)");
+    }
+    const int total_len = (int)req->content_len;
+    if (total_len <= 0) {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "Content-Length=%d (필수)", total_len);
+        return ota_fail(req, "content-length required", detail);
+    }
+    if ((uint32_t)total_len > part->size) {
+        char detail[128];
+        snprintf(detail, sizeof(detail), "파일 %d바이트 > 파티션 %s %u바이트", total_len, part->label,
+                 (unsigned)part->size);
+        return ota_fail(req, "file too large", detail);
+    }
+
+    esp_ota_handle_t handle = 0;
+    esp_err_t err = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+    if (err != ESP_OK) {
+        char detail[96];
+        ESP_LOGE(TAG, "esp_ota_begin: %s", esp_err_to_name(err));
+        snprintf(detail, sizeof(detail), "esp_ota_begin: %s (%d)", esp_err_to_name(err), (int)err);
+        return ota_fail(req, "ota begin failed", detail);
+    }
+
+    /* v0.9.10: 수신 루프는 ota_recv_and_write() — 타임아웃은 계속, 끊김·오류·한도 초과는 원인과
+     * 받은 바이트를 SD 로그 [OTA]와 응답 JSON detail에 남긴다. */
+    char buf[1024];
+    int written = 0;
+    int last_r = 0;
+    int timeouts = 0;
+    esp_err_t write_err = ESP_OK;
+    const int rc = ota_recv_and_write(req, handle, buf, sizeof(buf), total_len,
+                                      &written, &last_r, &timeouts, &write_err);
+    if (rc != 0) {
+        esp_ota_abort(handle);
+        char detail[192];
+        if (rc == 4) {
+            ESP_LOGE(TAG, "esp_ota_write: %s", esp_err_to_name(write_err));
+            snprintf(detail, sizeof(detail), "esp_ota_write: %s (%d) · %d/%d바이트", esp_err_to_name(write_err),
+                     (int)write_err, written, total_len);
+            return ota_fail(req, "flash write failed", detail);
+        }
+        if (rc == 3) {
+            snprintf(detail, sizeof(detail), "응답 없음 %d회 연속 수신 대기 초과 · %d/%d바이트 받음", timeouts,
+                     written, total_len);
+            return ota_fail(req, "upload timeout", detail);
+        }
+        if (rc == 1) {
+            snprintf(detail, sizeof(detail), "연결이 끊김 (recv=0) · %d/%d바이트 받음 · 수신 대기 초과 %d회",
+                     written, total_len, timeouts);
+            return ota_fail(req, "upload interrupted", detail);
+        }
+        snprintf(detail, sizeof(detail), "소켓 오류 recv=%d · %d/%d바이트 받음 · 수신 대기 초과 %d회", last_r,
+                 written, total_len, timeouts);
+        return ota_fail(req, "socket error", detail);
+    }
 
     err = esp_ota_end(handle);
     if (err != ESP_OK) {
+        char detail[128];
         ESP_LOGE(TAG, "esp_ota_end: %s", esp_err_to_name(err));
-        return send_err(req, "image invalid");
+        snprintf(detail, sizeof(detail), "esp_ota_end: %s (%d) · %d/%d바이트", esp_err_to_name(err), (int)err,
+                 written, total_len);
+        return ota_fail(req, "image invalid", detail);
     }
     err = esp_ota_set_boot_partition(part);
     if (err != ESP_OK) {
+        char detail[128];
         ESP_LOGE(TAG, "set boot: %s", esp_err_to_name(err));
-        return send_err(req, "set boot failed");
+        snprintf(detail, sizeof(detail), "esp_ota_set_boot_partition: %s (%d)", esp_err_to_name(err), (int)err);
+        return ota_fail(req, "set boot failed", detail);
     }
 
+    sd_log("OTA", "업로드 완료 %d바이트 → %s 부팅 지정 · 재부팅", written, part->label);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddBoolToObject(o, "reboot", true);
@@ -2586,6 +2686,32 @@ static esp_err_t api_secrets_restore_post(httpd_req_t *req)
     return send;
 }
 
+/* ==== HTTPD_CFG_PURE_BEGIN ==== */
+/* v0.9.10: httpd 설정값 — 호스트 단위 시험에서 그대로 컴파일한다.
+ *  sdkconfig.defaults 의 CONFIG_LWIP_MAX_SOCKETS=16. httpd_start 는 max_open_sockets + 3
+ *  (내부 listen 1 + 제어 UDP 2) ≤ LWIP_MAX_SOCKETS 를 요구하므로 7 + 3 = 10 ≤ 16 로 통과한다.
+ *  남은 6개는 DNS 1 + HTTPS 클라이언트(날씨·알림·음성) 몫 → ESP-IDF 기본값 7을 그대로 둔다.
+ *  - keep-alive: 유지 10초 뒤 5초 간격으로 2회 probe → 끊긴 소켓을 약 20초 안에 정리한다.
+ *    (안드로이드 크롬은 연결을 재사용하므로 매 요청 TCP 핸드셰이크가 사라진다)
+ *  - recv_wait_timeout 8초 · send_wait_timeout 10초: 응답 없는 소켓을 오래 붙잡지 않는다.
+ *  - lru_purge_enable: 소켓이 가득 차면 가장 오래 안 쓴 연결을 밀어낸다. */
+#define WEB_HTTPD_MAX_OPEN_SOCKETS 7
+
+static void web_httpd_tune(httpd_config_t *cfg)
+{
+    cfg->max_uri_handlers = 86; /* v0.9.8: 스피커/TTS 설정(/api/audio_cfg)·테스트 멘트(/api/audio/test) 2개 추가 (82 → 86) */
+    cfg->stack_size = 8192;
+    cfg->max_open_sockets = WEB_HTTPD_MAX_OPEN_SOCKETS; /* v0.9.10: LWIP_MAX_SOCKETS 16 안에서 안전 */
+    cfg->lru_purge_enable = true;
+    cfg->keep_alive_enable = true; /* v0.9.10 */
+    cfg->keep_alive_idle = 10;
+    cfg->keep_alive_interval = 5;
+    cfg->keep_alive_count = 2;
+    cfg->recv_wait_timeout = 8;  /* v0.9.10: 15 → 8 */
+    cfg->send_wait_timeout = 10; /* v0.9.10: 15 → 10 */
+}
+/* ==== HTTPD_CFG_PURE_END ==== */
+
 void web_server_start(void)
 {
     if (s_server != NULL) {
@@ -2593,11 +2719,7 @@ void web_server_start(void)
     }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 86; /* v0.9.8: 스피커/TTS 설정(/api/audio_cfg)·테스트 멘트(/api/audio/test) 2개 추가 (82 → 86) */
-    cfg.stack_size = 8192;
-    cfg.lru_purge_enable = true;
-    cfg.recv_wait_timeout = 15;
-    cfg.send_wait_timeout = 15;
+    web_httpd_tune(&cfg); /* v0.9.10: keep-alive·타임아웃·소켓 설정 */
 
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "HTTP 서버 시작 실패");

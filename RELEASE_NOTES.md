@@ -1,3 +1,13 @@
+## 고니봇 v0.9.10 — Wi-Fi 모뎀 절전 해제(`WIFI_PS_NONE`) · 웹서버 keep-alive·타임아웃 · `/api/info` 폴링 가드
+
+실물 v0.9.8에서 `gonibot.local` → `ERR_CONNECTION_ABORTED`, IP 직접 접속 흰 화면 멈춤, `/api/info`가 전부 `-`로 멈추고 `.bin` OTA 업로드가 끊기던 문제를 고친 최소 수정 판입니다(신호 -43dB·배터리 65%로 양호).
+
+- **Wi-Fi 절전 해제**: `main/wifi_mgr.c`가 `esp_wifi_start()` 직후 · `WIFI_MODE_APSTA` 전환 직후 · `IP_EVENT_STA_GOT_IP` 때마다 `esp_wifi_set_ps(WIFI_PS_NONE)`을 부르고 반환값을 ESP_LOG와 SD 로그 `[WIFI]`에 남깁니다 — ESP-IDF 기본 `WIFI_PS_MIN_MODEM`(DTIM 슬립)이 mDNS 응답·안드로이드 크롬 TCP·`.bin` 업로드 패킷을 놓치던 것이 1차 원인.
+- **웹서버 keep-alive·타임아웃**: `httpd_config_t`에 `keep_alive_enable`(idle 10초·interval 5초·count 2) · `recv_wait_timeout 8` · `send_wait_timeout 10` · `lru_purge_enable` · `max_open_sockets 7`(유지, `CONFIG_LWIP_MAX_SOCKETS=16`)을 `web_httpd_tune()` 한 곳에 모았습니다. `/api/ota` 수신 루프는 `HTTPD_SOCK_ERR_TIMEOUT`을 연속 60회까지 계속 읽고, 실패 시 원인·받은 바이트를 SD 로그 `[OTA]`와 응답 JSON `detail`에 남깁니다.
+- **웹 폴링 가드**: `web/index.html` `/api/info` 폴링에 `infoInFlight` 중복 방지 + `AbortController` 6초 타임아웃을 넣고, `.bin` 업로드 중(`uploading`)에는 모든 자동 폴링·자동 조회를 멈춥니다.
+
+v0.9.9의 HTTPS 본문 4KB 청크·STT 폴백, v0.9.8 스피커 EQ·TTS 모델/성우·호출어 변형, v0.9.7 TTS 조각 미리받기·눈 테마 3종·자동 야간모드는 손대지 않았습니다.
+
 ## 고니봇 v0.9.9 — STT 대용량 WAV `write=-1`(16초 타임아웃) 근본 수정 · HTTPS 본문 4KB 청크 분할
 
 실물 v0.9.8 SD 로그에서 호출어 확인·명령 STT의 WAV 업로드가 OpenAI·Groq 양쪽 모두 `write=-1 (0/96044바이트)`로 실패해 "아리야" 호출이 전부 끝나지 않았습니다.

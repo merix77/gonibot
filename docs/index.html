@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.9.9</div>
+    <div class="tag" id="ver">v0.9.10</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,18 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.9.10 — Wi-Fi 모뎀 절전 해제(WIFI_PS_NONE) · 웹서버 keep-alive·타임아웃 · /api/info 폴링 가드</h2>
+    <ul>
+      <li><b>증상</b>: <code>gonibot.local</code> → <code>ERR_CONNECTION_ABORTED</code>, IP(<code>192.168.219.196</code>) 직접 접속은 흰 화면 멈춤, 재부팅 직후에도 HTML 껍데기만 뜨고 /api/info가 전부 <code>-</code>로 멈추고 <code>.bin</code> OTA 업로드가 끊겼습니다. 신호는 -43dB·배터리 65%로 양호했습니다.</li>
+      <li><b>1차 원인 · 수정</b>: <code>main/wifi_mgr.c</code>에 <code>esp_wifi_set_ps()</code> 호출이 없어 ESP-IDF 기본값 <code>WIFI_PS_MIN_MODEM</code>(DTIM 모뎀 슬립)이 켜져 있었습니다. 이제 <code>esp_wifi_start()</code> 직후 · <code>WIFI_MODE_APSTA</code> 전환 직후 · <code>IP_EVENT_STA_GOT_IP</code> 때마다 <code>esp_wifi_set_ps(WIFI_PS_NONE)</code>을 부르고 반환값을 ESP_LOG와 SD 로그 <code>[WIFI]</code>에 남깁니다.</li>
+      <li><b>2차 원인 · 수정</b>: httpd가 기본값(<code>max_open_sockets 7</code>·<code>recv/send 15초</code>·keep-alive 꺼짐)에 <code>/api/info</code> 폴링이 응답 지연 때 겹쳐 소켓을 말리던 것을, <code>web_httpd_tune()</code>에서 <code>keep_alive_enable</code>(idle 10초·interval 5초·count 2) · <code>recv_wait_timeout 8</code> · <code>send_wait_timeout 10</code> · <code>lru_purge_enable</code> · <code>max_open_sockets 7</code>(유지, <code>CONFIG_LWIP_MAX_SOCKETS=16</code>)로 조정했습니다.</li>
+      <li><b>OTA 안정화</b>: <code>/api/ota</code> 수신 루프(<code>ota_recv_and_write</code>)는 <code>HTTPD_SOCK_ERR_TIMEOUT</code>을 연속 60회까지 계속 읽고, 실패하면 원인·받은 바이트를 SD 로그 <code>[OTA]</code>와 응답 JSON <code>detail</code>에 남깁니다. 업로드 실패 응답의 원인과 상세를 웹 화면에 그대로 보여 줍니다.</li>
+      <li><b>웹 폴링 가드</b>: <code>web/index.html</code> <code>/api/info</code> 폴링에 <code>infoInFlight</code> 중복 방지 + <code>AbortController</code> 6초 타임아웃을 넣었고, <code>.bin</code> 업로드 중(<code>uploading</code>)에는 자동 폴링과 5·15·30초 주기 자동 조회를 모두 멈춥니다.</li>
+      <li><b>그대로인 것</b>: v0.9.9 HTTPS 본문 4KB 청크·STT 폴백, v0.9.8 스피커 EQ·TTS 모델/성우·호출어 변형, v0.9.7 TTS 조각 미리받기·눈 테마 3종·자동 야간모드·<code>sd_log</code>.</li>
     </ul>
   </div>
 
@@ -408,7 +420,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.9.9 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.9.10 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

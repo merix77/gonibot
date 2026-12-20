@@ -603,6 +603,11 @@
 const $ = s => document.querySelector(s);
 let info = {};
 let pollTimer = null;
+/* v0.9.10: /api/info 폴링 가드 상태 (refresh() 참고) */
+let infoInFlight = false;
+let infoPending = false;
+let infoAbort = null;
+let uploading = false;
 
 function setText(el, t){ if(el.textContent !== t) el.textContent = t; }
 function esc(s){
@@ -1088,14 +1093,36 @@ $('#btnMemClearAll').onclick = async () => {
   await memoryDelete({all: true}, '장기 기억을 모두 삭제했습니다.');
 };
 
+/* v0.9.10: /api/info 폴링 가드 — 응답이 늦어도 요청이 겹쳐 ESP32 소켓(7개)을 말리지 않게 한다.
+ *  · infoInFlight: 앞 요청이 아직 안 끝났으면 새 요청을 보내지 않는다(밀린 호출은 끝난 뒤 1회만)
+ *  · AbortController 6초 타임아웃: 멈춘 요청을 끊고 다음 주기에 다시 시도
+ *  · uploading: .bin 업로드 중에는 자동 폴링·자동 조회를 모두 건너뛴다 */
+const INFO_TIMEOUT_MS = 6000;
+
 async function refresh(){
+  if (uploading) return;
+  if (infoInFlight){ infoPending = true; return; }
+  infoInFlight = true;
+  const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  infoAbort = ac;
+  const timer = ac ? setTimeout(() => { try { ac.abort(); } catch(e){} }, INFO_TIMEOUT_MS) : null;
   try{
-    const r = await fetch('/api/info', {cache:'no-store'});
+    const r = await fetch('/api/info', {cache:'no-store', signal: ac ? ac.signal : undefined});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     renderInfo(await r.json());
-  }catch(e){ $('#sub').textContent = '연결 끊김'; }
+  }catch(e){
+    $('#sub').textContent = (e && e.name === 'AbortError') ? '응답 없음 (다시 시도 중…)' : '연결 끊김';
+  }finally{
+    if (timer) clearTimeout(timer);
+    if (infoAbort === ac) infoAbort = null;
+    infoInFlight = false;
+    if (infoPending && !uploading){ infoPending = false; refresh(); }
+  }
 }
-function startPoll(){ if(!pollTimer) pollTimer = setInterval(refresh, 800); }
+function startPoll(){ if(uploading) return; if(!pollTimer) pollTimer = setInterval(refresh, 800); }
 function stopPoll(){ if(pollTimer){ clearInterval(pollTimer); pollTimer = null; } }
+/* v0.9.10: OTA .bin 업로드 중에는 다른 자동 조회(5초·15초·30초 주기)도 멈춘다 */
+function guarded(fn){ return () => { if (!uploading) fn(); }; }
 
 // POST 요청을 보내고 {ok,error}를 확인해 화면에 결과를 남긴다 (디버깅용)
 async function postJson(url, msgEl, okText){
@@ -1174,6 +1201,10 @@ $('#fileInput').onchange = (e) => {
   const f = e.target.files[0];
   if (!f) return;
   if (!confirm(f.name + ' (' + Math.round(f.size/1024) + 'KB) 파일로 펌웨어를 덮어쓸까요?\n완료되면 자동으로 재부팅됩니다.')) return;
+  /* v0.9.10: 업로드 중에는 /api/info 폴링을 멈추고(uploading), 진행 중인 /api/info 요청도 끊는다 */
+  uploading = true;
+  stopPoll();
+  if (infoAbort){ try { infoAbort.abort(); } catch(e){} }
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/ota');
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');
@@ -1185,14 +1216,22 @@ $('#fileInput').onchange = (e) => {
     }
   };
   xhr.onload = () => {
-    if (xhr.status === 200){
+    uploading = false;
+    let j = null;
+    try { j = JSON.parse(xhr.responseText); } catch(e){}
+    if (xhr.status === 200 && (!j || j.ok !== false)){
       $('#upMsg').textContent = '기록 완료, 재부팅 중… (1~2분 뒤 다시 접속하세요)';
       $('#upBar').style.width = '100%';
     } else {
-      $('#upMsg').textContent = '실패: ' + xhr.responseText;
+      /* v0.9.10: 실패 응답의 원인(error)과 상세(detail: 받은 바이트·esp_err_t)를 그대로 보여 준다 */
+      const err = (j && j.error) ? j.error : ('HTTP ' + xhr.status);
+      const detail = (j && j.detail) ? ' — ' + j.detail : '';
+      $('#upMsg').textContent = '실패: ' + err + detail;
+      refresh();
     }
   };
-  xhr.onerror = () => { $('#upMsg').textContent = '업로드 실패 (연결 확인)'; };
+  xhr.onerror = () => { uploading = false; $('#upMsg').textContent = '업로드 실패 (연결 확인)'; refresh(); };
+  xhr.onabort = () => { uploading = false; refresh(); };
   xhr.send(f);
 };
 
@@ -1965,14 +2004,14 @@ loadTtsCache();
 loadSounds();
 loadArchiveDates();
 loadProfileState();
-setInterval(() => { if (!pollTimer) refresh(); }, 3000);
-setInterval(loadMemos, 5000);
-setInterval(loadMemories, 5000);
-setInterval(loadVmemos, 5000);
-setInterval(loadTtsCache, 15000);
-setInterval(loadSounds, 30000);
-setInterval(loadArchiveDates, 60000);
-setInterval(loadSecretsState, 30000);
+setInterval(() => { if (!uploading && !pollTimer) refresh(); }, 3000);
+setInterval(guarded(loadMemos), 5000);
+setInterval(guarded(loadMemories), 5000);
+setInterval(guarded(loadVmemos), 5000);
+setInterval(guarded(loadTtsCache), 15000);
+setInterval(guarded(loadSounds), 30000);
+setInterval(guarded(loadArchiveDates), 60000);
+setInterval(guarded(loadSecretsState), 30000);
 </script>
 </body>
 </html>
