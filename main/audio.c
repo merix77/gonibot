@@ -1,6 +1,7 @@
 /* 고니봇 오디오 — ES8311 스피커 + ES7210 마이크 (v0.4.0) */
 #include "audio.h"
 
+#include <errno.h> /* v0.9.12: HTTPS write/read 실패 직후 errno 기록 */
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1509,6 +1510,110 @@ bool audio_play_wav_file(const char *path)
     return ok;
 }
 
+/* ==== HTTP_READ_PURE_BEGIN ==== */
+/* v0.9.12: HTTPS 응답 본문 읽기 — HTTP_RX_CHUNK(4,096B) 상한으로 쪼개 읽고, 일시 상태(-ESP_ERR_HTTP_EAGAIN)는 다시 읽는다
+ *  (호스트 단위 시험용 순수 구간).
+ *  실기(v0.9.11, 2026-12-20 10:57~10:58, 집·가게 공통): audio_tts_wav_buffer()가 2.5MB 버퍼를 통째로
+ *  esp_http_client_read(cli, dst+got, cap-got)에 넘겼더니 3,327B·12,927B·38,972B·54,187B처럼 응답 중간에서
+ *  "TTS 응답 수신 실패"가 났다. ESP-IDF 5.5.5 esp_http_client_read()는 len이 찰 때까지
+ *  esp_transport_read(최대 buffer_size_rx=4,096B)를 안에서 반복하는데, TLS 레코드가 TCP 조각 여러 개로 나뉘어
+ *  도착하면 poll_read가 readable로 본 뒤 mbedtls_net_recv()가 EAGAIN → MBEDTLS_ERR_SSL_WANT_READ →
+ *  transport_ssl.c가 ERR_TCP_TRANSPORT_CONNECTION_TIMEOUT(0)으로 바꾸고, esp_http_client_read()는
+ *    - 이번 호출에서 이미 읽은 바이트(ridx)>0  → ridx만 반환 (부분 읽기, r>0)
+ *    - ridx==0                                 → -ESP_ERR_HTTP_EAGAIN(-0x7007) 반환
+ *  한다. v0.9.11은 r<0을 전부 치명 오류로 보고 중단했으므로 이 일시 상태에서 응답을 버렸다.
+ *  - r == -ESP_ERR_HTTP_EAGAIN: 일시 상태 — 같은 연결로 HTTP_RX_EAGAIN_RETRY_MAX회까지 다시 읽는다(무한 루프 금지).
+ *  - r < 0 (그 밖): 실패 — r·errno·complete_data_received를 남기고 중단.
+ *  - r == 0: 본문 끝.
+ *  - got == cap: 버퍼 상한 도달(잘렸을 수 있음 — 호출자가 경고).
+ *  cap이 2.5MB라도 esp_http_client_read()에는 HTTP_RX_CHUNK(4,096B)만 넘긴다. */
+#define HTTP_RX_CHUNK 4096
+#define HTTP_RX_EAGAIN_RETRY_MAX 2
+
+typedef struct {
+    int r;          /* 마지막 esp_http_client_read() 반환값 */
+    int err;        /* 실패 때 errno */
+    bool complete;  /* esp_http_client_is_complete_data_received() */
+    bool failed;    /* r < 0 으로 실패 */
+    bool capped;    /* cap 에 닿아 읽기를 멈춤 */
+    bool cancelled; /* cancel_fn 이 참을 돌려줘 멈춤 */
+} http_read_info_t;
+
+typedef bool (*http_read_cancel_fn)(void *ctx);
+
+static bool http_read_body(esp_http_client_handle_t cli, uint8_t *dst, size_t cap, size_t *got_out,
+                           http_read_info_t *info, http_read_cancel_fn cancel_fn, void *cancel_ctx)
+{
+    size_t got = 0;
+    int eagain_n = 0;
+    http_read_info_t inf;
+    memset(&inf, 0, sizeof(inf));
+    bool ok = true;
+    if (dst == NULL || cap == 0 || cli == NULL) {
+        ok = false;
+        inf.r = ESP_FAIL;
+        inf.failed = true;
+    }
+    while (ok && got < cap) {
+        if (cancel_fn != NULL && cancel_fn(cancel_ctx)) {
+            inf.cancelled = true;
+            ok = false;
+            break;
+        }
+        const size_t remain = cap - got;
+        const int want = (remain > (size_t)HTTP_RX_CHUNK) ? HTTP_RX_CHUNK : (int)remain;
+        errno = 0;
+        const int r = esp_http_client_read(cli, (char *)(dst + got), want);
+        inf.r = r;
+        if (r < 0) {
+            inf.err = errno;
+            if (r == -ESP_ERR_HTTP_EAGAIN && eagain_n < HTTP_RX_EAGAIN_RETRY_MAX) {
+                eagain_n++; /* 일시 상태 — 같은 연결로 다시 읽는다 */
+                continue;
+            }
+            inf.failed = true;
+            ok = false;
+            break;
+        }
+        if (r == 0) {
+            break; /* 본문 끝 */
+        }
+        eagain_n = 0; /* 진행했으니 EAGAIN 연속 횟수 초기화 */
+        got += (size_t)r;
+    }
+    if (ok && got >= cap) {
+        inf.capped = true;
+    }
+    if (cli != NULL) {
+        inf.complete = esp_http_client_is_complete_data_received(cli);
+    }
+    if (got_out != NULL) {
+        *got_out = got;
+    }
+    if (info != NULL) {
+        *info = inf;
+    }
+    return ok;
+}
+/* ==== HTTP_READ_PURE_END ==== */
+
+/* v0.9.12: 응답 헤더 읽기 — -ESP_ERR_HTTP_EAGAIN(일시 상태)이면 최대 HTTP_HDR_EAGAIN_RETRY_MAX회 다시 읽는다.
+ *  실기 v0.9.11 10:57:56 [TTS] "HTTP FAIL -1 — 2827ms": esp_http_client_fetch_headers()가 헤더를 다 받기 전에
+ *  일시 상태(-ESP_ERR_HTTP_EAGAIN)로 돌아오면 status_code는 -1로 남는데, 반환값을 버리고 HTTP -1 실패로 처리했다.
+ *  esp_http_client_fetch_headers()는 파서 상태를 들고 있으므로 같은 연결로 다시 부르면 이어서 읽는다. */
+#define HTTP_HDR_EAGAIN_RETRY_MAX 2
+static int64_t http_fetch_headers_retry(esp_http_client_handle_t cli)
+{
+    int64_t r = 0;
+    for (int i = 0; i <= HTTP_HDR_EAGAIN_RETRY_MAX; i++) {
+        r = esp_http_client_fetch_headers(cli);
+        if (r != -(int64_t)ESP_ERR_HTTP_EAGAIN) {
+            break;
+        }
+    }
+    return r;
+}
+
 static esp_http_client_handle_t http_get_open(const char *url, int timeout_ms)
 {
     if (url == NULL ||
@@ -1535,7 +1640,7 @@ static esp_http_client_handle_t http_get_open(const char *url, int timeout_ms)
         esp_http_client_cleanup(cli);
         return NULL;
     }
-    esp_http_client_fetch_headers(cli);
+    (void)http_fetch_headers_retry(cli);
     const int status = esp_http_client_get_status_code(cli);
     if (status != 200) {
         set_err("오디오 응답 HTTP %d", status);
@@ -1562,21 +1667,14 @@ bool audio_play_wav_url(const char *url, int timeout_ms)
         return false;
     }
     size_t got = 0;
-    bool ok = true;
-    while (got < AUDIO_WAV_BUF_MAX) {
-        const int r = esp_http_client_read(cli, (char *)(buf + got), (int)(AUDIO_WAV_BUF_MAX - got));
-        if (r < 0) {
-            set_err("오디오 응답 수신 실패");
-            ok = false;
-            break;
-        }
-        if (r == 0) {
-            break;
-        }
-        got += (size_t)r;
-    }
+    http_read_info_t rinf;
+    /* v0.9.12: 2.5MB 통읽기 → HTTP_RX_CHUNK(4,096B) 상한 조각 읽기(순수 함수 http_read_body, EAGAIN 일시 상태 재시도) */
+    bool ok = http_read_body(cli, buf, AUDIO_WAV_BUF_MAX, &got, &rinf, NULL, NULL);
     esp_http_client_close(cli);
     esp_http_client_cleanup(cli);
+    if (!ok) {
+        set_err("오디오 응답 수신 실패 (r=%d errno=%d complete=%d)", rinf.r, rinf.err, rinf.complete ? 1 : 0);
+    }
     if (ok && (got < 64 || memcmp(buf, "RIFF", 4) != 0)) {
         set_err("오디오 응답이 WAV가 아닙니다");
         ok = false;
@@ -1597,31 +1695,44 @@ bool audio_play_wav_url(const char *url, int timeout_ms)
 
 /* ==== HTTP_WRITE_PURE_BEGIN ==== */
 /* v0.9.8: 배열 전체를 보내고, 실패하면 몇 바이트까지 썼는지·마지막 write 반환값을 돌려준다 (진단용)
- * v0.9.9: 한 번에 HTTP_TX_CHUNK(4,096B)를 넘겨 보내지 않는다.
+ * v0.9.9: 한 번에 HTTP_TX_CHUNK 조각을 넘겨 보내지 않는다.
  *  v0.9.8 실기 로그: 19,244~96,044B WAV를 esp_http_client_write() 한 번에 넘겼더니
  *  OpenAI·Groq 양쪽 모두 ~16초 뒤 write=-1(0/N바이트)로 실패했다.
  *  ESP-IDF의 esp_http_client_write()는 내부에서 esp_transport_write(TLS)로 넘긴 길이를
- *  다 쓸 때까지 안에서 루프를 돌며, esp_mbedtls_write()가 TLS 레코드(MBEDTLS_SSL_OUT_CONTENT_LEN 4,096B)를
- *  한 호출에 몰아 내보낸다. 4KB 조각으로 나눠 부르면 한 번에 TLS 레코드 하나·lwIP TCP_SND_BUF(약 5.7KB)
- *  이내로 끝나 커넥션 리셋(ESP-IDF 이슈 #17675 / Arduino-ESP32 PR #11865와 같은 증상)을 피한다.
+ *  다 쓸 때까지 안에서 루프를 돌며, esp_mbedtls_write()가 TLS 레코드를 한 호출에 몰아 내보낸다.
+ * v0.9.12: 4,096B → 1,024B(HTTP_TX_CHUNK). 실기 v0.9.9~0.9.11에서 4,096B 조각은 1조각(4096/41644)이나
+ *  몇 조각만 나가고 다음 조각에서 ~16초 뒤 write=-1/-80으로 막혔다. ESP-IDF 기본 lwIP TCP_SND_BUF_DEFAULT는
+ *  5,760B(4×MSS)인데 요청 머리말(~500B) + 4,096B TLS 레코드(MBEDTLS_SSL_OUT_CONTENT_LEN 기본 4,096)가
+ *  버퍼를 거의 채워 두 번째 레코드가 버퍼가 빌 때까지(또는 연결 오류까지) 막힌다. 1,024B 조각은 TLS 레코드
+ *  하나(~1,053B)와 lwIP MSS(1,460B)보다 작아 송신 버퍼·재전송에 여유를 남긴다.
  *  이 함수는 STT multipart·TTS·채팅·ntfy 등 모든 HTTPS POST가 함께 쓴다.
  *  조각 루프는 스택 배열 없이 포인터 산술만 쓴다(voice 태스크 10KB 스택 보호). */
-#define HTTP_TX_CHUNK 4096
-static bool http_write_all_ex(esp_http_client_handle_t cli, const char *data, int len, int *sent_out, int *last_w_out)
+#define HTTP_TX_CHUNK 1024
+/* v0.9.12: esp_http_client_write() 직후의 errno를 sent_out/last_w_out과 함께 돌려주는 확장판.
+ *  STT·TTS 실패 사유에 errno=%d를 덧붙인다. */
+static bool http_write_all_ex2(esp_http_client_handle_t cli, const char *data, int len, int *sent_out, int *last_w_out,
+                               int *errno_out)
 {
     int sent = 0;
     int last_w = 0;
+    int last_errno = 0;
     while (sent < len) {
         const int remain = len - sent;
         const int chunk = (remain > HTTP_TX_CHUNK) ? HTTP_TX_CHUNK : remain;
+        errno = 0;
         const int w = esp_http_client_write(cli, data + sent, chunk);
+        const int w_errno = errno; /* v0.9.12: write 직후 errno 캡처 (다른 호출이 덮기 전) */
         last_w = w;
         if (w <= 0) {
+            last_errno = w_errno;
             if (sent_out != NULL) {
                 *sent_out = sent;
             }
             if (last_w_out != NULL) {
                 *last_w_out = last_w;
+            }
+            if (errno_out != NULL) {
+                *errno_out = last_errno;
             }
             return false;
         }
@@ -1633,7 +1744,16 @@ static bool http_write_all_ex(esp_http_client_handle_t cli, const char *data, in
     if (last_w_out != NULL) {
         *last_w_out = last_w;
     }
+    if (errno_out != NULL) {
+        *errno_out = last_errno;
+    }
     return true;
+}
+
+/* 기존 5인자 호환 (errno 없이) — http_write_all()이 그대로 쓴다 */
+static bool http_write_all_ex(esp_http_client_handle_t cli, const char *data, int len, int *sent_out, int *last_w_out)
+{
+    return http_write_all_ex2(cli, data, len, sent_out, last_w_out, NULL);
 }
 /* ==== HTTP_WRITE_PURE_END ==== */
 
@@ -1800,21 +1920,28 @@ static esp_http_client_handle_t tts_http_open_buf(const char *text, char *body, 
         esp_http_client_cleanup(cli);
         return NULL;
     }
-    if (!http_write_all(cli, body, body_len)) {
-        set_err("OpenAI TTS 요청 전송 실패");
+    int tts_w = 0, tts_werr = 0;
+    if (!http_write_all_ex2(cli, body, body_len, NULL, &tts_w, &tts_werr)) {
+        /* v0.9.12: write 반환값·errno까지 사유에 남긴다 ([TTS] HTTP FAIL 전송 … — OpenAI TTS 요청 전송 실패 (write=-1 errno=11)) */
+        set_err("OpenAI TTS 요청 전송 실패 (write=%d errno=%d)", tts_w, tts_werr);
         sd_log("TTS", "HTTP FAIL 전송 — %s (%dB, %dms)", audio_last_error(), body_len, tts_ms_since(t_http));
         esp_http_client_close(cli);
         esp_http_client_cleanup(cli);
         return NULL;
     }
-    esp_http_client_fetch_headers(cli);
+    const int64_t hdr_r = http_fetch_headers_retry(cli);
     const int status = esp_http_client_get_status_code(cli);
     if (status != 200) {
         char ebuf[256] = {0};
-        const int r = esp_http_client_read(cli, ebuf, (int)sizeof(ebuf) - 1);
-        if (r > 0) {
-            ebuf[r] = '\0';
-            ESP_LOGW(TAG, "TTS 오류 응답: %.200s", ebuf);
+        if (status <= 0) {
+            /* v0.9.12: 헤더 수신 실패(-ESP_ERR_HTTP_EAGAIN 재시도 소진·연결 오류) — r과 errno를 로그에 남긴다 */
+            snprintf(ebuf, sizeof(ebuf), "헤더 수신 실패 r=%lld errno=%d", (long long)hdr_r, errno);
+        } else {
+            const int r = esp_http_client_read(cli, ebuf, (int)sizeof(ebuf) - 1);
+            if (r > 0) {
+                ebuf[r] = '\0';
+                ESP_LOGW(TAG, "TTS 오류 응답: %.200s", ebuf);
+            }
         }
         set_err("OpenAI TTS 실패: HTTP %d", status);
         sd_log("TTS", "HTTP FAIL %d — %dms %.120s", status, tts_ms_since(t_http), ebuf);
@@ -2058,6 +2185,13 @@ static size_t tts_chunk_next(const char *src, size_t *pos, char *out, size_t out
 
 /* ---------- 두 번째 조각 미리받기 (ttspair 태스크) ---------- */
 
+/* v0.9.12: 미리받기 읽기 취소 확인 — 4,096B 조각 읽기 사이마다 s_pair_cancel·play_abort를 본다(v0.9.7 취소 동작 유지) */
+static bool tts_pair_read_cancelled(void *ctx)
+{
+    (void)ctx;
+    return s_pair_cancel || play_abort();
+}
+
 static void tts_pair_task(void *arg)
 {
     (void)arg;
@@ -2078,26 +2212,19 @@ static void tts_pair_task(void *arg)
             snprintf(reason, sizeof(reason), "HTTP 열기 실패: %.40s", audio_last_error());
         } else {
             size_t got = 0;
-            ok = true;
-            while (got < TTS_PAIR_BUF_MAX) {
-                if (s_pair_cancel || play_abort()) {
-                    ok = false;
-                    snprintf(reason, sizeof(reason), "취소");
-                    break;
-                }
-                const int r = esp_http_client_read(cli, (char *)(s_pair_buf + got), (int)(TTS_PAIR_BUF_MAX - got));
-                if (r < 0) {
-                    ok = false;
-                    snprintf(reason, sizeof(reason), "HTTP 수신 오류");
-                    break;
-                }
-                if (r == 0) {
-                    break;
-                }
-                got += (size_t)r;
-            }
+            http_read_info_t inf;
+            /* v0.9.12: 1.5MB 통읽기 → HTTP_RX_CHUNK(4,096B) 상한 조각 읽기(일시 상태 -ESP_ERR_HTTP_EAGAIN 재시도) */
+            ok = http_read_body(cli, s_pair_buf, TTS_PAIR_BUF_MAX, &got, &inf, tts_pair_read_cancelled, NULL);
             esp_http_client_close(cli);
             esp_http_client_cleanup(cli);
+            if (!ok) {
+                if (inf.cancelled) {
+                    snprintf(reason, sizeof(reason), "취소");
+                } else {
+                    snprintf(reason, sizeof(reason), "HTTP 수신 오류(r=%d errno=%d complete=%d)", inf.r, inf.err,
+                             inf.complete ? 1 : 0);
+                }
+            }
             if (ok && got >= TTS_PAIR_BUF_MAX) {
                 /* v0.9.7: 버퍼가 꽉 차면 잘린 WAV를 정상으로 넘기지 않는다 → 순차 재생(2.5MB)으로 폴백 */
                 ok = false;
@@ -2538,7 +2665,11 @@ bool audio_tts_speak_pair(const char *first, const char *second)
 /* ==== TTS_PAIR_END ==== */
 
 /* v0.4.8: TTS WAV를 재생하지 않고 메모리로 받는다 ("네, 말씀하세요!" 캐시용).
- * 성공하면 true, *out_len에 받은 바이트 수. */
+ * 성공하면 true, *out_len에 받은 바이트 수.
+ * v0.9.12: 본문을 HTTP_RX_CHUNK(4,096B) 상한으로 쪼개 읽고(http_read_body — -ESP_ERR_HTTP_EAGAIN 일시 상태는 재시도),
+ *  수신 실패(r<0)면 150ms 뒤 1회만 다시 시도한다(TTS_RX_ATTEMPTS 2, 무한 루프 금지).
+ *  2회 모두 실패하면 [TTS] 수신 FAIL 로그에 r·errno·complete_data_received를 남긴다. */
+#define TTS_RX_ATTEMPTS 2
 bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *out_len)
 {
     const int64_t t_buf = esp_timer_get_time(); /* v0.9.11: [TTS] 수신 시간 로그용 */
@@ -2550,39 +2681,45 @@ bool audio_tts_wav_buffer(const char *text, uint8_t *dst, size_t cap, size_t *ou
         sd_log("TTS", "수신 FAIL — %s", audio_last_error());
         return false;
     }
-    esp_http_client_handle_t cli = tts_http_open(text);
-    if (cli == NULL) {
-        return false; /* 원인은 tts_http_open_buf가 [TTS] HTTP FAIL …로 남겼다 */
-    }
-    size_t got = 0;
-    bool ok = true;
-    while (got < cap) {
-        const int r = esp_http_client_read(cli, (char *)(dst + got), (int)(cap - got));
-        if (r < 0) {
-            set_err("TTS 응답 수신 실패");
-            ok = false;
-            break;
+    for (int attempt = 0; attempt < TTS_RX_ATTEMPTS; attempt++) {
+        if (attempt > 0) {
+            vTaskDelay(pdMS_TO_TICKS(150)); /* 짧은 텀 뒤 1회 재시도 */
         }
-        if (r == 0) {
-            break;
+        esp_http_client_handle_t cli = tts_http_open(text);
+        if (cli == NULL) {
+            return false; /* 원인은 tts_http_open_buf가 [TTS] HTTP FAIL …로 남겼다 */
         }
-        got += (size_t)r;
-    }
-    esp_http_client_close(cli);
-    esp_http_client_cleanup(cli);
-    if (ok && (got < 64 || memcmp(dst, "RIFF", 4) != 0)) {
-        set_err("TTS 응답이 WAV가 아닙니다");
-        ok = false;
-    }
-    if (ok) {
-        if (out_len != NULL) {
-            *out_len = got;
+        size_t got = 0;
+        http_read_info_t inf;
+        const bool read_ok = http_read_body(cli, dst, cap, &got, &inf, NULL, NULL);
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        if (read_ok && (got < 64 || memcmp(dst, "RIFF", 4) != 0)) {
+            set_err("TTS 응답이 WAV가 아닙니다");
+            sd_log("TTS", "수신 FAIL — %s (r=%d errno=%d complete=%d, %uB, %dms)", audio_last_error(), inf.r, inf.err,
+                   inf.complete ? 1 : 0, (unsigned)got, tts_ms_since(t_buf));
+            return false;
         }
-        sd_log("TTS", "수신 OK %uKB %dms", (unsigned)(got / 1024), tts_ms_since(t_buf));
-    } else {
-        sd_log("TTS", "수신 FAIL — %s (%uB, %dms)", audio_last_error(), (unsigned)got, tts_ms_since(t_buf));
+        if (read_ok) {
+            if (out_len != NULL) {
+                *out_len = got;
+            }
+            sd_log("TTS", "수신 OK %uKB %dms", (unsigned)(got / 1024), tts_ms_since(t_buf));
+            return true;
+        }
+        /* r<0 수신 실패 — 마지막 시도가 아니면 1회 재시도 */
+        set_err("TTS 응답 수신 실패");
+        if (attempt + 1 < TTS_RX_ATTEMPTS) {
+            sd_log("TTS", "수신 재시도 — %s (r=%d errno=%d complete=%d, %uB, %dms)", audio_last_error(), inf.r, inf.err,
+                   inf.complete ? 1 : 0, (unsigned)got, tts_ms_since(t_buf));
+            continue;
+        }
+        set_err("TTS 응답 수신 실패 (2회 시도)");
+        sd_log("TTS", "수신 FAIL — %s (r=%d errno=%d complete=%d, %uB, %dms)", audio_last_error(), inf.r, inf.err,
+               inf.complete ? 1 : 0, (unsigned)got, tts_ms_since(t_buf));
+        return false;
     }
-    return ok;
+    return false;
 }
 
 /* ---------- OpenAI gpt-transcribe / Groq whisper-large-v3-turbo STT (WAV → 텍스트) ---------- */
@@ -2726,55 +2863,65 @@ static bool stt_http_once(bool groq, const uint8_t *wav, size_t len, char *text_
         goto done;
     }
     {
-        int prefix_sent = 0, prefix_w = 0;
-        if (!http_write_all_ex(cli, prefix, prefix_len, &prefix_sent, &prefix_w)) {
+        int prefix_sent = 0, prefix_w = 0, prefix_errno = 0;
+        if (!http_write_all_ex2(cli, prefix, prefix_len, &prefix_sent, &prefix_w, &prefix_errno)) {
             if (err_out != NULL) {
-                snprintf(err_out, err_len, "요청 머리 전송 실패 (%d/%d바이트, write=%d)", prefix_sent, prefix_len,
-                         prefix_w);
+                snprintf(err_out, err_len, "요청 머리 전송 실패 (%d/%d바이트, write=%d) errno=%d", prefix_sent, prefix_len,
+                         prefix_w, prefix_errno);
             }
             goto done;
         }
     }
-    if (!http_write_all_ex(cli, (const char *)wav, (int)len, &wav_sent, &wav_w)) {
-        /* v0.9.8: 서버가 먼저 응답(예: 401 키 오류·413 크기 초과)하고 연결을 닫았을 수 있으니 상태 코드를 한 번 읽어 본다 */
-        esp_http_client_fetch_headers(cli);
-        status = esp_http_client_get_status_code(cli);
-        if (err_out != NULL) {
-            if (status > 0) {
-                snprintf(err_out, err_len, "음성 전송 실패 (%d/%d바이트, write=%d, 서버 HTTP %d)", wav_sent, (int)len,
-                         wav_w, status);
-            } else {
-                snprintf(err_out, err_len, "음성 전송 실패 (%d/%d바이트, write=%d)", wav_sent, (int)len, wav_w);
-            }
-            /* v0.9.11: mbedTLS 오류 코드 이름을 덧붙인다 — write=-80 = NET_CONN_RESET(상대가 연결을 끊음), -1 = TIMEOUT/ESP_FAIL */
-            if (wav_w < 0) {
-                const size_t n = strlen(err_out);
-                if (n + 2 < err_len) {
-                    snprintf(err_out + n, err_len - n, " [%s]", stt_write_err_name(wav_w));
+    {
+        int wav_errno = 0;
+        if (!http_write_all_ex2(cli, (const char *)wav, (int)len, &wav_sent, &wav_w, &wav_errno)) {
+            /* v0.9.8: 서버가 먼저 응답(예: 401 키 오류·413 크기 초과)하고 연결을 닫았을 수 있으니 상태 코드를 한 번 읽어 본다 */
+            esp_http_client_fetch_headers(cli);
+            status = esp_http_client_get_status_code(cli);
+            if (err_out != NULL) {
+                if (status > 0) {
+                    snprintf(err_out, err_len, "음성 전송 실패 (%d/%d바이트, write=%d, 서버 HTTP %d)", wav_sent, (int)len,
+                             wav_w, status);
+                } else {
+                    snprintf(err_out, err_len, "음성 전송 실패 (%d/%d바이트, write=%d)", wav_sent, (int)len, wav_w);
+                }
+                /* v0.9.12: esp_http_client_write() 직후 캡처한 errno (예: errno=11 EAGAIN, 104 ECONNRESET) */
+                {
+                    const size_t e = strlen(err_out);
+                    if (e + 2 < err_len) {
+                        snprintf(err_out + e, err_len - e, " errno=%d", wav_errno);
+                    }
+                }
+                /* v0.9.11: mbedTLS 오류 코드 이름을 덧붙인다 — write=-80 = NET_CONN_RESET(상대가 연결을 끊음), -1 = TIMEOUT/ESP_FAIL */
+                if (wav_w < 0) {
+                    const size_t n = strlen(err_out);
+                    if (n + 2 < err_len) {
+                        snprintf(err_out + n, err_len - n, " [%s]", stt_write_err_name(wav_w));
+                    }
                 }
             }
+            goto done;
         }
-        goto done;
     }
     {
-        int suffix_sent = 0, suffix_w = 0;
-        if (!http_write_all_ex(cli, suffix, suffix_len, &suffix_sent, &suffix_w)) {
+        int suffix_sent = 0, suffix_w = 0, suffix_errno = 0;
+        if (!http_write_all_ex2(cli, suffix, suffix_len, &suffix_sent, &suffix_w, &suffix_errno)) {
             if (err_out != NULL) {
-                snprintf(err_out, err_len, "요청 마무리 전송 실패 (%d/%d바이트, write=%d)", suffix_sent, suffix_len,
-                         suffix_w);
+                snprintf(err_out, err_len, "요청 마무리 전송 실패 (%d/%d바이트, write=%d) errno=%d", suffix_sent, suffix_len,
+                         suffix_w, suffix_errno);
             }
             goto done;
         }
     }
 
-    esp_http_client_fetch_headers(cli);
+    (void)http_fetch_headers_retry(cli);
     status = esp_http_client_get_status_code(cli);
-    while (got < STT_RESP_MAX - 1) {
-        const int r = esp_http_client_read(cli, resp + got, STT_RESP_MAX - 1 - got);
-        if (r <= 0) {
-            break;
-        }
-        got += r;
+    {
+        /* v0.9.12: 응답 본문도 HTTP_RX_CHUNK(4,096B) 상한 조각 읽기 — -ESP_ERR_HTTP_EAGAIN 일시 상태에 끊기지 않는다 */
+        size_t rgot = 0;
+        http_read_info_t rinf;
+        (void)http_read_body(cli, (uint8_t *)resp, (size_t)(STT_RESP_MAX - 1), &rgot, &rinf, NULL, NULL);
+        got = (int)rgot;
     }
     resp[got] = '\0';
 
@@ -3206,19 +3353,17 @@ static bool chat_http_call_to(const char *url, const char *key, bool xgoog, cons
         }
         goto done;
     }
-    esp_http_client_fetch_headers(cli);
+    (void)http_fetch_headers_retry(cli);
     {
         const int status = esp_http_client_get_status_code(cli);
         if (status_out != NULL) {
             *status_out = status;
         }
-        int got = 0;
-        while (got < resp_cap - 1) {
-            const int r = esp_http_client_read(cli, resp + got, resp_cap - 1 - got);
-            if (r <= 0) {
-                break;
-            }
-            got += r;
+        size_t got = 0;
+        http_read_info_t inf;
+        /* v0.9.12: 응답 본문도 HTTP_RX_CHUNK(4,096B) 상한 조각 읽기 — -ESP_ERR_HTTP_EAGAIN 일시 상태에 끊기지 않는다 */
+        if (resp_cap > 1) {
+            (void)http_read_body(cli, (uint8_t *)resp, (size_t)(resp_cap - 1), &got, &inf, NULL, NULL);
         }
         resp[got] = '\0';
     }

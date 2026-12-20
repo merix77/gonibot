@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.9.11</div>
+    <div class="tag" id="ver">v0.9.12</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.9.12 — TTS 응답 HTTP_RX_CHUNK 4096 조각 읽기·-ESP_ERR_HTTP_EAGAIN 재시도 · STT 전송 HTTP_TX_CHUNK 1024·errno 로그</h2>
+    <ul>
+      <li><b>배경</b>: 실물 v0.9.11 SD 로그(2026-12-20 10:33~10:58, 집·가게 공통)에서 ① TTS 응답이 <code>3,327B</code>·<code>12,927B</code>·<code>38,972B</code>·<code>54,187B</code>처럼 중간에서 <code>TTS 응답 수신 실패</code>로 끊기고(<code>[TTS] 수신 FAIL</code> 5회 중 성공은 <code>76KB</code> 1회) ② STT 전송이 <code>4096/N바이트, write=-1</code>로 약 16초 만에 실패하는 일이 반복됐습니다.</li>
+      <li><b>TTS 응답 읽기</b>: <code>main/audio.c</code> <code>audio_tts_wav_buffer()</code>가 2.5MB 버퍼를 통째로 <code>esp_http_client_read()</code>에 넘기던 것을 순수 함수 <code>http_read_body()</code>(<code>HTTP_READ_PURE</code>)로 분리해 <b><code>HTTP_RX_CHUNK 4096</code> 상한 조각</b>으로만 읽습니다. ESP-IDF 5.5.5 <code>esp_http_client_read()</code>는 TLS 레코드가 TCP 조각으로 나뉘어 도착하면 <code>-ESP_ERR_HTTP_EAGAIN</code>(-0x7007)을 돌려주는데, 이제 같은 연결로 최대 2회 다시 읽고 그래도 실패하면 <code>[TTS] 수신 FAIL — … (r=%d errno=%d complete=%d, %uB, %dms)</code>로 <b>r·errno·complete_data_received</b>를 남깁니다. 수신 실패(r&lt;0)면 150ms 뒤 <b>1회만</b> 자동 재시도(<code>TTS_RX_ATTEMPTS 2</code>)합니다.</li>
+      <li><b>HTTPS 전송</b>: <code>HTTP_TX_CHUNK</code> 4096 → <b>1024</b>(lwIP 기본 <code>TCP_SND_BUF_DEFAULT</code> 5,760B에 요청 머리말+4,096B TLS 레코드가 거의 차던 문제). <code>http_write_all_ex2()</code>가 <code>esp_http_client_write()</code> 직후의 <b><code>errno</code>를 캡처</b>해 STT·TTS 실패 사유에 <code>errno=%d</code>를 덧붙입니다 — <code>음성 전송 실패 (n/N바이트, write=-1) errno=11 [TIMEOUT/ESP_FAIL]</code> · <code>OpenAI TTS 요청 전송 실패 (write=-1 errno=11)</code>.</li>
+      <li><b>헤더·다른 응답 읽기</b>: <code>esp_http_client_fetch_headers()</code>의 <code>-ESP_ERR_HTTP_EAGAIN</code> 재시도(<code>http_fetch_headers_retry</code>, <code>HTTP FAIL -1 … 헤더 수신 실패 r=… errno=…</code>)와 <code>tts_pair_task</code>·<code>audio_play_wav_url</code>·<code>chat_http_call_to</code>·<code>stt_http_once</code>의 <code>esp_http_client_read</code>도 모두 <code>http_read_body()</code>로 통일했습니다(미리받기 취소는 <code>tts_pair_read_cancelled</code> 콜백으로 유지).</li>
+      <li><b>그대로인 것</b>: v0.9.11 <code>[TTS]</code> SD 로그·테스트 멘트 즉시 재생·Groq 429 60분 쿨다운, v0.9.10 Wi-Fi 절전 해제·httpd keep-alive·폴링 가드, v0.9.9 STT 폴백, v0.9.8 스피커 EQ·TTS 모델/성우, v0.9.7 TTS 조각 미리받기·눈 테마 3종·자동 야간모드.</li>
     </ul>
   </div>
 
@@ -432,7 +443,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.9.11 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.9.12 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

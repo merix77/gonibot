@@ -1,3 +1,43 @@
+## 고니봇 v0.9.12 — TTS 응답 `HTTP_RX_CHUNK 4096` 조각 읽기·`-ESP_ERR_HTTP_EAGAIN` 재시도 · STT 전송 `HTTP_TX_CHUNK` 1024·`errno=%d` 로그
+
+실물 v0.9.11 SD 로그(2026-12-20 10:33~10:58, 집 `U+NetDA33`·가게 `KT_GiGA_8D24` 공통)에서 두 가지 네트워크/전송 버그가 드러났습니다 — ① TTS 응답이 `3,327B`·`12,927B`·`38,972B`·`54,187B`처럼 중간에서 `TTS 응답 수신 실패`로 끊기고(`10:57:23~10:58:05` `[TTS] 수신 FAIL` 5회 중 성공은 `76KB` 1회뿐) ② STT 전송이 `4096/N바이트, write=-1`로 약 16초 만에 실패(10:27~10:56 수십 차례, `write=-80` 포함)한 것입니다. 둘 다 **응답/요청을 한 번에 통째로 읽고 쓰던 것**이 뿌리였습니다.
+
+- **TTS 응답 읽기 — `HTTP_RX_CHUNK 4096` · EAGAIN 일시 상태 재시도 · 1회 재시도**: `main/audio.c`의 `audio_tts_wav_buffer()`가 2.5MB 버퍼를 통째로 `esp_http_client_read(cli, dst+got, cap-got)`에 넘기던 것을, **순수 함수 `http_read_body()`(`HTTP_READ_PURE`)**로 분리해 `HTTP_RX_CHUNK(4,096B)` 상한 조각으로만 읽습니다. ESP-IDF 5.5.5 `esp_http_client_read()`는 요청 길이가 찰 때까지 안에서 `esp_transport_read`를 반복하는데, **TLS 레코드가 TCP 조각 여러 개로 나뉘어 도착하면 `mbedtls_net_recv()` EAGAIN → `MBEDTLS_ERR_SSL_WANT_READ` → `ERR_TCP_TRANSPORT_CONNECTION_TIMEOUT(0)`으로 바뀌어 `-ESP_ERR_HTTP_EAGAIN`(-0x7007)을 돌려줍니다.** v0.9.11은 `r<0`을 전부 치명 오류로 보고 중단했지만, 이제 EAGAIN은 같은 연결로 최대 `HTTP_RX_EAGAIN_RETRY_MAX`(2)회 다시 읽고, 그래도 실패하면 `[TTS] 수신 FAIL — … (r=%d errno=%d complete=%d, %uB, %dms)`로 **정확한 r·errno·`esp_http_client_is_complete_data_received()`**를 남깁니다. 수신 실패(r<0)면 150ms 뒤 **1회만** 자동 재시도(`TTS_RX_ATTEMPTS 2`, 무한 루프 금지)하고, 2회 모두 실패하면 `수신 FAIL`을 남깁니다.
+- **HTTPS 전송 — `HTTP_TX_CHUNK` 4096 → 1024 · `errno=%d` 로그**: `http_write_all_ex2()`가 조각을 **1,024B**(lwIP MSS 1,460B·mbedTLS 레코드보다 작게)로 보내고, `esp_http_client_write()` **직후의 `errno`를 캡처**해 STT 실패 사유(`음성 전송 실패 (n/N바이트, write=-1) errno=11 [TIMEOUT/ESP_FAIL]`)와 TTS 요청 전송 실패(`OpenAI TTS 요청 전송 실패 (write=%d errno=%d)`)에 남깁니다. ESP-IDF 기본 lwIP `TCP_SND_BUF_DEFAULT` 5,760B에 요청 머리말(~500B)+4,096B TLS 레코드(`MBEDTLS_SSL_OUT_CONTENT_LEN` 4,096)가 거의 차 두 번째 레코드부터 막히던 것이 `4096/N` 패턴의 원인이었습니다.
+- **헤더·다른 응답 읽기 같은 뿌리 수정**: `esp_http_client_fetch_headers()`가 `-ESP_ERR_HTTP_EAGAIN`을 돌려주면 상태 코드가 `-1`로 남아 `10:57:56 [TTS] HTTP FAIL -1`로 실패하던 것을 `http_fetch_headers_retry()`(최대 2회 재시도, 실패 시 `헤더 수신 실패 r=… errno=…`)로 고쳤고, `tts_pair_task`(1.5MB 미리받기)·`audio_play_wav_url`(2.5MB WAV URL)·`chat_http_call_to`(32KB 채팅 응답)·`stt_http_once`(STT 응답)의 `esp_http_client_read`도 모두 `http_read_body()`를 쓰도록 바꿨습니다(미리받기 취소는 `tts_pair_read_cancelled` 콜백으로 유지).
+
+### 실기 로그 증거 (v0.9.11, 2026-12-20 10:57~10:58)
+```
+2026-12-20 10:57:23 [TTS] 수신 FAIL — TTS 응답 수신 실패 (3327B, 3728ms)
+2026-12-20 10:57:30 [TTS] 수신 FAIL — TTS 응답 수신 실패 (54187B, 5839ms)
+2026-12-20 10:57:31 [TTS] 수신 FAIL — TTS 응답 수신 실패 (38972B, 2707ms)
+2026-12-20 10:57:39 [TTS] 수신 FAIL — TTS 응답 수신 실패 (54187B, 3061ms)
+2026-12-20 10:57:48 [TTS] 수신 FAIL — TTS 응답 수신 실패 (12927B, 4203ms)
+2026-12-20 10:57:56 [TTS] HTTP FAIL -1 — 2827ms
+2026-12-20 10:58:05 [TTS] 수신 OK 76KB 3751ms
+2026-12-20 10:57:46 [AI] STT FAIL groq 16264ms HTTP -1 — 음성 전송 실패 (0/19244바이트, write=-1) [TIMEOUT/ESP_FAIL]
+2026-12-20 10:58:04 [AI] STT FAIL openai 17812ms HTTP -1 — 음성 전송 실패 (8192/19244바이트, write=-80) [NET_CONN_RESET]
+… 10:27~10:56 STT FAIL 수십 차례: 4096/27244·4096/41644·4096/30124바이트, write=-1, 전부 ~16.07초
+```
+
+### 1. 원인 (ESP-IDF 5.5.5 소스 확인)
+- **수신 실패(54187B 등)** — `esp_http_client_read(client, buffer, len)`은 `len`이 찰 때까지 `esp_transport_read(…, buffer_size_rx=4,096)`를 **안에서 반복**합니다. `transport_ssl.c`의 `ssl_read()`는 `poll_read`가 readable로 본 뒤 `esp_tls_conn_read()` → `mbedtls_ssl_read()`가 `MBEDTLS_ERR_SSL_WANT_READ`를 돌려주면(비블로킹 `mbedtls_net_recv()`가 TLS 레코드 나머지를 `EAGAIN`으로 기다릴 때) 이를 `ERR_TCP_TRANSPORT_CONNECTION_TIMEOUT(0)`으로 바꿉니다. 그러면 `esp_http_client_read()`는 ① 이번 호출에서 이미 읽은 `ridx>0`이면 **그만큼만 양수로 반환**(부분 읽기) ② `ridx==0`이면 **`-ESP_ERR_HTTP_EAGAIN`(-0x7007)**을 반환합니다. v0.9.11은 `r<0`이면 무조건 실패로 보고 `got`을 버렸습니다. 5회의 실패 지점(3,327·12,927·38,972·54,187B)이 `76KB` 응답 안의 임의 위치인 것, 경과 시간이 2.7~5.8초로 짧은 것(45초 `timeout_ms` 타임아웃이 아님)이 이 경로와 맞습니다. `54,187B`가 두 번 나온 것은 서로 다른 문구(테스트 멘트 1 vs 호출 응답 `네, 주인님! 말씀하세요.`)의 요청이었으므로 문구 길이 경계는 아니고, 서버가 첫 데이터를 보내는 지점(또는 TCP 조각 경계)이 같았던 것으로 **추정**합니다(v0.9.11은 `r`·`errno`를 남기지 않아 로그만으로는 확정 불가 — v0.9.12부터 `r`·`errno`·`complete`를 남깁니다).
+- **`HTTP FAIL -1`** — `esp_http_client_fetch_headers()`가 헤더를 다 받기 전에 같은 일시 상태(`ERR_TCP_TRANSPORT_CONNECTION_TIMEOUT` → `-ESP_ERR_HTTP_EAGAIN`)로 돌아오면 `status_code`가 `-1`로 남습니다. `tts_http_open_buf()`는 반환값을 버리고 상태 코드만 보아 `HTTP -1` 실패로 처리했습니다.
+- **전송 실패(4096/N, ~16.07초)** — `esp_mbedtls_write()`는 `MBEDTLS_SSL_OUT_CONTENT_LEN`(ESP-IDF 기본 4,096B) 단위로 TLS 레코드를 만들고, `ssl_write()`는 보내기 전 `poll_write`(`select`, `timeout_ms=20000`)로 소켓이 쓰기 가능하기를 기다립니다. lwIP 기본 `TCP_SND_BUF_DEFAULT`는 **5,760B**라 요청 머리말(~500B)+첫 4,096B 레코드(~4,125B)가 버퍼를 거의 채우고, 두 번째 4,096B 레코드부터 송신 버퍼가 빌 때까지(또는 연결 오류 `write=-1`/`-80`까지) 막힙니다. `1,024B` 조각은 TLS 레코드(~1,053B)·MSS(1,460B)보다 작아 버퍼에 여유가 있습니다.
+
+### 2. 수정 (`main/audio.c`만 — 최소 수정)
+- **`HTTP_READ_PURE` 신규**: `#define HTTP_RX_CHUNK 4096`, `#define HTTP_RX_EAGAIN_RETRY_MAX 2`, `http_read_body(cli, dst, cap, &got, &info, cancel_fn, ctx)`. 요청 크기는 `min(HTTP_RX_CHUNK, cap-got)` — **`cap`이 2.5MB여도 `esp_http_client_read()`에는 4,096B만** 넘깁니다. `-ESP_ERR_HTTP_EAGAIN`은 연속 2회까지 재시도(진행하면 횟수 초기화), 그 밖의 `r<0`은 실패로 `info.r`·`info.err`·`info.complete = esp_http_client_is_complete_data_received(cli)` 기록, `r==0`은 끝, `got==cap`은 `capped`. 취소 콜백은 조각마다 확인합니다(미리받기 `tts_pair_read_cancelled` → `s_pair_cancel || play_abort()`, v0.9.7 취소 동작 유지).
+- **`audio_tts_wav_buffer()`**: `TTS_RX_ATTEMPTS 2` 루프 — `http_read_body()`로 읽고, `r<0` 실패면 150ms 뒤 **1회만** 다시 시도. 첫 실패는 `[TTS] 수신 재시도 — … (r=%d errno=%d complete=%d, %uB, %dms)`, 2회 모두 실패면 `[TTS] 수신 FAIL — TTS 응답 수신 실패 (2회 시도) (r=%d errno=%d complete=%d, %uB, %dms)`. WAV가 아닌 응답도 같은 형식으로 `수신 FAIL`을 남깁니다.
+- **`http_write_all_ex2()` + `HTTP_TX_CHUNK 1024`**: `errno=0` → `esp_http_client_write(cli, data + sent, chunk)` → **직후 `errno` 캡처** → 실패 시 `sent_out`·`last_w_out`·`errno_out`. 기존 5인자 `http_write_all_ex()`는 그대로 감싸므로 `http_write_all()` 호출부(TTS·채팅·ntfy)는 무변경. `stt_http_once()`의 머리·WAV·마무리 전송에서 `errno=%d`를 사유에 덧붙이고(v0.9.11 `[오류 이름]` 유지), `tts_http_open_buf()`의 전송 실패 사유에도 `write=%d errno=%d`를 남깁니다. 스택 배열 없음(포인터 산술만 — voice 태스크 10KB 스택 무변경).
+- **`http_fetch_headers_retry()`**: `-ESP_ERR_HTTP_EAGAIN`이면 최대 `HTTP_HDR_EAGAIN_RETRY_MAX`(2)회 다시 읽고, 헤더 실패(`status<=0`)면 `[TTS] HTTP FAIL -1 — …ms 헤더 수신 실패 r=… errno=…`로 남깁니다. `tts_http_open_buf()`·`stt_http_once()`·`chat_http_call_to()`·`http_get_open()`에 적용.
+- **다른 `esp_http_client_read` 호출처**: `tts_pair_task()`(미리받기 1.5MB)·`audio_play_wav_url()`(2.5MB)·`chat_http_call_to()`(최대 32KB 응답)·`stt_http_once()`(STT 응답) 모두 `http_read_body()`로 통일. `src_read()`의 HTTP 경로는 쓰이지 않는 스트리밍 경로라 그대로 두었고, `tts_http_open_buf()`의 오류 본문 읽기(255B)·`audio_ntfy_send()`(128B)는 한 조각 이하라 그대로입니다.
+- **확인만 하고 그대로 둔 설정**: `tts_http_open_buf()` — `is_async`는 `memset`으로 false(비동기 아님), `keep_alive_enable=false`(요청마다 새 연결), `disable_auto_redirect=false`·`max_redirection_count=5`(open 경로에선 200이 아니면 실패로 처리 — api.openai.com은 리다이렉트 없음), `timeout_ms=45000`, `buffer_size=buffer_size_tx=HTTP_BUF(4096)`. `stt_http_once()` — `timeout_ms=20000`, `buffer_size=buffer_size_tx=HTTP_BUF(4096)`, `HTTP_BUF=4096`. `buffer_size_tx`는 요청 머리말 버퍼라 TLS 레코드 크기와 무관하며 4KB로 충분합니다.
+
+### 검증
+- `scratch/gonibot-check/check.sh` 통과(CMake 소스 목록 포함).
+- 호스트 단위 시험 18종 전부 통과 — 기존 17종 + 신규 **`v0912_test.py`**: `HTTP_READ_PURE` 실제 소스를 호스트에서 컴파일·실행해 부분 읽기 누적·매 호출 `≤ 4,096B`·`got==cap` 상한·`r=-1/errno=104` 즉시 실패·`-ESP_ERR_HTTP_EAGAIN` 재시도 성공/소진 시 상한·취소 콜백·2.5MB 버퍼(76KB 응답 부분 조각 + 2.5MB 채움 시뮬레이션)를 확인하고, `HTTP_WRITE_PURE`를 `HTTP_TX_CHUNK 1024`로 실행해 1,024B 초과 호출 0회·`errno_out` 캡처·부분 쓰기·중간 실패를 확인. 소스 계약(`[TTS] 수신 FAIL` r·errno·complete, 1회 재시도 `TTS_RX_ATTEMPTS 2`, `errno=%d` 로그, `http_fetch_headers_retry`, 다른 호출처 통일, cfg 값, 문서) 검사.
+- 실기 확인 체크리스트: ① `테스트 멘트 재생` 두 문구가 소리 나는지 ② 실패 시 `[TTS] 수신 FAIL … (r=… errno=… complete=…)`와 `수신 재시도`가 남는지 ③ "아리야"호출·명령 STT가 `STT OK`로 이어지고 실패 시 `음성 전송 실패 (n/N바이트, write=… errno=…)`로 남는지.
+
 ## 고니봇 v0.9.11 — `[TTS]` SD 로그 완비 · `테스트 멘트 재생` 즉시 실행 · Groq `HTTP 429` 60분 쿨다운
 
 실물 v0.9.10 로그에서 Wi-Fi 절전 해제(`WIFI_PS_NONE`)로 STT가 대부분 `HTTP 200`으로 회복된 것을 확인했고, 남은 두 증상 — ① `테스트 멘트 재생`이 대부분 무음(어쩌다 한 번만 소리)이고 SD 로그에 `[TTS]`가 한 줄도 없음 ② Groq 무료 티어 `HTTP 429`가 매 호출 1.4~4초를 버린 뒤 OpenAI로 폴백 — 을 고친 최소 수정 판입니다.
