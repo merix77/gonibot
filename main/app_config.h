@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.9.7"
+#define FW_VERSION "0.9.13"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -292,6 +292,26 @@
  *  v0.4.16: 호출어가 "아리야/아리아"로 바뀌었다 — 대표 표기 "아리야"를 맨 뒤에 둔다. */
 #define STT_PROMPT_KO \
     "고니봇, 알람, 세금계산서, 납품, 마감, 삼겹살, 목살, 갈비, 정육, 아리야."
+
+/* v0.9.13 — 호출어 확인 STT 과금·폭주 안전장치 (main/voice.c hotword_monitor_loop · hw_gate_*)
+ *  실기 로그(2026-12-21 19:17~20:00)에서 매장 소음에 반응해 호출어 인정 0회인 채로 OpenAI 유료 STT를
+ *  1시간에 180여 회 호출했다. 이 게이트는 호출어 모니터의 "호출어 확인 STT"에만 적용하고,
+ *  본 명령(호출 성공 뒤 질문·버튼·웹 녹음·알람 음성 끄기)은 막지 않는다.
+ *  - 연속 호출어 미인정: 간격 8초 + 4초×연속(최대 45초), 호출어 인정 시 연속 0으로.
+ *  - Groq 쿨다운 등으로 OpenAI 유료 직행일 때: 간격 30초 + 15초×연속(최대 180초).
+ *  - STT 실패(HTTP -1·write=-1 등): 15초(유료는 45초) 이상 쉬었다가 다시.
+ *  - 1시간 창 상한: 호출어 확인 총 20회, 그중 OpenAI 유료(폴백 포함) 4회 — 닿으면 그 창이 끝날 때까지 휴식. */
+#define HOTWORD_STT_MIN_GAP_MS        8000     /* 호출어 미인정 뒤 최소 간격 (v0.9.12까지는 재오픈 300ms+쿨다운 800ms) */
+#define HOTWORD_STT_BACKOFF_STEP_MS   4000     /* 연속 미인정마다 +4초 */
+#define HOTWORD_STT_MAX_GAP_MS        45000    /* 무료(또는 예측 불가) 백오프 상한 45초 */
+#define HOTWORD_STT_ERR_GAP_MS        15000    /* STT 실패 직후 최소 대기 15초 */
+#define HOTWORD_STT_PAID_MIN_GAP_MS   30000    /* OpenAI 유료 직행 시 최소 간격 30초 */
+#define HOTWORD_STT_PAID_STEP_MS      15000    /* 유료일 때 연속 미인정마다 +15초 */
+#define HOTWORD_STT_PAID_MAX_GAP_MS   180000   /* 유료 백오프 상한 180초 */
+#define HOTWORD_STT_PAID_ERR_GAP_MS   45000    /* 유료 STT 실패 직후 최소 대기 45초 */
+#define HOTWORD_STT_WINDOW_MS         (60 * 60 * 1000) /* 1시간 창 */
+#define HOTWORD_STT_MAX_PER_HOUR      20       /* 호출어 확인 STT 총 상한 / 1시간 창 */
+#define HOTWORD_STT_PAID_MAX_PER_HOUR 4        /* 그중 OpenAI 유료 상한 / 1시간 창 */
 
 /* 표시 문자열 */
 #define TEXT_WIFI_OK    "Wi-Fi"

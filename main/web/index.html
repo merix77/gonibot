@@ -90,9 +90,28 @@
     border-radius:12px;padding:10px;font-size:11.5px;line-height:1.5;max-height:260px;overflow:auto;
     margin-top:8px;display:none;font-family:ui-monospace,Menlo,Consolas,monospace}
   .sdsep{height:1px;background:var(--line);margin:14px 0 10px}
+  /* v0.9.13: 4탭 정리 — sticky 탭 바 + 접히는 도움말(details.help) */
+  .tabbar{position:sticky;top:0;z-index:30;display:flex;gap:6px;background:rgba(10,10,12,.94);
+    backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);
+    border-radius:14px;padding:6px;margin:0 0 14px}
+  .tabbar button{flex:1 1 0;padding:9px 6px;border-radius:10px;font-size:13px;white-space:nowrap;
+    background:var(--card2);border:1px solid var(--line);color:var(--dim)}
+  .tabbar button:hover{border-color:#3d3d49;background:#22222b;color:var(--fg)}
+  .tabbar button.on{background:linear-gradient(180deg,#ff9c33,#f07700);border-color:#ff9c33;color:#1a0d00}
+  body[data-tab="home"] .card[data-tab]:not([data-tab="home"]),
+  body[data-tab="av"] .card[data-tab]:not([data-tab="av"]),
+  body[data-tab="mem"] .card[data-tab]:not([data-tab="mem"]),
+  body[data-tab="cfg"] .card[data-tab]:not([data-tab="cfg"]){display:none}
+  details.help{margin-top:8px}
+  details.help summary{cursor:pointer;font-size:12.5px;color:var(--dim);list-style:none;user-select:none;
+    display:inline-flex;align-items:center;gap:5px;padding:3px 0}
+  details.help summary::-webkit-details-marker{display:none}
+  details.help summary::before{content:"\25B8";font-size:11px;display:inline-block;transition:transform .15s}
+  details.help[open] summary::before{transform:rotate(90deg)}
+  details.help > .muted{margin-top:2px}
 </style>
 </head>
-<body>
+<body data-tab="home">
 <div class="wrap">
   <header>
     <div class="logo"></div>
@@ -108,7 +127,14 @@
     휴대폰을 <b>GoniBot-Setup</b>(비밀번호 <code>gonibot1234</code>)에 연결한 뒤, 아래 슬롯에 집·가게·핫스팟 Wi-Fi를 저장하세요.
   </div>
 
-  <div class="card">
+  <div class="tabbar" id="tabBar" role="tablist" aria-label="고니봇 메뉴">
+    <button type="button" data-tab="home" class="on" role="tab" aria-selected="true">홈</button>
+    <button type="button" data-tab="av" role="tab" aria-selected="false">화면·소리</button>
+    <button type="button" data-tab="mem" role="tab" aria-selected="false">기억·SD</button>
+    <button type="button" data-tab="cfg" role="tab" aria-selected="false">설정</button>
+  </div>
+
+  <div class="card" data-tab="home">
     <h2>상태</h2>
     <div class="row"><span>화면</span><b id="stScreen">-</b></div>
     <div class="row"><span>Wi-Fi</span><b id="stWifi"><span class="dot"></span>-</b></div>
@@ -119,8 +145,94 @@
     <div class="row"><span>빌드</span><b id="stBuilt" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
     <div class="row"><span>매입·납품 데이터</span><b id="stPrices" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
   </div>
+  <div class="card" data-tab="home">
+    <h2>음성메모 · "아리야" 호출어</h2>
+    <div class="row"><span>상태</span><b id="voiceState">-</b></div>
+    <div class="row"><span>최근 변환 글</span><b id="voiceText" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="row"><span>최근 답변</span><b id="voiceAnswer" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="row"><span>마이크</span><b id="voiceMic" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="row"><span>메모 저장소</span><b id="voiceMemo" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="muted" id="voiceHeard" style="margin-top:4px"></div>
+    <div class="muted" id="voiceErr" style="color:#ff8b7d;margin-top:4px"></div>
+    <div class="btns" style="align-items:center">
+      <button class="mini" id="btnHotword">상시 호출어 "아리야": -</button>
+      <a class="btnlink" id="linkHotLogDl" href="/api/sd/log?dl=1" target="_blank">로그 다운로드</a>
+    </div>
+    <div class="muted" id="hotGate" style="margin-top:6px">호출어 확인 상한: -</div>
+    <div class="muted" id="hotMsg" style="margin-top:8px">
+      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 음성인식(gpt-transcribe 또는 Groq)으로 확인해 "아리야"·"아리아"·"알리야"·"하리야"·"Aria"가 들어 있을 때만 큰 눈("네, 주인님! 말씀하세요.")으로 깨어나
+      "네, 주인님! 말씀하세요."라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. 음성인식 키(OpenAI gpt-transcribe 또는 Groq)가 필요하고 호출어 확인마다 API 사용료가 발생합니다(OpenAI는 유료, Groq는 무료 한도 안에서).
+      v0.9.13: 매장 소음에 반응한 오인식으로 유료 호출이 폭주하지 않도록 <b>호출어 확인을 1시간에 최대 20회(유료 4회)</b>로 제한합니다. 버튼·웹 녹음과 호출 뒤 본 명령은 그대로입니다.
+    </div>
+    <details class="help"><summary>자세히 보기</summary>
+      v0.5.0부터는 "아리야" 호출 뒤 말한 질문을 AI 두뇌(page 아래 🧠 AI 엔진 설정의 gpt-5.4-mini 또는 Gemini)로 답해(정육 원가·마진 계산 포함, 1근=600g) TTS로 바로 들려주고 화면에 들은 말과 답 요약을 띄웁니다(녹음은 메모로도 저장).
+      v0.6.0부터 피클 실행이 필요한 명령은 [PICKLE]로 분류해 ntfy 토픽으로 전달하고 "피클에 전달했어요!"라고 답합니다.
+      마이크 게인 33dB·발화 문턱은 바탕 소음에 맞춰 자동으로 오르내립니다(조용한 방은 민감하게, 시끄러운 가게는 높게 — v0.9.6부터 집 하한 170·호출어 피크 180). 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
+    </details>
 
-  <div class="card">
+    <div style="height:14px"></div>
+    <div class="btns" style="margin-top:10px">
+      <button class="primary" id="btnRec">음성 녹음</button>
+      <button class="mini" id="btnRecStop" style="display:none">저장하고 멈추기</button>
+      <button class="mini danger" id="btnRecCancel" style="display:none">취소</button>
+    </div>
+    <div class="muted" style="margin-top:8px">
+      보드 위쪽 KEY3 버튼, 시계 화면의 [녹음] 버튼, 또는 이 버튼으로 16kHz WAV를 10초까지 녹음해 기기에 저장합니다.
+      음성인식 키(OpenAI gpt-transcribe 또는 Groq whisper-large-v3-turbo)가 있으면 글자로 바꿔 메모에 붙입니다.
+    </div>
+
+
+    <div style="height:14px"></div>
+    <div class="muted" style="margin-bottom:6px">OpenAI API Key — 이 기기의 NVS에만 저장하며 저장소·화면에는 다시 보여 주지 않습니다.</div>
+    <input type="password" id="oaiKey" placeholder="sk-... (비워 두고 저장하면 삭제)" autocomplete="off">
+    <div class="btns">
+      <button class="mini primary" id="btnKeySave">키 저장</button>
+      <button class="mini danger" id="btnKeyClear">키 삭제</button>
+    </div>
+    <div class="muted" id="keyMsg" style="margin-top:8px">-</div>
+
+    <div style="height:16px"></div>
+    <div class="muted" style="margin-bottom:6px">최근 음성메모 (최신순)</div>
+    <div id="memoList"><div class="muted">불러오는 중…</div></div>
+    <div class="btns" style="margin-top:8px">
+      <button class="mini" id="btnMemoRefresh">목록 새로고침</button>
+    </div>
+  </div>
+  <div class="card" data-tab="home">
+    <h2>소리 · 아침 브리핑</h2>
+    <div class="row"><span>볼륨</span><b id="volVal">-</b></div>
+    <input type="range" id="volRange" min="0" max="100" step="5" value="70">
+    <div class="btns" style="margin-top:10px">
+      <button class="mini primary" id="btnVolSave">볼륨 저장</button>
+      <button class="mini" id="btnBriefing">브리핑 듣기</button>
+      <button class="mini" id="btnBriefRefresh">상태 새로고침</button>
+      <button class="mini" id="btnDing">스피커 테스트 딩동</button>
+    </div>
+    <div class="muted" id="audioMsg" style="margin-top:10px"></div>
+    <details class="help"><summary>자세히 보기</summary>
+      ES8311 스피커로 브리핑(gonibot-status.json의 briefing_text / briefing_audio_url)을 읽어 줍니다.
+      briefing_text는 OpenAI 키가 있을 때 TTS로 읽습니다.
+      Gist에 새 브리핑을 올린 직후에는 [상태 새로고침]을 한 번 누르면 5분을 기다리지 않고 바로 받아옵니다.<br>
+      v0.6.2: 기기 옆 <b>+/KEY</b> 버튼을 짧게 누르면 볼륨 +10, <b>BOOT/-</b> 버튼을 짧게 누르면 볼륨 -10 (화면에 소리 크기 바가 2초 뜸).
+      <b>+/KEY</b>를 1초 이상 길게 누르면 녹음 시작/중지.<br>
+      v0.6.3: 가운데 <b>PWR</b> 버튼을 짧게 누르면 큰 눈·알림 상세·마감 체크 화면에서 탁상시계로 바로 돌아옵니다 (음성 녹음·재생 중에는 그대로 둠).
+    </details>
+    <div class="row" style="margin-top:10px"><span>브리핑 글</span></div>
+    <div class="muted" id="briefText" style="margin-top:-2px">-</div>
+  </div>
+  <div class="card" data-tab="home">
+    <h2>알람 · 타이머</h2>
+    <div id="alarmList"><div class="muted">불러오는 중…</div></div>
+    <div class="btns" style="margin-top:10px">
+      <button class="mini danger" id="btnAlarmClearAll">전체 삭제</button>
+    </div>
+    <div class="muted" id="alarmMsg" style="margin-top:8px"></div>
+    <details class="help"><summary>자세히 보기</summary>
+      “아리야”라고 부른 뒤 “9시 50분에 알람 맞춰줘”, “내일 아침 7시 알람”, “10분 뒤 타이머”처럼 말하면
+      보드가 직접 저장하고 정각에 화면과 소리로 울립니다. 울릴 때는 가운데 PWR·옆 버튼·화면 터치로 끕니다.
+    </details>
+  </div>
+  <div class="card" data-tab="home">
     <h2>마감·납품 알림</h2>
     <div class="row"><span>미입력 매출</span><b id="alMiss">-</b></div>
     <div class="row"><span>예정 납품</span><b id="alDeliv" style="text-align:right">-</b></div>
@@ -147,24 +259,133 @@
       <button class="mini" id="btnNtfyReset">Gist 값 사용</button>
     </div>
     <div class="row"><span>지금 쓰는 토픽</span><b id="ntfyCur" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
-    <div class="muted" id="ntfyMsg" style="margin-top:8px">
+    <div class="muted" id="ntfyMsg" style="margin-top:8px"></div>
+    <details class="help"><summary>자세히 보기</summary>
       v0.6.0: “아리야”로 깨워 명령을 말했을 때 알람·세금계산서·납품·매출 기록·메일/시트 작업처럼 피클이 실행해야 할 일이면
       AI 두뇌(gpt-5.4-mini 또는 Gemini)가 [PICKLE]로 골라 이 토픽으로 원문을 보내고 “피클에 전달했어요!”라고 답합니다.
+    </details>
+  </div>
+  <div class="card" data-tab="av">
+    <h2>화면 모드</h2>
+    <div class="btns">
+      <button id="btnClock">🕐 시계 모드</button>
+      <button id="btnFace">👀 큰 눈 모드</button>
+      <button id="btnCheck">📋 마감 체크</button>
+    </div>
+    <div class="muted" id="modeMsg" style="margin-top:10px"></div>
+    <details class="help"><summary>자세히 보기</summary>
+      v0.6.0부터 시계 화면을 터치해도 눈 화면으로 넘어가지 않습니다 — "아리야"라고 부르거나 이 화면의 [큰 눈 모드] 버튼으로만 깨어납니다.
+      큰 눈 모드에서 10초 동안 터치가 없으면 시계로 돌아옵니다.
+      시계 화면 위쪽의 <b>마감 미입력</b> 배지를 누르면 퇴근 전 마감 체크, <b>오늘/내일 납품</b> 배지를 누르면 알림 상세 화면이 열립니다.
+    </details>
+  </div>
+  <div class="card" data-tab="av">
+    <h2>눈 표정 테스트</h2>
+    <div class="muted" style="margin:0 0 8px">눈 테마 (v0.9.7) — 기본은 🔹 EMO</div>
+    <div class="btns" id="themeBtns">
+      <button data-theme="emo">🔹 EMO (기본)</button>
+      <button data-theme="mini">💚 미니</button>
+      <button data-theme="orange">🟠 오렌지 (클래식)</button>
+    </div>
+    <div class="muted" style="margin:10px 0 10px">표정</div>
+    <div class="btns" id="exprBtns">
+      <button data-expr="neutral">기본</button>
+      <button data-expr="happy">기쁨</button>
+      <button data-expr="surprised">놀람</button>
+      <button data-expr="wink">윙크</button>
+      <button data-expr="sleepy">졸림</button>
+    </div>
+    <div class="muted" style="margin:14px 0 8px">색상</div>
+    <div class="colors" id="colorBtns">
+      <div class="sw on" data-color="orange" style="background:radial-gradient(circle at 40% 35%,#fff6d8,#ffc247 45%,#ff6a00)"></div>
+      <div class="sw" data-color="amber" style="background:radial-gradient(circle at 40% 35%,#fffae2,#ffd878 45%,#ff9810)"></div>
+      <div class="sw" data-color="red" style="background:radial-gradient(circle at 40% 35%,#fff0ec,#ff8a6c 45%,#e2220a)"></div>
+      <div class="sw" data-color="ice" style="background:radial-gradient(circle at 40% 35%,#f2fcff,#96e0ff 45%,#148cff)"></div>
+    </div>
+    <div class="muted" id="faceMsg" style="margin-top:10px">표정 버튼을 누르면 큰 눈 모드로 바뀌어 표정이 보입니다.</div>
+  </div>
+  <div class="card" data-tab="av">
+    <h2>화면 방향 · 자동 회전</h2>
+    <div class="btns" style="margin-bottom:10px">
+      <button id="btnAutoRot">자동 회전: -</button>
+      <button id="btnRotSwap" class="mini">90°↔270° 바꾸기</button>
+    </div>
+    <div class="seg" id="rotBtns">
+      <button data-deg="0">0°</button>
+      <button data-deg="90">90°</button>
+      <button data-deg="180">180°</button>
+      <button data-deg="270">270°</button>
+    </div>
+    <div class="muted" id="rotMsg" style="margin-top:10px">
+      자동 회전은 기본으로 켜져 있습니다. 기기를 돌리는 대로 중력 방향을 읽어 0°/90°/180°/270°가 0.6초 유지 후 바뀝니다.
+      수동 버튼을 누르면 자동 회전은 꺼집니다. 값은 기기에 저장됩니다.
+      기기를 돌렸는데 90°/270°가 반대로 보이면 [90°↔270° 바꾸기]를 한 번 눌러 주세요.
+    </div>
+    <div class="btns" style="margin-top:12px">
+      <button id="btnNightMode">🌙 자동 야간모드 (23:00~07:00): -</button>
+    </div>
+    <div class="muted" id="nightMsg" style="margin-top:8px">
+      밤 23시~아침 7시 사이에는 백라이트를 18%로 낮춰 어두운 방에서도 눈부시지 않게 합니다(0%가 되지는 않습니다).
+      아침 7시가 되면 원래 밝기(100%)로 자동으로 돌아옵니다. 기본 켜짐이고, 시각 동기화가 된 뒤에만 동작합니다.
     </div>
   </div>
-
-  <div class="card">
-    <h2>알람 · 타이머</h2>
-    <div id="alarmList"><div class="muted">불러오는 중…</div></div>
+  <div class="card" data-tab="av">
+    <h2>🔊 스피커 음질 · 성우</h2>
+    <div class="row"><span>지금 설정</span><b id="audioCfgNow" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
     <div class="btns" style="margin-top:10px">
-      <button class="mini danger" id="btnAlarmClearAll">전체 삭제</button>
+      <button class="mini" id="btnSpkEq">저음 컷 EQ (250Hz HPF + 리미터): -</button>
+      <button class="mini" id="btnAudioTest1">테스트 멘트 재생</button>
+      <button class="mini" id="btnAudioTest2">다른 멘트</button>
     </div>
-    <div class="muted" id="alarmMsg" style="margin-top:8px">
-      “아리야”라고 부른 뒤 “9시 50분에 알람 맞춰줘”, “내일 아침 7시 알람”, “10분 뒤 타이머”처럼 말하면
-      보드가 직접 저장하고 정각에 화면과 소리로 울립니다. 울릴 때는 가운데 PWR·옆 버튼·화면 터치로 끕니다.
+    <details class="help"><summary>자세히 보기</summary>
+      ON이면 내장 스피커가 제대로 재생 못 하는 250Hz 이하 저음을 2차 버터워스 하이패스로 깎아 웅웅거림·콘 떨림·찌그러짐을 줄이고,
+      3kHz +2dB 프레즌스와 소프트 리미터로 목소리를 또렷하고 부드럽게 만듭니다. 짧은 차임·알람·부팅 비프는 그대로 둡니다. 기본 ON이고,
+      <b>ON/OFF로 바꿔 [테스트 멘트 재생]을 들어 비교</b>해 보세요. 같은 문구는 SD 캐시에서 재생해 API 호출이 없습니다.
+    </details>
+
+    <div class="muted" style="margin:14px 0 6px">TTS 모델 — tts-1은 기본(빠르고 저렴), tts-1-hd는 고음질(약간 더 부드럽고 생성이 조금 느림).</div>
+    <select id="ttsModel">
+      <option value="tts-1">tts-1 (기본 · 빠름 · 저렴)</option>
+      <option value="tts-1-hd">tts-1-hd (고음질 · 약간 더 부드러움)</option>
+    </select>
+    <div class="muted" style="margin:12px 0 6px">TTS 성우 — tts-1·tts-1-hd가 공식 지원하는 9종만 넣었습니다. 바꾸면 예전 성우 SD 캐시는 쓰지 않고 새로 받습니다.</div>
+    <select id="ttsVoice">
+      <option value="alloy">alloy (기본 · 균형)</option>
+      <option value="nova">nova (밝고 또렷)</option>
+      <option value="shimmer">shimmer (부드럽고 맑음)</option>
+      <option value="sage">sage (차분)</option>
+      <option value="coral">coral (따뜻하고 친근함)</option>
+      <option value="ash">ash (단단)</option>
+      <option value="echo">echo (안정적)</option>
+      <option value="onyx">onyx (깊고 묵직함)</option>
+      <option value="fable">fable (이야기하듯)</option>
+    </select>
+    <div class="btns" style="margin-top:8px">
+      <button class="mini primary" id="btnAudioCfgSave">저장</button>
     </div>
+    <div class="muted" id="audioCfgMsg" style="margin-top:6px">-</div>
   </div>
-  <div class="card">
+  <div class="card" data-tab="av">
+    <h2>🔔 커스텀 효과음 · 알람음</h2>
+    <div class="row"><span>저장 폴더</span><b style="font-weight:400;font-size:12.5px">/sdcard/sounds</b></div>
+    <div class="row"><span>지금 선택</span><b id="sndSel" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
+    <div class="btns" style="margin-top:8px">
+      <button class="mini" data-snd-default="alarm">알람 기본음</button>
+      <button class="mini" data-snd-default="chime">딩동 기본음</button>
+      <button class="mini" data-snd-default="wake">호출 기본음</button>
+    </div>
+    <label class="file" for="sndFile">WAV 올리기 (PCM · 모노/스테레오 8~48kHz · 16bit · 최대 2MB)</label>
+    <input type="file" id="sndFile" accept=".wav,audio/wav">
+    <div class="muted" id="sndMsg" style="margin-top:6px"></div>
+    <details class="help"><summary>자세히 보기</summary>
+      고른 파일이 없거나 재생에 실패하면 기본음(알람=딩-동 2연속, 호출=상승 2음 차임)으로 자동 폴백합니다. 펌웨어 재업로드 없이 바꿀 수 있습니다.<br>
+      v0.9.6: 부팅 때 <code>/sdcard/sounds</code>에 없으면 전환 차임 3종을 자동 생성합니다 — <b>wake.wav</b>(호출어→눈, D5→A5 상승 2음),
+      <b>think.wav</b>(생각 중 전환, A4→G4 낮은 2음), <b>reply.wav</b>(답변 시작 직전, E5 1음). PC에서 같은 이름으로 바꿔 끼우거나
+      지우면 내장 차임으로 돌아갑니다(이미 있는 파일은 덮지 않음).
+    </details>
+    <div id="sndList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
+  </div>
+  <div class="card" data-tab="mem">
     <h2>🧠 아리 장기 기억</h2>
     <div class="row"><span>저장소</span><b id="memBackend">-</b></div>
     <div class="row"><span>기억 건수</span><b id="memCount">-</b></div>
@@ -180,7 +401,26 @@
     <div class="muted" id="memMsg" style="margin-top:8px"></div>
     <div id="memList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
   </div>
-  <div class="card">
+  <div class="card" data-tab="mem">
+    <h2>🎙️ 음성 메모 (SD카드)</h2>
+    <div class="row"><span>저장소</span><b id="vmState">-</b></div>
+    <div class="row"><span>녹음</span><b id="vmRec">-</b></div>
+    <div class="btns" style="margin-top:8px">
+      <button class="primary" id="btnVmRec">녹음 시작</button>
+      <button class="mini" id="btnVmStop" style="display:none">저장하고 멈추기</button>
+      <button class="mini danger" id="btnVmCancel" style="display:none">취소</button>
+      <button class="mini" id="btnVmRefresh">목록 새로고침</button>
+    </div>
+    <div class="muted" id="vmMsg" style="margin-top:8px"></div>
+    <details class="help"><summary>자세히 보기</summary>
+      “아리야, 음성 메모”·“녹음해”라고 말해도 녹음합니다. 최대 120초, 말이 끝나고 3.5초 조용하면 자동 저장.
+      녹음 중 PWR·+/KEY·BOOT/- 버튼이나 화면을 누르면 저장하고 멈춥니다.
+      저장 파일은 <code>/sdcard/voice_memos/YYYYMMDD_HHMMSS.wav</code>(표준 PCM WAV)라 PC·휴대폰에서 바로 재생됩니다.
+      SD카드가 없으면 긴 녹음은 저장하지 않고 안내합니다.
+    </details>
+    <div id="vmList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
+  </div>
+  <div class="card" data-tab="mem">
     <h2>SD카드 활용 (128GB)</h2>
     <div class="row"><span>SD카드</span><b id="sdState">-</b></div>
     <div class="muted" id="sdDiag" style="margin-top:4px"></div>
@@ -213,28 +453,7 @@
     <pre class="logbox" id="sdLogBox"></pre>
     <div class="muted" id="sdLogMsg" style="margin-top:6px">부팅·Wi-Fi·SD·알람·호출어·브리핑·대화·오류 기록이 /sdcard/logs/gonibot.log에 쌓입니다 (1MB마다 이전 로그 .1로 이동).</div>
   </div>
-
-
-  <div class="card">
-    <h2>🎙️ 음성 메모 (SD카드)</h2>
-    <div class="row"><span>저장소</span><b id="vmState">-</b></div>
-    <div class="row"><span>녹음</span><b id="vmRec">-</b></div>
-    <div class="btns" style="margin-top:8px">
-      <button class="primary" id="btnVmRec">녹음 시작</button>
-      <button class="mini" id="btnVmStop" style="display:none">저장하고 멈추기</button>
-      <button class="mini danger" id="btnVmCancel" style="display:none">취소</button>
-      <button class="mini" id="btnVmRefresh">목록 새로고침</button>
-    </div>
-    <div class="muted" id="vmMsg" style="margin-top:8px">
-      “아리야, 음성 메모”·“녹음해”라고 말해도 녹음합니다. 최대 120초, 말이 끝나고 3.5초 조용하면 자동 저장.
-      녹음 중 PWR·+/KEY·BOOT/- 버튼이나 화면을 누르면 저장하고 멈춥니다.
-      저장 파일은 <code>/sdcard/voice_memos/YYYYMMDD_HHMMSS.wav</code>(표준 PCM WAV)라 PC·휴대폰에서 바로 재생됩니다.
-      SD카드가 없으면 긴 녹음은 저장하지 않고 안내합니다.
-    </div>
-    <div id="vmList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
-  </div>
-
-  <div class="card">
+  <div class="card" data-tab="mem">
     <h2>⚡ TTS 오프라인 캐시</h2>
     <div class="row"><span>캐시 파일</span><b id="ttsFiles">-</b></div>
     <div class="row"><span>용량</span><b id="ttsSize">-</b></div>
@@ -247,28 +466,7 @@
       짧고 반복되는 멘트(240바이트 이하)만 캐시하고, 긴 브리핑·일회성 답변은 캐시하지 않습니다. SD카드가 없으면 그대로 온라인 TTS로 재생합니다.
     </div>
   </div>
-
-  <div class="card">
-    <h2>🔔 커스텀 효과음 · 알람음</h2>
-    <div class="row"><span>저장 폴더</span><b style="font-weight:400;font-size:12.5px">/sdcard/sounds</b></div>
-    <div class="row"><span>지금 선택</span><b id="sndSel" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="btns" style="margin-top:8px">
-      <button class="mini" data-snd-default="alarm">알람 기본음</button>
-      <button class="mini" data-snd-default="chime">딩동 기본음</button>
-      <button class="mini" data-snd-default="wake">호출 기본음</button>
-    </div>
-    <label class="file" for="sndFile">WAV 올리기 (PCM · 모노/스테레오 8~48kHz · 16bit · 최대 2MB)</label>
-    <input type="file" id="sndFile" accept=".wav,audio/wav">
-    <div class="muted" id="sndMsg" style="margin-top:6px">
-      고른 파일이 없거나 재생에 실패하면 기본음(알람=딩-동 2연속, 호출=상승 2음 차임)으로 자동 폴백합니다. 펌웨어 재업로드 없이 바꿀 수 있습니다.<br>
-      v0.9.6: 부팅 때 <code>/sdcard/sounds</code>에 없으면 전환 차임 3종을 자동 생성합니다 — <b>wake.wav</b>(호출어→눈, D5→A5 상승 2음),
-      <b>think.wav</b>(생각 중 전환, A4→G4 낮은 2음), <b>reply.wav</b>(답변 시작 직전, E5 1음). PC에서 같은 이름으로 바꿔 끼우거나
-      지우면 내장 차임으로 돌아갑니다(이미 있는 파일은 덮지 않음).
-    </div>
-    <div id="sndList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
-  </div>
-
-  <div class="card">
+  <div class="card" data-tab="mem">
     <h2>🕰️ 블랙박스 아카이브</h2>
     <div class="row"><span>기록 위치</span><b style="font-weight:400;font-size:12.5px">/sdcard/archive</b></div>
     <div class="muted" id="arcMsg" style="margin-top:4px">
@@ -284,8 +482,7 @@
     </div>
     <pre class="logbox" id="arcBox" style="max-height:340px"></pre>
   </div>
-
-  <div class="card">
+  <div class="card" data-tab="mem">
     <h2>🚚 SD 이사 (보드 교체 대비)</h2>
     <div class="row"><span>프로필 파일</span><b id="profState">-</b></div>
     <div class="muted" id="profMsg" style="margin-top:6px">
@@ -306,147 +503,14 @@
       <button class="mini primary" id="btnSecBackup">암호화 백업 저장</button>
       <button class="mini" id="btnSecRestore">PIN으로 복원</button>
     </div>
-    <div class="muted" id="secMsg" style="margin-top:6px">
+    <div class="muted" id="secMsg" style="margin-top:6px"></div>
+    <details class="help"><summary>자세히 보기</summary>
       Wi-Fi 비밀번호·OpenAI API 키는 평문으로 SD에 두지 않고 <b>AES-256-GCM</b>(키는 PIN에서 PBKDF2-HMAC-SHA256 20,000회로 파생)으로
       <code>/sdcard/gonibot_secrets.enc</code>에 저장합니다. <b>PIN은 기기·SD 어디에도 저장하지 않으니</b> 잊으면 복원할 수 없습니다.
       PIN이 틀리거나 파일이 1비트라도 변조되면 GCM 태그에서 거부되고 기존 설정은 그대로 둡니다.
-    </div>
+    </details>
   </div>
-
-  <div class="card">
-    <h2>화면 방향 · 자동 회전</h2>
-    <div class="btns" style="margin-bottom:10px">
-      <button id="btnAutoRot">자동 회전: -</button>
-      <button id="btnRotSwap" class="mini">90°↔270° 바꾸기</button>
-    </div>
-    <div class="seg" id="rotBtns">
-      <button data-deg="0">0°</button>
-      <button data-deg="90">90°</button>
-      <button data-deg="180">180°</button>
-      <button data-deg="270">270°</button>
-    </div>
-    <div class="muted" id="rotMsg" style="margin-top:10px">
-      자동 회전은 기본으로 켜져 있습니다. 기기를 돌리는 대로 중력 방향을 읽어 0°/90°/180°/270°가 0.6초 유지 후 바뀝니다.
-      수동 버튼을 누르면 자동 회전은 꺼집니다. 값은 기기에 저장됩니다.
-      기기를 돌렸는데 90°/270°가 반대로 보이면 [90°↔270° 바꾸기]를 한 번 눌러 주세요.
-    </div>
-    <div class="btns" style="margin-top:12px">
-      <button id="btnNightMode">🌙 자동 야간모드 (23:00~07:00): -</button>
-    </div>
-    <div class="muted" id="nightMsg" style="margin-top:8px">
-      밤 23시~아침 7시 사이에는 백라이트를 18%로 낮춰 어두운 방에서도 눈부시지 않게 합니다(0%가 되지는 않습니다).
-      아침 7시가 되면 원래 밝기(100%)로 자동으로 돌아옵니다. 기본 켜짐이고, 시각 동기화가 된 뒤에만 동작합니다.
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>소리 · 아침 브리핑</h2>
-    <div class="row"><span>볼륨</span><b id="volVal">-</b></div>
-    <input type="range" id="volRange" min="0" max="100" step="5" value="70">
-    <div class="btns" style="margin-top:10px">
-      <button class="mini primary" id="btnVolSave">볼륨 저장</button>
-      <button class="mini" id="btnBriefing">브리핑 듣기</button>
-      <button class="mini" id="btnBriefRefresh">상태 새로고침</button>
-      <button class="mini" id="btnDing">스피커 테스트 딩동</button>
-    </div>
-    <div class="muted" id="audioMsg" style="margin-top:10px">
-      ES8311 스피커로 브리핑(gonibot-status.json의 briefing_text / briefing_audio_url)을 읽어 줍니다.
-      briefing_text는 OpenAI 키가 있을 때 TTS로 읽습니다.
-      Gist에 새 브리핑을 올린 직후에는 [상태 새로고침]을 한 번 누르면 5분을 기다리지 않고 바로 받아옵니다.<br>
-      v0.6.2: 기기 옆 <b>+/KEY</b> 버튼을 짧게 누르면 볼륨 +10, <b>BOOT/-</b> 버튼을 짧게 누르면 볼륨 -10 (화면에 소리 크기 바가 2초 뜸).
-      <b>+/KEY</b>를 1초 이상 길게 누르면 녹음 시작/중지.<br>
-      v0.6.3: 가운데 <b>PWR</b> 버튼을 짧게 누르면 큰 눈·알림 상세·마감 체크 화면에서 탁상시계로 바로 돌아옵니다 (음성 녹음·재생 중에는 그대로 둠).
-    </div>
-    <div class="row" style="margin-top:10px"><span>브리핑 글</span></div>
-    <div class="muted" id="briefText" style="margin-top:-2px">-</div>
-  </div>
-
-  <div class="card">
-    <h2>🔊 스피커 음질 · 성우</h2>
-    <div class="row"><span>지금 설정</span><b id="audioCfgNow" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
-    <div class="btns" style="margin-top:10px">
-      <button class="mini" id="btnSpkEq">저음 컷 EQ (250Hz HPF + 리미터): -</button>
-      <button class="mini" id="btnAudioTest1">테스트 멘트 재생</button>
-      <button class="mini" id="btnAudioTest2">다른 멘트</button>
-    </div>
-    <div class="muted" style="margin-top:8px">
-      ON이면 내장 스피커가 제대로 재생 못 하는 250Hz 이하 저음을 2차 버터워스 하이패스로 깎아 웅웅거림·콘 떨림·찌그러짐을 줄이고,
-      3kHz +2dB 프레즌스와 소프트 리미터로 목소리를 또렷하고 부드럽게 만듭니다. 짧은 차임·알람·부팅 비프는 그대로 둡니다. 기본 ON이고,
-      <b>ON/OFF로 바꿔 [테스트 멘트 재생]을 들어 비교</b>해 보세요. 같은 문구는 SD 캐시에서 재생해 API 호출이 없습니다.
-    </div>
-
-    <div class="muted" style="margin:14px 0 6px">TTS 모델 — tts-1은 기본(빠르고 저렴), tts-1-hd는 고음질(약간 더 부드럽고 생성이 조금 느림).</div>
-    <select id="ttsModel">
-      <option value="tts-1">tts-1 (기본 · 빠름 · 저렴)</option>
-      <option value="tts-1-hd">tts-1-hd (고음질 · 약간 더 부드러움)</option>
-    </select>
-    <div class="muted" style="margin:12px 0 6px">TTS 성우 — tts-1·tts-1-hd가 공식 지원하는 9종만 넣었습니다. 바꾸면 예전 성우 SD 캐시는 쓰지 않고 새로 받습니다.</div>
-    <select id="ttsVoice">
-      <option value="alloy">alloy (기본 · 균형)</option>
-      <option value="nova">nova (밝고 또렷)</option>
-      <option value="shimmer">shimmer (부드럽고 맑음)</option>
-      <option value="sage">sage (차분)</option>
-      <option value="coral">coral (따뜻하고 친근함)</option>
-      <option value="ash">ash (단단)</option>
-      <option value="echo">echo (안정적)</option>
-      <option value="onyx">onyx (깊고 묵직함)</option>
-      <option value="fable">fable (이야기하듯)</option>
-    </select>
-    <div class="btns" style="margin-top:8px">
-      <button class="mini primary" id="btnAudioCfgSave">저장</button>
-    </div>
-    <div class="muted" id="audioCfgMsg" style="margin-top:6px">-</div>
-  </div>
-
-  <div class="card">
-    <h2>음성메모 · "아리야" 호출어</h2>
-    <div class="row"><span>상태</span><b id="voiceState">-</b></div>
-    <div class="row"><span>최근 변환 글</span><b id="voiceText" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="row"><span>최근 답변</span><b id="voiceAnswer" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="row"><span>마이크</span><b id="voiceMic" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="row"><span>메모 저장소</span><b id="voiceMemo" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="muted" id="voiceHeard" style="margin-top:4px"></div>
-    <div class="muted" id="voiceErr" style="color:#ff8b7d;margin-top:4px"></div>
-    <div class="btns" style="margin-top:10px">
-      <button class="primary" id="btnRec">음성 녹음</button>
-      <button class="mini" id="btnRecStop" style="display:none">저장하고 멈추기</button>
-      <button class="mini danger" id="btnRecCancel" style="display:none">취소</button>
-    </div>
-    <div class="muted" style="margin-top:8px">
-      보드 위쪽 KEY3 버튼, 시계 화면의 [녹음] 버튼, 또는 이 버튼으로 16kHz WAV를 10초까지 녹음해 기기에 저장합니다.
-      음성인식 키(OpenAI gpt-transcribe 또는 Groq whisper-large-v3-turbo)가 있으면 글자로 바꿔 메모에 붙입니다.
-    </div>
-
-    <div style="height:14px"></div>
-    <div class="btns" style="align-items:center">
-      <button class="mini" id="btnHotword">상시 호출어 "아리야": -</button>
-    </div>
-    <div class="muted" id="hotMsg" style="margin-top:8px">
-      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 음성인식(gpt-transcribe 또는 Groq)으로 확인해 "아리야"·"아리아"·"알리야"·"하리야"·"Aria"가 들어 있을 때만 큰 눈("네, 주인님! 말씀하세요.")으로 깨어나
-      "네, 주인님! 말씀하세요."라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. 음성인식 키(OpenAI gpt-transcribe 또는 Groq)가 필요하고 호출어 확인마다 API 사용료가 발생합니다(OpenAI는 유료, Groq는 무료 한도 안에서).
-      v0.5.0부터는 "아리야" 호출 뒤 말한 질문을 AI 두뇌(page 아래 🧠 AI 엔진 설정의 gpt-5.4-mini 또는 Gemini)로 답해(정육 원가·마진 계산 포함, 1근=600g) TTS로 바로 들려주고 화면에 들은 말과 답 요약을 띄웁니다(녹음은 메모로도 저장).
-      v0.6.0부터 피클 실행이 필요한 명령은 [PICKLE]로 분류해 ntfy 토픽으로 전달하고 "피클에 전달했어요!"라고 답합니다.
-      마이크 게인 33dB·발화 문턱은 바탕 소음에 맞춰 자동으로 오르내립니다(조용한 방은 민감하게, 시끄러운 가게는 높게 — v0.9.6부터 집 하한 170·호출어 피크 180). 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
-    </div>
-
-    <div style="height:14px"></div>
-    <div class="muted" style="margin-bottom:6px">OpenAI API Key — 이 기기의 NVS에만 저장하며 저장소·화면에는 다시 보여 주지 않습니다.</div>
-    <input type="password" id="oaiKey" placeholder="sk-... (비워 두고 저장하면 삭제)" autocomplete="off">
-    <div class="btns">
-      <button class="mini primary" id="btnKeySave">키 저장</button>
-      <button class="mini danger" id="btnKeyClear">키 삭제</button>
-    </div>
-    <div class="muted" id="keyMsg" style="margin-top:8px">-</div>
-
-    <div style="height:16px"></div>
-    <div class="muted" style="margin-bottom:6px">최근 음성메모 (최신순)</div>
-    <div id="memoList"><div class="muted">불러오는 중…</div></div>
-    <div class="btns" style="margin-top:8px">
-      <button class="mini" id="btnMemoRefresh">목록 새로고침</button>
-    </div>
-  </div>
-
-  <div class="card">
+  <div class="card" data-tab="cfg">
     <h2>🧠 AI 엔진 설정</h2>
     <div class="row"><span>지금 조합</span><b id="aiNow" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
     <div class="row"><span>최근 호출</span><b id="aiStats" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
@@ -495,56 +559,15 @@
     </div>
     <div class="muted" id="aiModelMsg" style="margin-top:6px">-</div>
 
-    <div class="muted" style="margin-top:12px">
+    <details class="help"><summary>자세히 보기</summary>
       v0.9.4: 두뇌를 <b>OpenAI gpt-5.4-mini</b> 또는 <b>Gemini 무료(gemini-helium)</b>로, 듣기를 <b>OpenAI gpt-transcribe</b> 또는
       <b>Groq whisper-large-v3-turbo</b>로 바꿉니다. Gemini가 한도(429)·네트워크·키 오류로 실패하면 OpenAI 키가 있을 때 조용히 gpt-5.4-mini로 한 번 더 시도합니다.
       말하기(TTS)는 지금처럼 OpenAI tts-1이라 OpenAI 키가 필요합니다(같은 멘트는 SD 캐시로 다시 재생). Gemini 무료 티어는 Google이 입력·응답을 제품 개선에 쓸 수 있습니다.<br>
       v0.9.5: Gemini는 Google 검색 그라운딩(실시간 검색)을 먼저 시도하고, 무료 티어 등으로 막혀 있으면 검색 없이 일반 Gemini로 조용히 넘어갑니다(→ 필요 시 OpenAI). 공릉동 현재 날씨는 보드가 바로 프롬프트에 넣어 답합니다.<br>
       v0.9.6: <b>Tavily 키</b>를 넣으면 실시간 질문(뉴스·속보·환율·달러·주가·시세·금리·오늘 경기 등)일 때만 Tavily(무료 월 1,000건)로 찾아 요약·스니펫 3줄을 붙여 답합니다. 공릉동 날씨·시간·가게 매입·납품·매출·장기 기억·알람 질문은 검색하지 않습니다. 실패·타임아웃이어도 대화는 그대로 이어집니다.
-    </div>
+    </details>
   </div>
-
-  <div class="card">
-    <h2>화면 모드</h2>
-    <div class="btns">
-      <button id="btnClock">🕐 시계 모드</button>
-      <button id="btnFace">👀 큰 눈 모드</button>
-      <button id="btnCheck">📋 마감 체크</button>
-    </div>
-    <div class="muted" id="modeMsg" style="margin-top:10px">
-      v0.6.0부터 시계 화면을 터치해도 눈 화면으로 넘어가지 않습니다 — "아리야"라고 부르거나 이 화면의 [큰 눈 모드] 버튼으로만 깨어납니다.
-      큰 눈 모드에서 10초 동안 터치가 없으면 시계로 돌아옵니다.
-      시계 화면 위쪽의 <b>마감 미입력</b> 배지를 누르면 퇴근 전 마감 체크, <b>오늘/내일 납품</b> 배지를 누르면 알림 상세 화면이 열립니다.
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>눈 표정 테스트</h2>
-    <div class="muted" style="margin:0 0 8px">눈 테마 (v0.9.7) — 기본은 🔹 EMO</div>
-    <div class="btns" id="themeBtns">
-      <button data-theme="emo">🔹 EMO (기본)</button>
-      <button data-theme="mini">💚 미니</button>
-      <button data-theme="orange">🟠 오렌지 (클래식)</button>
-    </div>
-    <div class="muted" style="margin:10px 0 10px">표정</div>
-    <div class="btns" id="exprBtns">
-      <button data-expr="neutral">기본</button>
-      <button data-expr="happy">기쁨</button>
-      <button data-expr="surprised">놀람</button>
-      <button data-expr="wink">윙크</button>
-      <button data-expr="sleepy">졸림</button>
-    </div>
-    <div class="muted" style="margin:14px 0 8px">색상</div>
-    <div class="colors" id="colorBtns">
-      <div class="sw on" data-color="orange" style="background:radial-gradient(circle at 40% 35%,#fff6d8,#ffc247 45%,#ff6a00)"></div>
-      <div class="sw" data-color="amber" style="background:radial-gradient(circle at 40% 35%,#fffae2,#ffd878 45%,#ff9810)"></div>
-      <div class="sw" data-color="red" style="background:radial-gradient(circle at 40% 35%,#fff0ec,#ff8a6c 45%,#e2220a)"></div>
-      <div class="sw" data-color="ice" style="background:radial-gradient(circle at 40% 35%,#f2fcff,#96e0ff 45%,#148cff)"></div>
-    </div>
-    <div class="muted" id="faceMsg" style="margin-top:10px">표정 버튼을 누르면 큰 눈 모드로 바뀌어 표정이 보입니다.</div>
-  </div>
-
-  <div class="card">
+  <div class="card" data-tab="cfg">
     <h2>Wi-Fi (집 · 가게 · 핫스팟)</h2>
     <div class="muted" style="margin-bottom:10px">
       부팅할 때 주변 AP를 훑어, 신호가 잡히는 저장 슬롯에 자동으로 붙습니다. 3개까지 저장됩니다.
@@ -566,8 +589,7 @@
     <button class="primary" id="btnSaveWifi" style="width:100%">이 슬롯에 저장</button>
     <div class="muted" id="wifiMsg" style="margin-top:8px">고니봇은 2.4GHz Wi-Fi만 연결됩니다.</div>
   </div>
-
-  <div class="card">
+  <div class="card" data-tab="cfg">
     <h2>펌웨어 업데이트 (OTA)</h2>
     <div class="muted" id="otaInfo" style="margin-bottom:10px">현재 버전 v- · 최신 확인 전</div>
     <div class="btns">
@@ -582,8 +604,7 @@
     <div class="bar" style="margin-top:12px"><i id="upBar"></i></div>
     <div class="muted" id="upMsg">직접 빌드한 파일을 시험할 때 사용합니다.</div>
   </div>
-
-  <div class="card">
+  <div class="card" data-tab="cfg">
     <h2>기기</h2>
     <div class="row"><span>보드</span><b>Waveshare ESP32-S3-Touch-AMOLED-2.16</b></div>
     <div class="row"><span>화면</span><b>480×480 QSPI AMOLED</b></div>
@@ -594,7 +615,7 @@
   </div>
 
   <div class="foot">
-    고니봇 v0.9.3 · 이 페이지는 고니봇이 직접 제공합니다.<br>
+    고니봇 v0.9.13 · 이 페이지는 고니봇이 직접 제공합니다.<br>
     같은 Wi-Fi에서 표시된 IP 또는 <b>http://gonibot.local</b> 로 접속할 수 있습니다.
   </div>
 </div>
@@ -608,6 +629,22 @@ let infoInFlight = false;
 let infoPending = false;
 let infoAbort = null;
 let uploading = false;
+
+/* v0.9.13: 4탭 정리 — 선택 탭을 localStorage에 기억한다 (기존 카드·DOM ID·핸들러·/api 호출은 그대로) */
+const TAB_KEY = 'gonibot_tab';
+const TAB_NAMES = ['home', 'av', 'mem', 'cfg'];
+function setTab(name){
+  const t = TAB_NAMES.indexOf(name) >= 0 ? name : 'home';
+  document.body.dataset.tab = t;
+  document.querySelectorAll('#tabBar button').forEach(b => {
+    const on = b.dataset.tab === t;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  try { localStorage.setItem(TAB_KEY, t); } catch(e){}
+}
+document.querySelectorAll('#tabBar button').forEach(b => { b.onclick = () => setTab(b.dataset.tab); });
+setTab((() => { try { return localStorage.getItem(TAB_KEY) || 'home'; } catch(e) { return 'home'; } })());
 
 function setText(el, t){ if(el.textContent !== t) el.textContent = t; }
 function esc(s){
@@ -740,6 +777,19 @@ function renderVoice(i){
   setText($('#voiceHeard'), v.last_heard
       ? '들은 말: "' + v.last_heard + '" · 발화 감지 ' + (v.vad_hits || 0) + '회 · 호출어 인정 ' + (v.wake_hits || 0) + '회'
       : '');
+  /* v0.9.13: 호출어 확인 STT 상한·백오프 상태 한 줄 */
+  if ($('#hotGate') && v.wake_stt_max_hour != null) {
+    let g = '최근 1시간 호출어 확인 ' + (v.wake_stt_hour || 0) + '/' + v.wake_stt_max_hour + '회 · 유료 ' + (v.wake_stt_hour_paid || 0) + '/' + (v.wake_stt_paid_max_hour || 0);
+    if (v.wake_stt_rest_sec > 0) {
+      g += ' · ⏸ 상한 휴식, 약 ' + Math.max(1, Math.ceil(v.wake_stt_rest_sec / 60)) + '분 뒤 재개 (부팅 후 ' + (v.wake_stt_total || 0) + '회)';
+    } else if (v.wake_stt_wait_sec > 0) {
+      g += ' · 다음 확인 ' + v.wake_stt_wait_sec + '초 후 (부팅 후 ' + (v.wake_stt_total || 0) + '회)';
+    } else {
+      g += ' · 지금 확인 가능 (부팅 후 ' + (v.wake_stt_total || 0) + '회)';
+    }
+    if (v.wake_stt_paid_now) g += ' · 유료 직행';
+    setText($('#hotGate'), g);
+  }
   /* v0.4.8: 메모 저장소 상태(마운트·건수·남은 공간)와 "네, 주인님!" 캐시 */
   if (v.memo_count != null) {
     const kb = n => (n == null ? '-' : (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + 'GB' : (n >= 1024 ? Math.round(n / 1024) + 'MB' : n + 'KB')));

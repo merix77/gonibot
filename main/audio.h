@@ -123,6 +123,12 @@ bool audio_ntfy_send(const char *topic, const char *text, char *err_out, size_t 
 bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_len, char *err_out,
                    size_t err_len, const char *prompt);
 
+/* v0.9.13: 호출어 확인 STT 과금 안전장치용 —
+ *  audio_stt_hotword_paid_now(): 지금 호출어 STT를 보내면 OpenAI 유료로 갈 상황인지(OpenAI 키만 있음·Groq 쿨다운 중),
+ *  audio_stt_last_paid(): 직전 audio_stt_wav()가 실제로 OpenAI에 요청을 보냈는지(Groq 실패 폴백 포함). */
+bool audio_stt_hotword_paid_now(void);
+bool audio_stt_last_paid(void);
+
 /* 마이크 녹음 — 16kHz 16bit mono */
 bool audio_mic_open(void);
 void audio_mic_close(void);

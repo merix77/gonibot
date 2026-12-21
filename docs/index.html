@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.9.12</div>
+    <div class="tag" id="ver">v0.9.13</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,16 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v0.9.13 — 웹 4탭 정리 · PANIC(4) 스택 여유·에러 경로 방어 · 호출어 확인 STT 시간당 상한(총 20회·유료 4회)</h2>
+    <ul>
+      <li><b>웹 4탭</b>: 헤더 아래 sticky 탭 바(<code>홈</code>/<code>화면·소리</code>/<code>기억·SD</code>/<code>설정</code>, <code>localStorage['gonibot_tab']</code> 기억)로 20개 카드를 묶었습니다. 홈 맨 위는 <code>상태</code> → <code>음성메모 · "아리야" 호출어</code>(호출어 ON/OFF 옆 <b>로그 다운로드</b> <code>/api/sd/log?dl=1</code>·상한 상태 한 줄 <code>#hotGate</code>). 기존 DOM ID 177개·JS 핸들러·<code>/api/*</code> 호출은 그대로, 긴 개발 설명 10곳은 <code>&lt;details class="help"&gt;</code>로 접었습니다.</li>
+      <li><b>PANIC(4) 조사·방어</b>: 2026-12-21 20:04 두 건(<code>STT OK</code> 직후·<code>GOT_IP</code> 9초 뒤, SD 로그에는 리셋 원인만 있어 백트레이스 없음) 점검에서 확인된 결함을 고쳤습니다 — <code>wakecache</code> 태스크가 6,144B 스택에서 호출 응답 TTS(TLS 핸드셰이크)를 받던 것 → <b>10,240B</b>, <code>voice</code> 10,240 → <b>12,288B</b>, <code>stt_http_once()</code>가 타임아웃(<code>write=-1</code>)·상대 끊김(<code>write=-80</code>)일 때 <code>esp_http_client_fetch_headers()</code>로 죽은 연결을 다시 붙잡지 않음. 근본 원인은 단정하지 않았습니다.</li>
+      <li><b>호출어 확인 STT 과금·폭주 게이트</b>(<code>HOTWORD_GATE_PURE</code>·<code>HOTWORD_STT_*</code>): 실기 1시간 214회(호출어 인정 0회) 폭주를 막기 위해 호출어 모니터 STT에만 연속 미인정 8초→45초(+4초씩), 실패 15초, OpenAI 유료 직행이면 30초→180초, <b>1시간 창 상한 총 20회·유료 4회</b>(상한 시 창 끝까지 휴식, 호출어 인정 시 연속 0)를 적용. VAD <code>noise×3+40 → noise×4+60</code>(가게 문턱 346→468, 집 하한 170 그대로)·<code>VOICE_WAKE_LOUD_FRAMES 2→3</code>. 하루 10시간 매장 기준 최대 <b>200회·유료 최대 40회</b>. 본 명령·버튼·웹 녹음은 그대로입니다.</li>
+      <li><b>그대로인 것</b>: v0.9.12 <code>HTTP_RX_CHUNK 4096</code>·<code>HTTP_TX_CHUNK 1024</code>, v0.9.11 <code>[TTS]</code> 로그·Groq 429 60분 쿨다운, v0.9.10 Wi-Fi 절전 해제·httpd keep-alive·폴링 가드, v0.9.9~v0.9.4 기능 모두.</li>
     </ul>
   </div>
 
@@ -443,7 +453,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.9.12 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v0.9.13 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

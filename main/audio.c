@@ -2771,6 +2771,27 @@ static int s_stt_groq_fail_streak = 0;
 static bool s_stt_groq_saw_429 = false; /* v0.9.11: 이번 연속 실패에 HTTP 429(한도 초과)가 있었는지 */
 static int64_t s_stt_groq_cool_until_us = 0;
 
+/* v0.9.13: 호출어 확인 STT 과금 안전장치용 진단 — voice.c 게이트(hw_gate_*)가 읽는다.
+ *  s_stt_last_paid: 직전 audio_stt_wav()가 OpenAI로 요청을 보냈는지(Groq 실패로 인한 폴백 포함).
+ *  audio_stt_hotword_paid_now(): 지금 호출어 STT를 보내면 OpenAI 유료로 갈 상황인지(키 없음·Groq 쿨다운). */
+static bool s_stt_last_paid = false;
+
+bool audio_stt_last_paid(void)
+{
+    return s_stt_last_paid;
+}
+
+bool audio_stt_hotword_paid_now(void)
+{
+    if (!oai_key_is_set()) {
+        return false; /* OpenAI 키가 없으면 유료 호출 자체가 없다 */
+    }
+    if (!ai_engine_groq_set()) {
+        return true; /* Groq 키 없음 → OpenAI 직행 */
+    }
+    return stt_groq_skip_now(s_stt_groq_cool_until_us, esp_timer_get_time(), true); /* Groq 쿨다운 중이면 유료 직행 */
+}
+
 /* 한 엔진(groq 또는 openai)으로 STT 요청을 한 번 보낸다.
  *  v0.9.8: 실패 지점을 세분화해 남긴다 — 연결 실패는 esp_err_to_name(), 음성 전송 실패는 보낸 바이트·write 반환값·서버 HTTP. */
 static bool stt_http_once(bool groq, const uint8_t *wav, size_t len, char *text_out, size_t text_len,
@@ -2875,9 +2896,12 @@ static bool stt_http_once(bool groq, const uint8_t *wav, size_t len, char *text_
     {
         int wav_errno = 0;
         if (!http_write_all_ex2(cli, (const char *)wav, (int)len, &wav_sent, &wav_w, &wav_errno)) {
-            /* v0.9.8: 서버가 먼저 응답(예: 401 키 오류·413 크기 초과)하고 연결을 닫았을 수 있으니 상태 코드를 한 번 읽어 본다 */
-            esp_http_client_fetch_headers(cli);
-            status = esp_http_client_get_status_code(cli);
+            /* v0.9.8: 서버가 먼저 응답(예: 401 키 오류·413 크기 초과)하고 연결을 닫았을 수 있으니 상태 코드를 한 번 읽어 본다.
+             * v0.9.13: 다만 타임아웃(-1)·상대 끊김(-80)은 연결이 이미 죽어 있어 묻지 않는다(남은 timeout_ms만큼 또 붙잡을 수 있다). */
+            if (wav_w != -1 && !stt_write_err_is_conn_reset(wav_w)) {
+                esp_http_client_fetch_headers(cli);
+                status = esp_http_client_get_status_code(cli);
+            }
             if (err_out != NULL) {
                 if (status > 0) {
                     snprintf(err_out, err_len, "음성 전송 실패 (%d/%d바이트, write=%d, 서버 HTTP %d)", wav_sent, (int)len,
@@ -2994,6 +3018,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
     if (err_out != NULL && err_len > 0) {
         err_out[0] = '\0';
     }
+    s_stt_last_paid = false; /* v0.9.13: 이번 호출에서 OpenAI 요청을 보냈는지 */
     if (wav == NULL || len < 44) {
         if (err_out != NULL) {
             snprintf(err_out, err_len, "녹음 데이터 없음");
@@ -3038,6 +3063,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
         if (stt_should_fallback(true, gstatus, oai_set)) {
             char oerr[160] = "";
             int ostatus = 0;
+            s_stt_last_paid = true; /* v0.9.13: Groq 실패 → OpenAI 폴백 요청 */
             if (stt_http_once(false, wav, len, text_out, text_len, oerr, sizeof(oerr), prompt, &ostatus)) {
                 sd_log("AI", "STT 폴백 OK — groq 실패(%.70s) → openai gpt-transcribe", gerr);
                 if (err_out != NULL && err_len > 0) {
@@ -3058,6 +3084,7 @@ bool audio_stt_wav(const uint8_t *wav, size_t len, char *text_out, size_t text_l
 
     if (oai_set) {
         /* Groq 키 없음 또는 Groq 쿨다운 중 → OpenAI gpt-transcribe */
+        s_stt_last_paid = true; /* v0.9.13 */
         return stt_http_once(false, wav, len, text_out, text_len, err_out, err_len, prompt, NULL);
     }
     if (err_out != NULL && err_len > 0) {

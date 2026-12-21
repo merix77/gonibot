@@ -1,3 +1,45 @@
+## 고니봇 v0.9.13 — 웹 4탭 정리 · PANIC(4) 스택 여유·에러 경로 방어 · 호출어 확인 STT 시간당 상한(총 20회·유료 4회)
+
+- **웹 4탭 정리**: `main/web/index.html` 헤더 아래에 sticky 탭 바(`홈` / `화면·소리` / `기억·SD` / `설정`, 선택은 `localStorage['gonibot_tab']`)를 두고 20개 카드를 `data-tab`으로 묶었습니다. 홈 맨 위는 `상태` → `음성메모 · "아리야" 호출어`(호출어 ON/OFF 옆 **로그 다운로드** `/api/sd/log?dl=1` · 상한 상태 한 줄 `#hotGate`), 그 아래 `소리 · 아침 브리핑`·`알람 · 타이머`·`마감·납품 알림`. 기존 카드 20개·DOM ID 177개·JS 핸들러·`/api/*` 호출은 100% 그대로이고, 길게 늘어선 개발 설명 10곳은 `<details class="help"><summary>자세히 보기</summary>…</details>`로 접었습니다(내용은 삭제하지 않음).
+- **PANIC(4) 조사·방어**: 실기 2026-12-21 20:04 `v0.9.12`에서 `PANIC(4)`가 두 번 연속(`STT OK` 직후·`GOT_IP` 9초 뒤) 났습니다. SD 로그에는 리셋 원인만 남아 백트레이스가 없어 근본 원인은 단정하지 않고, 점검에서 확인된 결함을 고쳤습니다 — ① `wakecache` 태스크가 6,144B 스택에서 호출 응답 TTS(TLS 핸드셰이크)를 직접 받던 것 → **10,240B**, ② `voice` 태스크 10,240B → **12,288B**(status와 같은 TLS 여유), ③ `stt_http_once()`가 WAV 쓰기 실패가 타임아웃(`-1`)·상대 끊김(`-80`)일 때 `esp_http_client_fetch_headers()`로 죽은 연결을 다시 붙잡지 않음.
+- **호출어 확인 STT 과금·폭주 상한**: 실기 로그에서 매장 소음에 반응해 **호출어 인정 0회**인 채로 1시간에 OpenAI 유료 STT를 180여 회(전체 214회) 호출하던 것을, 호출어 모니터의 STT에만 게이트(`HOTWORD_GATE_PURE`, `HOTWORD_STT_*`)를 걸어 막았습니다 — 연속 미인정 시 간격 **8초→45초**(+4초씩), STT 실패 뒤 15초, **OpenAI 유료 직행(Groq 키 없음·60분 쿨다운)이면 30초→180초**, **1시간 창 상한 총 20회·유료 4회**(닿으면 창이 끝날 때까지 휴식, 호출어 인정 시 연속 0). VAD도 가게 소음 문턱 `noise×3+40 → noise×4+60`(346→468, 집 하한 170 그대로)·`VOICE_WAKE_LOUD_FRAMES 2→3`으로 조정했습니다. 본 명령(호출 성공 뒤 질문·버튼·웹 녹음·알람 음성 끄기)은 그대로입니다. → 하루 10시간 매장에 켜 둬도 호출어 확인 STT 최대 **200회**(20×10시간), 그중 OpenAI 유료 최대 **40회**(4×10시간).
+
+### 실기 로그 증거 (v0.9.12, 2026-12-21 19:17~20:04, 가게 `KT_GiGA_8D24`)
+```
+2026-12-21 19:17:00 [AI] Groq STT 3회 연속 실패(HTTP 429) — 60분 동안 건너뛰고 OpenAI로 직행
+2026-12-21 19:24:02~20:00:55 [AI] STT OK openai 1.6~2.2s HTTP 200 … (거의 5~15초 간격, 호출어 인정 0회)
+2026-12-21 20:04:08 [AI] STT FAIL openai 16063ms HTTP -1 — 음성 전송 실패 (1024/30124바이트, write=-1) errno=0 [TIMEOUT/ESP_FAIL]
+2026-12-21 20:04:08 [WAKE] 호출어 확인 STT 실패 (0.9s): 음성 전송 실패 (1024/30124바이트, write=-1) errno=0 [TIMEOUT/ESP_FAIL]
+2026-12-21 20:04:17 [AI] STT OK openai 1654ms HTTP 200
+2026-12-21 20:01:30 [BOOT] 준비 완료 v0.9.12 · 리셋 원인 PANIC(4)
+2026-12-21 20:01:36 [WIFI] 연결됨 SSID=KT_GiGA_8D24 IP=172.30.1.58 RSSI=-55
+2026-12-21 20:01:45 [BOOT] 준비 완료 v0.9.12 · 리셋 원인 PANIC(4)   ← GOT_IP 9초 뒤 또
+```
+(20:01:30~20:01:57 시각은 SNTP 동기화 전 NVS 복원 시계라 실제보다 약 3분 느립니다.)
+
+### 1. PANIC(4) 점검 범위와 결론 (확인된 결함 vs 방어 조치)
+- **점검한 곳**: `audio.c` `stt_http_once()`·`audio_stt_wav()`·`http_write_all_ex2()`(1,024B 조각)·`http_read_body()`·`http_fetch_headers_retry()`·`esp_http_client_cleanup()` 오류 반환 경로(ESP-IDF 5.5.5 `esp_http_client.c`·`esp_transport_ssl.c`·`etls` 소스 대조), `voice.c` `hotword_monitor_loop()`·`voice_task` 스택(호스트 -O2 컴파일 근사 `voice_task` 프레임 2,088→2,120B, `do_record_cmd` 1,336·`stt_http_once` 856·`audio_stt_wav` 376B 그대로), `main.c`·`status_client.c`·`weather.c`·`wifi_mgr.c` GOT_IP 직후 경로.
+- **확인된 결함(수정)**: ① `wake_cache_task`("wakecache")는 캐시 파일이 없을 때 `wake_reply_fetch()`→`audio_tts_wav_buffer()`로 **TTS TLS 핸드셰이크를 6,144B 스택에서** 했다 — v0.9.7 `ttspair`가 같은 경로에 8,192B("TLS·HTTP 핸드셰이크 여유")를 준 것과 맞지 않는 스택 오버플로 위험 → `10240`. ② `voice` 10,240→12,288B. ③ `stt_http_once()`의 WAV 전송 실패 사유 확인용 `esp_http_client_fetch_headers()`가 타임아웃(`write=-1`)·상대 끊김(`write=-80`)일 때도 불려 이미 죽은 소켓을 다시 기다릴 수 있었다 → 그 두 경우는 생략.
+- **방어로 남긴 것**: `voice` 스택 +2KB는 PANIC 두 건이 모두 호출어 STT(전송/핸드셰이크) 시간대에 났기 때문이며, **백트레이스가 없어 직접 원인으로 단정하지 않습니다**. 그 밖에 `esp_http_client_cleanup()`은 연결 실패(state INIT)에서도 안전함(`base_close`·`esp_tls_conn_destroy(NULL)`은 -1 반환)을 IDF 소스로 확인해 코드 변경 없음. v0.9.10 `WIFI_PS_NONE`·v0.9.11 큐 확인·v0.9.12 청크 읽기/쓰기에서는 새 결함을 찾지 못했습니다.
+- **다음에 같은 일이 나면**: 시리얼 로그(`idf.py monitor` 또는 USB 연결)로 "A stack overflow in task …" / Guru Meditation 백트레이스를 받으면 원인 태스크를 특정할 수 있습니다. `/api/info.voice.stack_free`로 voice 태스크 잔여 스택(바이트)을 계속 볼 수 있습니다.
+
+### 2. 호출어 확인 STT 게이트 (main/voice.c `HOTWORD_GATE_PURE`, main/app_config.h `HOTWORD_STT_*`)
+- **게이트 규칙**: `hw_gate_check()`가 매 호출어 후보 직전에 ① 1시간 창 상한(`calls ≥ 20` 또는 `paid ≥ 4` → `HW_GATE_LIMIT`, 창 끝까지 휴식) ② `next_ok_us` 전(`HW_GATE_WAIT`) ③ 허용(`HW_GATE_OK`)을 판정. 막히면 후보 캡처·STT를 아예 하지 않고 프레임 읽기(마이크 게이지)만 계속합니다.
+- **간격·백오프 (`hw_gate_gap_ms`)**: 무료/일반 = `8초 + 4초×(연속−1)` 상한 45초, 실패 시 최소 15초. OpenAI 유료 직행 = `30초 + 15초×(연속−1)` 상한 180초, 실패 시 최소 45초. `ok && woke`(호출어 인정)면 `streak=0`, 미인정·실패는 `streak++`.
+- **유료 판정**: `audio_stt_hotword_paid_now()`(OpenAI 키 있음 && (Groq 키 없음 || `stt_groq_skip_now()` 쿨다운 중))으로 호출 전 예약 카운트, 호출 뒤 `audio_stt_last_paid()`(Groq 실패→OpenAI 폴백에서 `true`)로 예상과 다르면 `paid++` 보정 → **유료는 1시간 창에 최대 4회**를 넘지 않습니다.
+- **VAD**: `VOICE_VAD_NOISE_MULT 3→4`, `VOICE_VAD_NOISE_ADD 40→60` (실기 가게 바탕 소음 ~102 → 문턱 448~468, 집 유휴 17 → 최소값 170 그대로), `VOICE_WAKE_LOUD_FRAMES 2→3`(90ms 연속). `VOICE_VAD_MIN_RMS 170`·`VOICE_STT_MIN_PEAK 180`·`contains_wake_word()` 목록·`WAKE_COOLDOWN_MS 800`은 그대로(집 원거리 호출 유지).
+- **상한 계산(하루 10시간 매장)**: 1시간 창 = 20회(그중 유료 4회) → **총 최대 200회(유료 최대 40회)**. 첫 창은 첫 호출에서 1시간을 세므로 실제로는 더 적습니다. Groq(무료)가 정상이면 유료는 0회이며, Groq 429로 3연속 실패 뒤 60분 쿨다운에 들어가면 그 시간은 유료 직행 강한 백오프 + 유료 상한 4회가 적용됩니다.
+
+### 3. 웹 4탭 정리 (main/web/index.html)
+- 탭 바: `홈`(상태 / 음성메모·"아리야" 호출어 / 소리·아침 브리핑 / 알람·타이머 / 마감·납품 알림) · `화면·소리`(화면 모드 / 눈 표정 테스트 / 화면 방향·자동 회전 / 스피커 음질·성우 / 커스텀 효과음·알람음) · `기억·SD`(아리 장기 기억 / 음성 메모(SD카드) / SD카드 활용(128GB) / TTS 오프라인 캐시 / 블랙박스 아카이브 / SD 이사) · `설정`(AI 엔진 설정 / Wi-Fi / 펌웨어 업데이트(OTA) / 기기).
+- 홈 호출어 카드: `상시 호출어 "아리야": ON/OFF` 버튼 옆 **로그 다운로드** 링크, 그 아래 `#hotGate` 한 줄 — 예: `최근 1시간 호출어 확인 3/20회 · 유료 0/4 · 다음 확인 8초 후 (부팅 후 12회)`, 상한 휴식 중이면 `⏸ 상한 휴식, 약 32분 뒤 재개`.
+- 검증: DOM ID 177개 전부 유지(새로 `tabBar`·`linkHotLogDl`·`hotGate` 3개 추가), `/api/*` 호출 유지, `<script>` esprima 문법 검사 통과, HTML 태그 짝 검사 통과, 원문 텍스트 손실 0(버전 표기 v0.9.3→v0.9.13만 변경).
+
+### 검증
+- `scratch/gonibot-check/check.sh` 통과(31개 C 파일 + CMake 소스 목록).
+- 호스트 단위 시험 19종 전부 통과 — 기존 18종 + 신규 **`v0913_test.py`**: `HOTWORD_GATE_PURE` 실제 소스를 컴파일해 미인정 백오프(8→12→…→45초)·호출어 인정 시 연속 0·STT 실패 15초·유료 직행(30→45→…→180초)·Groq 폴백 보정(유료 +1)·시간당 상한 20회/유료 4회·1시간 창 롤·`paid` 상한 시 추가 호출 거절을 실행 검증하고, `HOTWORD_STT_*` 상수·VAD 상수·`voice`/`wakecache` 스택·`/api/info` 필드·index.html 4탭(카드 20개·`data-tab`·`localStorage`·`details.help` 10곳·`#hotGate`·`linkHotLogDl`)·문서·이전 버전 보존을 검사. 기존 v0912 시험의 버전 고정(`VERSION == 0.9.12`, docs 태그 v0.9.12)만 이후 버전에서도 통과하도록 완화.
+- 실기 확인 체크리스트: ① 상단 4탭 전환·새로고침 후 선택 탭 유지 ② 홈 호출어 카드 `#hotGate` 한 줄과 `로그 다운로드` ③ 배경음 많은 가게에서 호출어 확인 간격이 점점 벌어지고 `[WAKE] 호출어 아님 — 다음 확인 N초 뒤 …`가 남는지 ④ "아리야" 호출·명령은 그대로 되는지.
+
 ## 고니봇 v0.9.12 — TTS 응답 `HTTP_RX_CHUNK 4096` 조각 읽기·`-ESP_ERR_HTTP_EAGAIN` 재시도 · STT 전송 `HTTP_TX_CHUNK` 1024·`errno=%d` 로그
 
 실물 v0.9.11 SD 로그(2026-12-20 10:33~10:58, 집 `U+NetDA33`·가게 `KT_GiGA_8D24` 공통)에서 두 가지 네트워크/전송 버그가 드러났습니다 — ① TTS 응답이 `3,327B`·`12,927B`·`38,972B`·`54,187B`처럼 중간에서 `TTS 응답 수신 실패`로 끊기고(`10:57:23~10:58:05` `[TTS] 수신 FAIL` 5회 중 성공은 `76KB` 1회뿐) ② STT 전송이 `4096/N바이트, write=-1`로 약 16초 만에 실패(10:27~10:56 수십 차례, `write=-80` 포함)한 것입니다. 둘 다 **응답/요청을 한 번에 통째로 읽고 쓰던 것**이 뿌리였습니다.

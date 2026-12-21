@@ -67,15 +67,17 @@ static const char *TAG = "voice";
  *  (발화 감지 1회·호출어 인정 0회, 들은 말 "차비스!"). 가게 오탐의 주원인이던 Whisper prompt 메아리는
  *  v0.4.9에서 prompt=NULL로 이미 막았으므로, 문턱은 바탕 소음에 비례해 자동으로만 올라가면 된다.
  * v0.9.6: 실물 제보 "가까이서 불러야 하네" — 집의 고정 하한만 200 → 170, 후보 피크 220 → 180으로 15~18% 낮춘다.
- *  가게(바탕 소음 200 → 문턱 640)는 바탕 소음×3+40이 지배해 그대로이고, 조용한 집에서만 더 멀리서도 잡힌다.
- *  호출어 감시의 마지막 STT 피크(VOICE_STT_MIN_PEAK)도 같이 낮춰야 2~3m의 작은 "아리야"가 STT로 간다. */
-#define VOICE_VAD_MIN_RMS     170   /* v0.9.6: 200 → 170 (집 유휴 17, 바탕소음×3+40은 그대로) */
-#define VOICE_VAD_NOISE_MULT  3     /* v0.4.11: 2.5 → 3 (바탕 소음 ×3) */
-#define VOICE_VAD_NOISE_ADD   40    /* v0.4.11: 소음 ×3에 더하는 여유분 — 집 17→91(→최소 200), 가게 200→640 */
-#define VOICE_VAD_NOISE_INIT  100   /* v0.4.11: 감시 시작 때 바탕 소음 초기값(300 → 100, 첫 문턱 940 → 340으로 빨리 적응) */
+ *  가게(바탕 소음 200 → 문턱 860)는 바탕 소음×4+60이 지배해 v0.9.6 때와 같이 조용한 집에서만 더 멀리서도 잡힌다.
+ *  호출어 감시의 마지막 STT 피크(VOICE_STT_MIN_PEAK)도 같이 낮춰야 2~3m의 작은 "아리야"가 STT로 간다.
+ * v0.9.13: 실기 가게(바탕 소음 102 → 문턱 346)에서 소음이 계속 문턱을 넘어 1시간 214회 STT를 부른 문제로 ×3+40 → ×4+60,
+ *  LOUD_FRAMES 2 → 3. 집 유휴 17 → 17×4+60=128 < 최소 170 이라 조용한 방 문턱은 그대로다. */
+#define VOICE_VAD_MIN_RMS     170   /* v0.9.6: 200 → 170 (집 유휴 17 → 최소 170 그대로, v0.9.13 ×4+60에도 영향 없음) */
+#define VOICE_VAD_NOISE_MULT  4     /* v0.4.11: 2.5 → 3 · v0.9.13: 3 → 4 (실기 가게 바탕 소음 ~102 → 문턱 448, 집 17→128→최소 170 그대로) */
+#define VOICE_VAD_NOISE_ADD   60    /* v0.4.11: 40 · v0.9.13: 60 — 가게 소음 문턱 346 → 468로 올려 잦은 오발화를 줄임 (집 하한 170엔 영향 없음) */
+#define VOICE_VAD_NOISE_INIT  100   /* v0.4.11: 감시 시작 때 바탕 소음 초기값 — v0.9.13 문턱식(×4+60)으로 첫 문턱 460(집 유휴 17로 몇 초 안에 내려와 하한 170) */
 #define VOICE_SPEECH_RMS      250   /* v0.4.7: 900 → 500 → v0.4.11: 250 (조용한 방 원거리 명령이 무음 취급돼 취소되지 않게) */
 #define VOICE_END_SILENCE_MS  2800  /* v0.7.1: 1500 → 2800 (말 끝나기 전에 "생각 중"으로 끊기지 않게 — 어미가 흐려진 뒤 2.8초 기다린다) */
-#define VOICE_WAKE_LOUD_FRAMES 2    /* v0.4.9: 3 → v0.4.11: 2 (30ms 프레임 2개 = 60ms 연속이면 호출어 후보 — 조용한 방 반응을 빠르게) */
+#define VOICE_WAKE_LOUD_FRAMES 3    /* v0.4.9: 3 → v0.4.11: 2 → v0.9.13: 3 (30ms 프레임 3개 = 90ms 연속 — 자동문·칼질·접시 소리의 한두 프레임 튐을 걸러낸다) */
 /* v0.9.11: 큐·미룸 칸 — [테스트 멘트 재생] 명령이 녹음/호출어 루프에서 씹히지 않게 한다 */
 #define VOICE_CMD_QUEUE_LEN   16    /* v0.9.11: 8 → 16 (감시 루프가 잠깐 바쁠 때 여러 번 눌러도 안 밀리게) */
 #define VOICE_CMD_DEFER_MAX   16    /* 녹음 중 들어온 다른 명령을 녹음이 끝난 뒤로 미뤄 두는 칸 수 (큐와 같은 크기) */
@@ -303,6 +305,124 @@ static void st_set_heard(const char *text, bool wake)
     }
 }
 
+/* ==== HOTWORD_GATE_PURE_BEGIN ==== */
+/* v0.9.13: 호출어 확인 STT 과금·폭주 게이트 — 순수 구간(호스트 단위 시험용). voice 태스크 한 곳에서만 쓴다.
+ *  실기 로그(2026-12-21 19:17~20:00, 가게 KT_GiGA_8D24)에서 매장 소음에 반응해 호출어 인정 0회인 채로
+ *  OpenAI 유료 STT를 1시간에 180여 회(전체 214회) 호출했다 → 호출어 모니터의 STT에만 간격·백오프·시간당 상한을 건다.
+ *  본 명령(호출 성공 뒤 질문·버튼·웹 녹음·알람 음성 끄기)은 이 게이트를 타지 않는다. */
+typedef struct {
+    int64_t window_start_us; /* 현재 1시간 창 시작 (0 = 아직 없음) */
+    int calls;               /* 이번 창의 호출어 확인 STT 횟수 (무료+유료) */
+    int paid;                /* 이번 창의 OpenAI 유료(예상·폴백 포함) 호출어 확인 횟수 */
+    int streak;              /* 연속 호출어 미인정 횟수 (호출어 인정 시 0) */
+    unsigned total;          /* 부팅 후 누적 호출어 확인 STT 횟수 */
+    int64_t next_ok_us;      /* 다음 호출어 확인 STT 허용 시각 */
+    bool limit_logged;       /* 이번 창의 상한 휴식 로그를 이미 남겼는지 */
+    bool paid_now;           /* 마지막 판정: 지금 유료(OpenAI)로 가는 상태인지 (표시용) */
+} hw_gate_t;
+
+enum {
+    HW_GATE_OK = 0,    /* 지금 호출어 확인 STT 해도 됨 */
+    HW_GATE_WAIT = 1,  /* 간격·백오프 대기 중 */
+    HW_GATE_LIMIT = 2, /* 1시간 창 상한 — 창이 끝날 때까지 휴식 */
+};
+
+static hw_gate_t s_hw_gate; /* voice 태스크가 쓰고, voice_get_status()가 읽기만 한다 */
+
+/* 1시간 창을 굴린다 — 첫 판정이거나 창이 끝났으면 새 창을 연다. */
+static void hw_gate_roll(hw_gate_t *g, int64_t now_us)
+{
+    if (now_us <= 0) {
+        now_us = 1;
+    }
+    if (g->window_start_us == 0 || (now_us - g->window_start_us) >= (int64_t)HOTWORD_STT_WINDOW_MS * 1000) {
+        g->window_start_us = now_us;
+        g->calls = 0;
+        g->paid = 0;
+        g->limit_logged = false;
+    }
+}
+
+/* 지금 호출어 확인 STT를 해도 되는가. wait_ms_out에는 남은 대기(WAIT) 또는 휴식(LIMIT) 시간(ms). */
+static int hw_gate_check(hw_gate_t *g, int64_t now_us, bool paid_now, int64_t *wait_ms_out)
+{
+    g->paid_now = paid_now;
+    hw_gate_roll(g, now_us);
+    int64_t wait_ms = 0;
+    int verdict = HW_GATE_OK;
+    const int64_t win_end = g->window_start_us + (int64_t)HOTWORD_STT_WINDOW_MS * 1000;
+    if (g->calls >= HOTWORD_STT_MAX_PER_HOUR || g->paid >= HOTWORD_STT_PAID_MAX_PER_HOUR) {
+        verdict = HW_GATE_LIMIT;
+        wait_ms = (win_end > now_us) ? (win_end - now_us) / 1000 : 0;
+    } else if (now_us < g->next_ok_us) {
+        verdict = HW_GATE_WAIT;
+        wait_ms = (g->next_ok_us - now_us) / 1000;
+    }
+    if (wait_ms_out != NULL) {
+        *wait_ms_out = wait_ms;
+    }
+    return verdict;
+}
+
+/* 호출어 확인 STT를 막 보냈다 — 횟수 기록 (유료 예상이면 유료 횟수도 +1). */
+static void hw_gate_note_call(hw_gate_t *g, bool paid_pred)
+{
+    g->calls++;
+    g->total++;
+    if (paid_pred) {
+        g->paid++;
+    }
+}
+
+/* 다음 호출까지 최소 간격(ms) — 연속 미인정 횟수(streak)와 유료 여부·실패 여부로 정한다.
+ *  streak 0(호출어 인정)이면 기본 간격, streak 1→기본, 2→기본+STEP, ... 상한에서 멈춘다. */
+static int hw_gate_gap_ms(int streak, bool paid, bool failed)
+{
+    const int extra_n = (streak > 1) ? (streak - 1) : 0;
+    if (paid) {
+        int gap = HOTWORD_STT_PAID_MIN_GAP_MS + extra_n * HOTWORD_STT_PAID_STEP_MS;
+        if (gap > HOTWORD_STT_PAID_MAX_GAP_MS) {
+            gap = HOTWORD_STT_PAID_MAX_GAP_MS;
+        }
+        if (failed && gap < HOTWORD_STT_PAID_ERR_GAP_MS) {
+            gap = HOTWORD_STT_PAID_ERR_GAP_MS;
+        }
+        return gap;
+    }
+    int gap = HOTWORD_STT_MIN_GAP_MS + extra_n * HOTWORD_STT_BACKOFF_STEP_MS;
+    if (gap > HOTWORD_STT_MAX_GAP_MS) {
+        gap = HOTWORD_STT_MAX_GAP_MS;
+    }
+    if (failed && gap < HOTWORD_STT_ERR_GAP_MS) {
+        gap = HOTWORD_STT_ERR_GAP_MS;
+    }
+    return gap;
+}
+
+/* STT 결과 반영: 호출어 인정이면 streak 0, 아니면(미인정·실패) +1 뒤 다음 허용 시각을 정한다.
+ *  paid_pred(호출 전 예상 유료)와 paid_actual(실제 OpenAI 요청 여부)이 다르면(폴백) 유료 횟수를 +1 보정. */
+static void hw_gate_note_result(hw_gate_t *g, int64_t now_us, bool ok, bool woke, bool paid_pred, bool paid_actual,
+                                int *gap_ms_out)
+{
+    if (paid_actual && !paid_pred) {
+        g->paid++;
+    }
+    if (ok && woke) {
+        g->streak = 0;
+    } else {
+        g->streak++;
+        if (g->streak > 8) {
+            g->streak = 8; /* 간격 상한이 있어 더 셀 필요 없음 */
+        }
+    }
+    const int gap = hw_gate_gap_ms(g->streak, paid_pred || paid_actual, !ok);
+    g->next_ok_us = now_us + (int64_t)gap * 1000;
+    if (gap_ms_out != NULL) {
+        *gap_ms_out = gap;
+    }
+}
+/* ==== HOTWORD_GATE_PURE_END ==== */
+
 void voice_get_status(voice_status_t *out)
 {
     if (out == NULL) {
@@ -314,6 +434,27 @@ void voice_get_status(voice_status_t *out)
         xSemaphoreGive(s_st_mtx);
     }
     out->hotword = s_hotword;
+    /* v0.9.13: 호출어 확인 STT 게이트 상태 (/api/info 「호출어」 카드 한 줄 표시용) */
+    out->wake_stt_total = s_hw_gate.total;
+    out->wake_stt_hour = (unsigned)s_hw_gate.calls;
+    out->wake_stt_hour_paid = (unsigned)s_hw_gate.paid;
+    out->wake_stt_max_hour = HOTWORD_STT_MAX_PER_HOUR;
+    out->wake_stt_paid_max_hour = HOTWORD_STT_PAID_MAX_PER_HOUR;
+    out->wake_stt_paid_now = s_hw_gate.paid_now;
+    {
+        const int64_t now_us = esp_timer_get_time();
+        const int64_t win_end = s_hw_gate.window_start_us + (int64_t)HOTWORD_STT_WINDOW_MS * 1000;
+        int rest_sec = 0;
+        int wait_sec = 0;
+        if (s_hw_gate.window_start_us != 0 && win_end > now_us &&
+            (s_hw_gate.calls >= HOTWORD_STT_MAX_PER_HOUR || s_hw_gate.paid >= HOTWORD_STT_PAID_MAX_PER_HOUR)) {
+            rest_sec = (int)((win_end - now_us + 999999) / 1000000);
+        } else if (s_hw_gate.next_ok_us > now_us) {
+            wait_sec = (int)((s_hw_gate.next_ok_us - now_us + 999999) / 1000000);
+        }
+        out->wake_stt_rest_sec = rest_sec;
+        out->wake_stt_wait_sec = wait_sec;
+    }
     out->oai_key_set = oai_key_is_set();
     out->recording = s_recording;
     out->mic_gain_db = (int)AUDIO_MIC_GAIN_DB;
@@ -764,7 +905,9 @@ static void wake_cache_kick(void)
         return;
     }
     s_wake_cache_running = true;
-    if (xTaskCreate(wake_cache_task, "wakecache", 6144, NULL, 3, NULL) != pdPASS) {
+    /* v0.9.13: 6144 → 10240 — 캐시 파일이 없을 때 이 태스크가 호출 응답 TTS(HTTPS/TLS 핸드셰이크)를 직접 받는다.
+     *  ttspair(8192)처럼 TLS 핸드셰이크 여유를 주고, 호출 응답을 만드는 voice 태스크(10240→12288)와 같은 크기로 둔다. */
+    if (xTaskCreate(wake_cache_task, "wakecache", 10240, NULL, 3, NULL) != pdPASS) {
         s_wake_cache_running = false;
         ESP_LOGW(TAG, "호출 응답 캐시 태스크 생성 실패");
     }
@@ -2285,6 +2428,8 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
     int peak_rms = 0;      /* v0.4.7 진단: 최근 1초 최대 RMS */
     int threshold = VOICE_VAD_MIN_RMS;
     TickType_t cooldown_until = 0;
+    int64_t paid_checked_us = 0; /* v0.9.13: 유료 직행 여부는 최대 1초에 한 번만 NVS에서 읽는다 */
+    bool paid_now = false;
 
     if (!audio_mic_open()) {
         st_set_error(audio_last_error());
@@ -2334,9 +2479,9 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
             }
         }
 
-        /* v0.4.11: 집(조용함)·가게(시끄러움)에 함께 맞는 적응형 기준 — 바탕 소음 ×3 + 40, 최소 VOICE_VAD_MIN_RMS.
-         *  집 : 유휴 RMS 17 → 17×3+40 = 91  → 최소값 200 으로 올려 잡는다(침대 2~3m 말소리도 넘는다).
-         *  가게: 바탕 소음 200 → 640 으로 자동 상승(가게 소음 오탐 방지). 별도 설정 없이 장소가 바뀌면 따라간다. */
+        /* v0.4.11: 집(조용함)·가게(시끄러움)에 함께 맞는 적응형 기준 — 바탕 소음 ×NOISE_MULT + NOISE_ADD, 최소 VOICE_VAD_MIN_RMS.
+         *  v0.9.13: ×3+40 → ×4+60. 집 : 유휴 RMS 17 → 17×4+60 = 128 → 최소값 170 그대로(침대 2~3m 말소리도 넘는다).
+         *  가게: 바탕 소음 102 → 468 (v0.9.12까지 346), 200 → 860 으로 자동 상승. 장소가 바뀌면 따라간다. */
         threshold = noise_rms * VOICE_VAD_NOISE_MULT + VOICE_VAD_NOISE_ADD;
         if (threshold < VOICE_VAD_MIN_RMS) {
             threshold = VOICE_VAD_MIN_RMS;
@@ -2358,6 +2503,32 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
 
         if (loud_frames < VOICE_WAKE_LOUD_FRAMES || xTaskGetTickCount() < cooldown_until) {
             continue;
+        }
+        /* v0.9.13: 호출어 확인 STT 게이트 — 1시간 창 상한(총 20·유료 4) · 최소 간격 · 연속 미인정 백오프.
+         *  막혀 있으면 후보 캡처(STT)를 아예 하지 않고 다시 듣는다(프레임 읽기·마이크 게이지는 계속).
+         *  Groq 쿨다운 등으로 OpenAI 유료 직행이면 간격을 더 길게(30초~180초) 잡아 과금을 최소화한다. */
+        {
+            const int64_t now_us = esp_timer_get_time();
+            if (paid_checked_us == 0 || (now_us - paid_checked_us) >= 1000000) {
+                paid_checked_us = now_us;
+                paid_now = audio_stt_hotword_paid_now();
+            }
+            int64_t gate_wait_ms = 0;
+            const int gate = hw_gate_check(&s_hw_gate, now_us, paid_now, &gate_wait_ms);
+            if (gate == HW_GATE_LIMIT) {
+                if (!s_hw_gate.limit_logged) {
+                    s_hw_gate.limit_logged = true;
+                    sd_log("WAKE", "호출어 확인 %ld초 휴식 — 최근 1시간 %d/%d회(유료 %d/%d) 상한",
+                           (long)((gate_wait_ms + 999) / 1000), s_hw_gate.calls, HOTWORD_STT_MAX_PER_HOUR,
+                           s_hw_gate.paid, HOTWORD_STT_PAID_MAX_PER_HOUR);
+                }
+                loud_frames = 0;
+                continue;
+            }
+            if (gate == HW_GATE_WAIT) {
+                loud_frames = 0;
+                continue;
+            }
         }
         st_bump_vad();
 
@@ -2450,29 +2621,45 @@ static bool hotword_monitor_loop(voice_msg_t *out_msg)
         char text[256] = "";
         char err[128] = "";
         st_set_state("transcribing", false);
+        /* v0.9.13: 게이트에 이번 호출을 기록(유료 예상이면 유료 횟수 +1) — 결과에 따라 다음 허용 시각을 정한다 */
+        const bool paid_pred = audio_stt_hotword_paid_now();
+        hw_gate_note_call(&s_hw_gate, paid_pred);
         /* v0.4.9: 호출어 감시는 prompt 없이(NULL) 보낸다 — v0.4.8은 힌트 첫 단어가 호출어라
          * 소음에도 Whisper가 힌트를 메아리로 돌려주어 저절로 녹음되는 오탐이 있었다.
          * v0.4.16: 힌트(STT_PROMPT_KO)에는 "아리야"만 덧붙이고, 호출어 감시는 계속 NULL이다. */
         const bool ok = audio_stt_wav(s_wake_buf, 44 + (size_t)total * 2, text, sizeof(text), err,
                                       sizeof(err), NULL);
+        const bool paid_actual = audio_stt_last_paid();
         if (!ok) {
             const char *why = err[0] != '\0' ? err : "호출어 확인 실패";
             st_set_error(why);
+            int gap_ms = 0;
+            /* v0.9.13: 실패(HTTP -1·write=-1 등) 뒤에는 15초(유료 45초) 이상 쉬고 다시 — 즉시 연타 금지 */
+            hw_gate_note_result(&s_hw_gate, esp_timer_get_time(), false, false, paid_pred, paid_actual, &gap_ms);
             /* v0.9.8: "음성 전송 실패" 같은 호출어 확인 STT 실패 사유를 SD 로그에 남긴다 */
-            sd_log("WAKE", "호출어 확인 STT 실패 (%.1fs): %.100s", (double)total / AUDIO_REC_RATE, why);
+            sd_log("WAKE", "호출어 확인 STT 실패 (%.1fs): %.100s · 다음 확인 %d초 뒤", (double)total / AUDIO_REC_RATE, why,
+                   gap_ms / 1000);
         } else if (contains_wake_word(text) && !stt_is_hallucination(text)) {
             ESP_LOGI(TAG, "호출어 감지: \"%s\" (%dms 녹음)", text, total * 1000 / AUDIO_REC_RATE);
             st_set_heard(text, true);
             st_set_error("");
+            int gap_ms = 0;
+            hw_gate_note_result(&s_hw_gate, esp_timer_get_time(), true, true, paid_pred, paid_actual, &gap_ms);
             sd_log("WAKE", "호출어 감지: \"%.80s\"", text);
             do_record_cmd(VOICE_WAKE_REC_SEC, true);
             return false; /* 다음 루프에서 마이크를 다시 연다 */
         } else {
             ESP_LOGI(TAG, "호출어 아님: \"%s\"", text);
             st_set_heard(text, false);
+            int gap_ms = 0;
+            /* v0.9.13: 연속 미인정이면 간격을 점진적으로 늘린다(8초→45초, 유료 직행이면 30초→180초) */
+            hw_gate_note_result(&s_hw_gate, esp_timer_get_time(), true, false, paid_pred, paid_actual, &gap_ms);
+            sd_log("WAKE", "호출어 아님 — 다음 확인 %d초 뒤 (연속 %d회 · %s · 1시간 %d/%d회, 유료 %d/%d)",
+                   gap_ms / 1000, s_hw_gate.streak, (paid_pred || paid_actual) ? "유료" : "무료",
+                   s_hw_gate.calls, HOTWORD_STT_MAX_PER_HOUR, s_hw_gate.paid, HOTWORD_STT_PAID_MAX_PER_HOUR);
         }
 
-        /* 호출어가 아니면 빠르게 다시 듣는다 (v0.4.7: 700ms + 1.5초 → 300ms + 0.8초) */
+        /* 호출어가 아니면 다시 듣는다 (v0.4.7: 300ms + 0.8초) — 실제 STT 간격은 v0.9.13 게이트가 정한다 */
     reopen:
         /* v0.9.11: 다시 듣기 전 300ms 쉬기 전에 큐부터 본다 — 쌓인 명령이 있으면 바로 처리 */
         {
@@ -2874,7 +3061,9 @@ void voice_init(void)
         ESP_LOGW(TAG, "물리 버튼 태스크 생성 실패");
         s_key_task = NULL;
     }
-    if (xTaskCreate(voice_task, "voice", 10240, NULL, 4, &s_voice_task) != pdPASS) {
+    /* v0.9.13: 10240 → 12288 — voice 태스크는 호출어 확인·본 명령 STT, TTS, 채팅 모두 HTTPS(TLS) 핸드셰이크를 이 스택에서 한다.
+     *  PANIC(4) 두 건이 모두 호출어 STT 직후·직전에 났고(실측 백트레이스 없음), status 태스크(12288)처럼 2KB 여유를 더 준다. */
+    if (xTaskCreate(voice_task, "voice", 12288, NULL, 4, &s_voice_task) != pdPASS) {
         ESP_LOGE(TAG, "음성 태스크 생성 실패");
         s_voice_task = NULL;
         return;

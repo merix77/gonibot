@@ -46,6 +46,15 @@ typedef struct {
     bool wake_reply_cached;         /* "네, 주인님!" 응답 WAV 캐시 준비됨 (v0.6.0) */
     char memo_error[96];            /* 마지막 메모 저장 실패 사유 */
     int stack_free;                 /* v0.9.5 진단: voice 태스크 남은 스택(바이트, 하이워터마크) */
+    /* v0.9.13: 호출어 확인 STT 과금 안전장치(hw_gate_*) 상태 — 웹 「호출어」 카드 한 줄 표시용 */
+    unsigned wake_stt_total;        /* 부팅 후 호출어 확인 STT 횟수 */
+    unsigned wake_stt_hour;         /* 현재 1시간 창 호출어 확인 STT 횟수 */
+    unsigned wake_stt_hour_paid;    /* 그중 OpenAI 유료(예상·폴백 포함) 횟수 */
+    unsigned wake_stt_max_hour;     /* 시간당 총 상한 (HOTWORD_STT_MAX_PER_HOUR) */
+    unsigned wake_stt_paid_max_hour; /* 시간당 유료 상한 (HOTWORD_STT_PAID_MAX_PER_HOUR) */
+    int wake_stt_wait_sec;          /* 다음 호출어 확인까지 남은 초 (0=지금 가능) */
+    int wake_stt_rest_sec;          /* 1시간 상한으로 휴식 중 남은 초 (0=휴식 아님) */
+    bool wake_stt_paid_now;         /* 지금 호출어 STT가 OpenAI 유료로 갈 상황인지 */
 } voice_status_t;
 
 void voice_init(void);

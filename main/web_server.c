@@ -736,6 +736,15 @@ static esp_err_t api_info_get(httpd_req_t *req)
         cJSON_AddNumberToObject(v, "mic_gain_db", vs.mic_gain_db);
         cJSON_AddNumberToObject(v, "vad_hits", (double)vs.vad_hits);
         cJSON_AddNumberToObject(v, "wake_hits", (double)vs.wake_hits);
+        /* v0.9.13: 호출어 확인 STT 과금 안전장치 상태 — 웹 「호출어」 카드 한 줄 */
+        cJSON_AddNumberToObject(v, "wake_stt_total", (double)vs.wake_stt_total);
+        cJSON_AddNumberToObject(v, "wake_stt_hour", (double)vs.wake_stt_hour);
+        cJSON_AddNumberToObject(v, "wake_stt_hour_paid", (double)vs.wake_stt_hour_paid);
+        cJSON_AddNumberToObject(v, "wake_stt_max_hour", (double)vs.wake_stt_max_hour);
+        cJSON_AddNumberToObject(v, "wake_stt_paid_max_hour", (double)vs.wake_stt_paid_max_hour);
+        cJSON_AddNumberToObject(v, "wake_stt_wait_sec", vs.wake_stt_wait_sec);
+        cJSON_AddNumberToObject(v, "wake_stt_rest_sec", vs.wake_stt_rest_sec);
+        cJSON_AddBoolToObject(v, "wake_stt_paid_now", vs.wake_stt_paid_now);
         cJSON_AddStringToObject(v, "last_heard", vs.last_heard);
         /* v0.4.8 진단 — 메모 저장소·호출 응답 캐시 */
         cJSON_AddNumberToObject(v, "memo_count", vs.memo_count);
@@ -1179,6 +1188,15 @@ static esp_err_t api_voice_status_get(httpd_req_t *req)
     cJSON_AddNumberToObject(v, "mic_gain_db", vs.mic_gain_db);
     cJSON_AddNumberToObject(v, "vad_hits", (double)vs.vad_hits);
     cJSON_AddNumberToObject(v, "wake_hits", (double)vs.wake_hits);
+    /* v0.9.13: 호출어 확인 STT 과금 안전장치 상태 */
+    cJSON_AddNumberToObject(v, "wake_stt_total", (double)vs.wake_stt_total);
+    cJSON_AddNumberToObject(v, "wake_stt_hour", (double)vs.wake_stt_hour);
+    cJSON_AddNumberToObject(v, "wake_stt_hour_paid", (double)vs.wake_stt_hour_paid);
+    cJSON_AddNumberToObject(v, "wake_stt_max_hour", (double)vs.wake_stt_max_hour);
+    cJSON_AddNumberToObject(v, "wake_stt_paid_max_hour", (double)vs.wake_stt_paid_max_hour);
+    cJSON_AddNumberToObject(v, "wake_stt_wait_sec", vs.wake_stt_wait_sec);
+    cJSON_AddNumberToObject(v, "wake_stt_rest_sec", vs.wake_stt_rest_sec);
+    cJSON_AddBoolToObject(v, "wake_stt_paid_now", vs.wake_stt_paid_now);
     cJSON_AddStringToObject(v, "last_heard", vs.last_heard);
     /* v0.4.8 진단 — 메모 저장소·호출 응답 캐시 */
     cJSON_AddNumberToObject(v, "memo_count", vs.memo_count);
