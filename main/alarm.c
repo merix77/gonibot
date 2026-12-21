@@ -56,6 +56,8 @@ static SemaphoreHandle_t s_mtx = NULL;
 static volatile bool s_ringing = false;
 static volatile bool s_ring_stop = false;
 static int s_ring_slot = -1;
+/* v0.9.14: 마지막 add_common 실패 사유 — NVS 실패를 슬롯 꽉 참·성공으로 말하지 않는다 */
+static alarm_fail_t s_last_fail = ALARM_FAIL_NONE;
 
 static bool alarm_lock(void)
 {
@@ -72,19 +74,25 @@ static void alarm_unlock(void)
     }
 }
 
-static void store_save_locked(void)
+static bool store_save_locked(void)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
         ESP_LOGW(TAG, "NVS 열기 실패 — 알람 저장 못 함");
-        return;
+        return false;
     }
+    bool ok = false;
     if (nvs_set_blob(h, NVS_KEY_ALARMS, &s_store, sizeof(s_store)) == ESP_OK) {
-        nvs_commit(h);
+        if (nvs_commit(h) == ESP_OK) {
+            ok = true;
+        } else {
+            ESP_LOGW(TAG, "알람 NVS 커밋 실패");
+        }
     } else {
         ESP_LOGW(TAG, "알람 NVS 저장 실패");
     }
     nvs_close(h);
+    return ok;
 }
 
 void alarm_init(void)
@@ -200,9 +208,34 @@ int alarm_collect(int *slots, int max)
 
 /* ---------- 등록 ---------- */
 
+alarm_fail_t alarm_last_fail(void)
+{
+    return s_last_fail;
+}
+
+bool alarm_confirm_slot(int slot, int kind, time_t target, int timer_sec)
+{
+    alarm_slot_t it;
+    if (!alarm_get(slot, &it)) {
+        return false;
+    }
+    if (it.kind != kind) {
+        return false;
+    }
+    if (kind == ALARM_KIND_ABS) {
+        return it.target == target;
+    }
+    if (kind == ALARM_KIND_TIMER) {
+        return it.timer_sec == timer_sec;
+    }
+    return false;
+}
+
 static int add_common(int kind, int64_t target, int timer_sec, const char *label)
 {
+    s_last_fail = ALARM_FAIL_NONE;
     if (!alarm_lock()) {
+        s_last_fail = ALARM_FAIL_LOCK;
         return -1;
     }
     /* 같은 알람이 이미 있으면 새로 만들지 않고 그 슬롯을 돌려준다 */
@@ -222,8 +255,10 @@ static int add_common(int kind, int64_t target, int timer_sec, const char *label
     }
     if (slot < 0) {
         alarm_unlock();
+        s_last_fail = ALARM_FAIL_FULL;
         return -1;
     }
+    alarm_pslot_t prev = s_store.slot[slot]; /* 비어 있던 슬롯 — NVS 실패 때 되돌리기용 */
     alarm_pslot_t *s = &s_store.slot[slot];
     memset(s, 0, sizeof(*s));
     s->used = 1;
@@ -232,10 +267,23 @@ static int add_common(int kind, int64_t target, int timer_sec, const char *label
     s->created = (int64_t)time(NULL);
     s->timer_sec = (int32_t)timer_sec;
     snprintf(s->label, sizeof(s->label), "%s", (label != NULL) ? label : "");
-    store_save_locked();
+    /* v0.9.14: NVS 커밋까지 성공해야 등록 성공 — 실패하면 슬롯을 되돌리고 -1 */
+    const bool saved = store_save_locked();
+    const bool in_slot = (s_store.slot[slot].used != 0 && s_store.slot[slot].target == target &&
+                          (int)s_store.slot[slot].timer_sec == timer_sec);
+    if (!saved || !in_slot) {
+        s_store.slot[slot] = prev;
+        s_last_fail = ALARM_FAIL_NVS;
+        alarm_unlock();
+        ESP_LOGE(TAG, "알람 저장 실패(NVS) — 슬롯 %d 되돌림", slot);
+        return -1;
+    }
+    char lab[ALARM_LABEL_MAX];
+    memcpy(lab, s->label, sizeof(lab));
+    lab[ALARM_LABEL_MAX - 1] = '\0';
     alarm_unlock();
     ESP_LOGI(TAG, "알람 등록 slot=%d kind=%d target=%lld timer=%d label=\"%s\"", slot, kind,
-             (long long)target, timer_sec, s->label);
+             (long long)target, timer_sec, lab);
     return slot;
 }
 
@@ -594,6 +642,431 @@ void alarm_describe(const alarm_slot_t *it, time_t now, char *out, size_t cap)
     }
 }
 
+/* ==== ALARM_VOICE_PURE_BEGIN ==== */
+/* v0.9.14: 음성 알람 설정 의도 판정·한국어 시각/기간 해석 (순수 함수 — 호스트 단위 시험)
+ *  · 호출어("아리야") 뒤 명령과 버튼 [녹음] 일반 녹음(STT 결과) 모두에 쓴다.
+ *  · 보수적: 알람·타이머·깨워 같은 명시적 낱말이 있고, 시각이 있거나 설정 동사가 있을 때만 설정 명령으로 본다.
+ *    취소·목록·질문·과거 회상·부정·단순 메모("내일 삼겹살 발주")는 ALARM_VOICE_NONE. */
+#ifndef KST_OFFSET_SEC
+#define KST_OFFSET_SEC (9 * 3600)
+#endif
+#ifndef ALARM_MAX_FUTURE_SEC
+#define ALARM_MAX_FUTURE_SEC (30LL * 24 * 3600)
+#endif
+#ifndef ALARM_MAX_TIMER_SEC
+#define ALARM_MAX_TIMER_SEC (24 * 3600)
+#endif
+
+static int64_t av_days_from_civil(int y, int m, int d)
+{
+    y -= (m <= 2);
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (unsigned)((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1);
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (int64_t)era * 146097 + (int64_t)doe - 719468;
+}
+
+static void av_kst_tm(time_t t, struct tm *out)
+{
+    const time_t k = (time_t)((int64_t)t + KST_OFFSET_SEC);
+    gmtime_r(&k, out);
+}
+
+static bool av_has_any(const char *s, const char *const *list, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (strstr(s, list[i]) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* "HH:MM" 또는 "N시 [M분|반|정각]" 꼴 시각을 찾는다. "시간"의 '시'는 시각이 아니므로 건너뛴다. */
+static bool av_find_clock(const char *s, int *hh, int *mi)
+{
+    for (const char *p = s; *p != '\0'; p++) {
+        if (*p != ':') {
+            continue;
+        }
+        const char *q = p;
+        while (q > s && isdigit((unsigned char)q[-1])) {
+            q--;
+        }
+        if (q == p || p - q > 2) {
+            continue;
+        }
+        if (!isdigit((unsigned char)p[1])) {
+            continue;
+        }
+        const int h = atoi(q);
+        const int m = atoi(p + 1);
+        if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+            *hh = h;
+            *mi = m;
+            return true;
+        }
+    }
+    /* "시" UTF-8 = EC 8B 9C */
+    for (const char *p = s; *p != '\0'; p++) {
+        if (strncmp(p, "시", 3) != 0) {
+            continue;
+        }
+        if (strncmp(p, "시간", 6) == 0) {
+            continue; /* 기간 단위 "시간" */
+        }
+        const char *q = p;
+        while (q > s && (q[-1] == ' ' || q[-1] == '\t')) {
+            q--;
+        }
+        const char *e = q;
+        while (q > s && isdigit((unsigned char)q[-1])) {
+            q--;
+        }
+        if (q == e || (e - q) > 2) {
+            continue;
+        }
+        const int h = atoi(q);
+        if (h < 0 || h > 23) {
+            continue;
+        }
+        int m = 0;
+        const char *r = p + 3;
+        while (*r == ' ' || *r == '\t') {
+            r++;
+        }
+        if (strncmp(r, "반", 3) == 0) {
+            m = 30;
+        } else if (strncmp(r, "정각", 6) == 0) {
+            m = 0;
+        } else if (isdigit((unsigned char)*r)) {
+            const char *r2 = r;
+            while (isdigit((unsigned char)*r2)) {
+                r2++;
+            }
+            if ((r2 - r) <= 2) {
+                const int mm = atoi(r);
+                if (mm >= 0 && mm <= 59) {
+                    m = mm;
+                }
+            }
+        }
+        *hh = h;
+        *mi = m;
+        return true;
+    }
+    return false;
+}
+
+/* 바로 앞(공백 무시)이 "시"인 숫자인지 — "7시 50분"의 50분을 기간으로 잘못 세지 않게 */
+static bool av_preceded_by_si(const char *s, const char *ds)
+{
+    const char *b = ds;
+    while (b > s && (b[-1] == ' ' || b[-1] == '\t')) {
+        b--;
+    }
+    return (b - s >= 3) && strncmp(b - 3, "시", 3) == 0 && !((b - s >= 6) && strncmp(b - 6, "시간", 6) == 0);
+}
+
+/* "10분" "30초" "1시간 30분" "2시간 반" 같은 기간을 초로 합산. 시각("7시 50분")의 분은 건너뛴다. */
+static int av_parse_duration_sec(const char *s, int *units_out)
+{
+    int total = 0;
+    int units = 0;
+    const char *p = s;
+    while (*p != '\0') {
+        if (!isdigit((unsigned char)*p)) {
+            p++;
+            continue;
+        }
+        const char *ds = p;
+        while (isdigit((unsigned char)*p)) {
+            p++;
+        }
+        const int v = atoi(ds);
+        const char *q = p;
+        while (*q == ' ' || *q == '\t') {
+            q++;
+        }
+        if (strncmp(q, "시간", 6) == 0) {
+            total += v * 3600;
+            units++;
+            p = q + 6;
+            const char *r = p;
+            while (*r == ' ' || *r == '\t') {
+                r++;
+            }
+            if (strncmp(r, "반", 3) == 0) {
+                total += 1800;
+                p = r + 3;
+            }
+            continue;
+        }
+        if (strncmp(q, "분", 3) == 0) {
+            if (av_preceded_by_si(s, ds)) {
+                p = q + 3; /* 시각의 분 — 기간이 아니다 */
+                continue;
+            }
+            total += v * 60;
+            units++;
+            p = q + 3;
+            const char *r = p;
+            while (*r == ' ' || *r == '\t') {
+                r++;
+            }
+            if (strncmp(r, "반", 3) == 0) {
+                total += 30;
+                p = r + 3;
+            }
+            continue;
+        }
+        if (strncmp(q, "초", 3) == 0) {
+            total += v;
+            units++;
+            p = q + 3;
+            continue;
+        }
+        /* 단위 없는 숫자는 기간이 아니다 (예: "7번") */
+    }
+    if (units_out != NULL) {
+        *units_out = units;
+    }
+    return total;
+}
+
+alarm_voice_parse_t alarm_voice_parse_set(const char *text, time_t now, bool clock_valid,
+                                          alarm_voice_intent_t *out)
+{
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->result = ALARM_VOICE_NONE;
+    }
+    if (text == NULL || text[0] == '\0' || out == NULL) {
+        return ALARM_VOICE_NONE;
+    }
+
+    /* 1) 설정 명령이 아닌 문맥(취소·목록·질문·과거·부정)은 보수적으로 제외 */
+    static const char *const excl[] = {
+        "취소", "꺼줘", "꺼 줘", "꺼라", "꺼", "끄고", "끄", "지워", "지우", "삭제", "없애", "멈춰", "정지", "그만",
+        "꺼져", "있어", "있나", "있니", "뭐야", "뭐지", "뭐가", "몇", "목록", "언제", "울렸", "울려서", "갔어",
+        "됐어", "남았", "확인", "어때", "방법", "어떻게", "필요 없", "필요없", "안 해", "안해", "하지 마", "하지마",
+        "말고", "어제", "지난", "아까", "방금", "맞췄", "놨어", "놨", "했어", "했나", "설정됐", "되어 있", "돼 있",
+        "소리", "볼륨", "음량", "크게", "작게", "?", "？",
+    };
+    if (av_has_any(text, excl, (int)(sizeof(excl) / sizeof(excl[0])))) {
+        return ALARM_VOICE_NONE;
+    }
+
+    const bool has_alarm = strstr(text, "알람") != NULL || strstr(text, "모닝콜") != NULL;
+    const bool has_wake = strstr(text, "깨워") != NULL || strstr(text, "일어나게") != NULL;
+    const bool has_timer = strstr(text, "타이머") != NULL;
+    if (!has_alarm && !has_wake && !has_timer) {
+        return ALARM_VOICE_NONE;
+    }
+
+    /* 2) 타이머: "타이머" 또는 (기간 + 뒤/후/있다 + 알람·깨워) */
+    int units = 0;
+    const int dur = av_parse_duration_sec(text, &units);
+    const bool has_after = strstr(text, "뒤") != NULL || strstr(text, "후") != NULL || strstr(text, "있다") != NULL ||
+                           strstr(text, "이따") != NULL || strstr(text, "지나") != NULL || strstr(text, "다음") != NULL;
+    if (has_timer || (dur > 0 && has_after && (has_alarm || has_wake))) {
+        out->kind = ALARM_KIND_TIMER;
+        out->timer_sec = dur;
+        if (dur <= 0) {
+            out->result = ALARM_VOICE_ERR_NO_TIME;
+        } else if (dur > ALARM_MAX_TIMER_SEC) {
+            out->result = ALARM_VOICE_ERR_TIMER_RANGE;
+        } else if (!clock_valid) {
+            out->result = ALARM_VOICE_ERR_CLOCK;
+        } else {
+            out->target = now + dur;
+            out->result = ALARM_VOICE_OK_TIMER;
+        }
+        return out->result;
+    }
+
+    /* 3) 절대 시각 알람: 알람·깨워 + 시각(또는 설정 동사) */
+    static const char *const set_verbs[] = {"맞춰", "맞추", "설정", "걸어", "걸게", "세팅", "울려", "깨워", "일어나게",
+                                            "추가", "등록", "잡아", "켜줘", "켜 줘"};
+    const bool has_set_verb = av_has_any(text, set_verbs, (int)(sizeof(set_verbs) / sizeof(set_verbs[0])));
+    int hh = -1;
+    int mi = -1;
+    const bool clock_found = av_find_clock(text, &hh, &mi);
+    if (!has_alarm && !has_wake) {
+        return ALARM_VOICE_NONE;
+    }
+    if (!clock_found && !has_set_verb) {
+        return ALARM_VOICE_NONE;
+    }
+    out->kind = ALARM_KIND_ABS;
+    if (!clock_found || hh < 0 || hh > 23 || mi < 0 || mi > 59) {
+        out->result = ALARM_VOICE_ERR_NO_TIME;
+        return out->result;
+    }
+
+    /* 오전/오후·아침/저녁 보정 */
+    const bool am = strstr(text, "오전") != NULL || strstr(text, "새벽") != NULL || strstr(text, "아침") != NULL ||
+                    strstr(text, "am") != NULL || strstr(text, "AM") != NULL;
+    const bool pm = strstr(text, "오후") != NULL || strstr(text, "저녁") != NULL || strstr(text, "밤") != NULL ||
+                    strstr(text, "낮") != NULL || strstr(text, "pm") != NULL || strstr(text, "PM") != NULL;
+    if (am && !pm && hh == 12) {
+        hh = 0;
+    } else if (pm && !am && hh < 12) {
+        hh += 12;
+    }
+    const bool explicit_ampm = am || pm;
+    out->hh = hh;
+    out->mm = mi;
+
+    if (!clock_valid) {
+        out->result = ALARM_VOICE_ERR_CLOCK;
+        return out->result;
+    }
+
+    /* 날짜 표현 */
+    int day_off = 0;
+    bool day_given = false;
+    bool today_given = false;
+    if (strstr(text, "모레") != NULL || strstr(text, "모래") != NULL) {
+        day_off = 2;
+        day_given = true;
+    } else if (strstr(text, "내일") != NULL) {
+        day_off = 1;
+        day_given = true;
+    } else if (strstr(text, "오늘") != NULL) {
+        day_off = 0;
+        day_given = true;
+        today_given = true;
+    }
+
+    struct tm tn;
+    av_kst_tm(now, &tn);
+    const int64_t days = av_days_from_civil(tn.tm_year + 1900, tn.tm_mon + 1, tn.tm_mday) + day_off;
+    int64_t target = days * 86400 + (int64_t)hh * 3600 + (int64_t)mi * 60 - KST_OFFSET_SEC;
+    if (target <= (int64_t)now + 30) {
+        if (today_given) {
+            out->result = ALARM_VOICE_ERR_PAST;
+            return out->result;
+        }
+        if (day_given || explicit_ampm || hh >= 13) {
+            target += 24 * 3600; /* 오전/오후·24시간·내일이 정해졌으면 다음 날 같은 시각 */
+        } else {
+            /* 오전/오후가 없으면 12시간 안에 오는 가장 빠른 같은 시각 (지났으면 +12시간, 또 지났으면 +12시간) */
+            target += 12 * 3600;
+            if (target <= (int64_t)now + 30) {
+                target += 12 * 3600;
+            }
+        }
+    }
+    if (target - (int64_t)now > ALARM_MAX_FUTURE_SEC) {
+        out->result = ALARM_VOICE_ERR_FAR;
+        return out->result;
+    }
+    out->target = (time_t)target;
+    out->result = ALARM_VOICE_OK_ABS;
+    return out->result;
+}
+/* ==== ALARM_VOICE_PURE_END ==== */
+
+/* ==== ALARM_VOICE_COMMIT_BEGIN ==== */
+/* v0.9.14: 해석 결과 → 실제 저장(alarm_add_abs/alarm_add_timer, NVS 커밋 포함) + 슬롯 확인 + 문구.
+ *  ok=true 일 때만 완료 문구가 reply에 들어간다. 실패는 ALARM_FAIL_TEXT 그대로. */
+static void av_copy(char *dst, size_t cap, const char *src)
+{
+    if (dst != NULL && cap > 0) {
+        snprintf(dst, cap, "%s", (src != NULL) ? src : "");
+    }
+}
+
+void alarm_voice_commit(const alarm_voice_intent_t *it, time_t now, alarm_voice_outcome_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->slot = -1;
+    if (it == NULL) {
+        av_copy(out->reason, sizeof(out->reason), "해석 없음");
+        av_copy(out->reply, sizeof(out->reply), ALARM_FAIL_TEXT);
+        snprintf(out->display, sizeof(out->display), "알람 저장 실패: 해석 없음");
+        return;
+    }
+    out->kind = it->kind;
+    out->hh = it->hh;
+    out->mm = it->mm;
+    out->timer_sec = it->timer_sec;
+
+    if (it->result == ALARM_VOICE_OK_ABS) {
+        alarm_format_speech(it->target, now, out->speech, sizeof(out->speech));
+        alarm_format_kst(it->target, out->hhmm, sizeof(out->hhmm));
+        snprintf(out->reply, sizeof(out->reply), "%s %s", out->speech, ALARM_DONE_SUFFIX);
+        snprintf(out->display, sizeof(out->display), "알람 설정 완료: %s", out->hhmm);
+    } else if (it->result == ALARM_VOICE_OK_TIMER) {
+        alarm_format_duration(it->timer_sec, out->speech, sizeof(out->speech));
+        snprintf(out->reply, sizeof(out->reply), "%s %s", out->speech, ALARM_TIMER_DONE_SUFFIX);
+        snprintf(out->display, sizeof(out->display), "타이머 설정 완료: %s", out->speech);
+    } else {
+        const char *why = "시간을 알아듣지 못함";
+        switch (it->result) {
+        case ALARM_VOICE_ERR_PAST:
+            why = "이미 지난 시각";
+            break;
+        case ALARM_VOICE_ERR_FAR:
+            why = "한 달 넘는 날짜";
+            break;
+        case ALARM_VOICE_ERR_TIMER_RANGE:
+            why = "타이머 24시간 초과";
+            break;
+        case ALARM_VOICE_ERR_CLOCK:
+            why = "시각 동기화 안 됨";
+            break;
+        case ALARM_VOICE_ERR_NO_TIME:
+        default:
+            break;
+        }
+        av_copy(out->reason, sizeof(out->reason), why);
+        av_copy(out->reply, sizeof(out->reply), ALARM_FAIL_TEXT);
+        snprintf(out->display, sizeof(out->display), "알람 저장 실패: %s", why);
+        return;
+    }
+
+    /* 실제 저장 — alarm_add_abs/alarm_add_timer 내부에서 NVS 커밋까지 ESP_OK여야 슬롯 >= 0 */
+    int slot;
+    if (it->kind == ALARM_KIND_ABS) {
+        slot = alarm_add_abs(it->target, "알람");
+    } else {
+        slot = alarm_add_timer(it->timer_sec, out->speech);
+    }
+    if (slot < 0) {
+        out->slot = -1;
+        out->ok = false;
+        const alarm_fail_t f = alarm_last_fail();
+        const char *why = (f == ALARM_FAIL_FULL) ? "알람 슬롯 8개 꽉 참"
+                          : (f == ALARM_FAIL_LOCK) ? "잠금 실패"
+                                                   : "저장소 쓰기 실패";
+        av_copy(out->reason, sizeof(out->reason), why);
+        av_copy(out->reply, sizeof(out->reply), ALARM_FAIL_TEXT);
+        snprintf(out->display, sizeof(out->display), "알람 저장 실패: %s", why);
+        return;
+    }
+    /* 슬롯에 실제로 들어갔는지 확인 */
+    const bool confirmed = (it->kind == ALARM_KIND_ABS)
+                               ? alarm_confirm_slot(slot, ALARM_KIND_ABS, it->target, 0)
+                               : alarm_confirm_slot(slot, ALARM_KIND_TIMER, 0, it->timer_sec);
+    if (!confirmed) {
+        out->slot = slot;
+        out->ok = false;
+        av_copy(out->reason, sizeof(out->reason), "저장 확인 실패");
+        av_copy(out->reply, sizeof(out->reply), ALARM_FAIL_TEXT);
+        snprintf(out->display, sizeof(out->display), "알람 저장 실패: 저장 확인 실패");
+        return;
+    }
+    out->ok = true;
+    out->slot = slot;
+}
+/* ==== ALARM_VOICE_COMMIT_END ==== */
+
 /* ---------- AI 두뇌 태그 해석·실행 (v0.9.4: gpt-5.4-mini·Gemini 공통) ---------- */
 
 static void rappend(char *buf, size_t cap, const char *fmt, ...)
@@ -881,24 +1354,41 @@ static int parse_timer_sec(const char *arg)
 
 static bool handle_set(const char *arg, time_t now, char *reply, size_t reply_len)
 {
+    /* v0.9.14: 시각 동기화 전에는 절대 시각 알람을 저장할 수 없다 — 거짓 완료 금지 */
+    if ((int64_t)now < MIN_VALID_EPOCH) {
+        snprintf(reply, reply_len, "%s", ALARM_FAIL_TEXT);
+        return true;
+    }
     const int64_t target = parse_alarm_set(arg, now, reply, reply_len);
     if (target < 0) {
         return true; /* reply에 안내 문장이 이미 들어 있다 */
     }
     const int slot = alarm_add_abs((time_t)target, "알람");
     if (slot < 0) {
-        snprintf(reply, reply_len, "알람은 최대 %d개까지 저장할 수 있어요. 먼저 하나를 취소해 주세요.", ALARM_MAX_SLOTS);
+        const alarm_fail_t f = alarm_last_fail();
+        if (f == ALARM_FAIL_NVS || f == ALARM_FAIL_LOCK) {
+            snprintf(reply, reply_len, "%s", ALARM_FAIL_TEXT);
+        } else {
+            snprintf(reply, reply_len, "알람은 최대 %d개까지 저장할 수 있어요. 먼저 하나를 취소해 주세요.", ALARM_MAX_SLOTS);
+        }
+        return true;
+    }
+    if (!alarm_confirm_slot(slot, ALARM_KIND_ABS, (time_t)target, 0)) {
+        snprintf(reply, reply_len, "%s", ALARM_FAIL_TEXT);
         return true;
     }
     char sp[64];
     alarm_format_speech((time_t)target, now, sp, sizeof(sp));
-    snprintf(reply, reply_len, "네, %s에 알람 맞출게요.", sp);
+    snprintf(reply, reply_len, "%s %s", sp, ALARM_DONE_SUFFIX);
     return true;
 }
 
 static bool handle_timer(const char *arg, time_t now, char *reply, size_t reply_len)
 {
-    (void)now;
+    if ((int64_t)now < MIN_VALID_EPOCH) {
+        snprintf(reply, reply_len, "%s", ALARM_FAIL_TEXT);
+        return true;
+    }
     const int sec = parse_timer_sec(arg);
     if (sec <= 0) {
         snprintf(reply, reply_len, "타이머 시간을 알아듣지 못했어요. 다시 말해 주세요.");
@@ -912,10 +1402,19 @@ static bool handle_timer(const char *arg, time_t now, char *reply, size_t reply_
     alarm_format_duration(sec, dur, sizeof(dur));
     const int slot = alarm_add_timer(sec, dur);
     if (slot < 0) {
-        snprintf(reply, reply_len, "알람은 최대 %d개까지 저장할 수 있어요. 먼저 하나를 취소해 주세요.", ALARM_MAX_SLOTS);
+        const alarm_fail_t f = alarm_last_fail();
+        if (f == ALARM_FAIL_NVS || f == ALARM_FAIL_LOCK) {
+            snprintf(reply, reply_len, "%s", ALARM_FAIL_TEXT);
+        } else {
+            snprintf(reply, reply_len, "알람은 최대 %d개까지 저장할 수 있어요. 먼저 하나를 취소해 주세요.", ALARM_MAX_SLOTS);
+        }
         return true;
     }
-    snprintf(reply, reply_len, "네, %s 타이머 맞출게요.", dur);
+    if (!alarm_confirm_slot(slot, ALARM_KIND_TIMER, 0, sec)) {
+        snprintf(reply, reply_len, "%s", ALARM_FAIL_TEXT);
+        return true;
+    }
+    snprintf(reply, reply_len, "%s %s", dur, ALARM_TIMER_DONE_SUFFIX);
     return true;
 }
 

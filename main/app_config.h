@@ -2,7 +2,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "0.9.13"
+#define FW_VERSION "0.9.14"
 #endif
 
 /* v0.4.15: 새 아침 브리핑이 도착해도 스스로 읽지 않는다(사용자: "자동으로읽지마 잠깨니까").
@@ -312,6 +312,17 @@
 #define HOTWORD_STT_WINDOW_MS         (60 * 60 * 1000) /* 1시간 창 */
 #define HOTWORD_STT_MAX_PER_HOUR      20       /* 호출어 확인 STT 총 상한 / 1시간 창 */
 #define HOTWORD_STT_PAID_MAX_PER_HOUR 4        /* 그중 OpenAI 유료 상한 / 1시간 창 */
+
+/* v0.9.14 — 음성 알람 설정 응답 (호출어("아리야") + 버튼/[녹음] 일반 녹음 공통)
+ *  - 사용자가 시간을 말해 알람을 부탁하면 먼저 ALARM_ACK_TEXT("네, 알겠습니다.")를 짧게 말하고,
+ *    alarm_add_abs/alarm_add_timer(NVS 커밋 포함) + alarm_confirm_slot() 확인이 성공했을 때만
+ *    "○○시 ○○분 알람 설정해 뒀습니다."(ALARM_DONE_SUFFIX 포함)를 말한다.
+ *  - 실패(시각 파싱 실패·timesync_valid false·슬롯 꿉참·NVS 저장 실패)면 ALARM_FAIL_TEXT를 그대로 말한다.
+ *    (거짓 완료 멘트 금지. 상수는 main/alarm.c alarm_voice_commit·voice.c try_voice_alarm_set에서 쓴다.) */
+#define ALARM_ACK_TEXT          "네, 알겠습니다."
+#define ALARM_DONE_SUFFIX       "알람 설정해 뒀습니다."
+#define ALARM_TIMER_DONE_SUFFIX "타이머 설정해 뒀습니다."
+#define ALARM_FAIL_TEXT         "알람 저장에 실패했습니다. 웹에서 확인해 주세요."
 
 /* 표시 문자열 */
 #define TEXT_WIFI_OK    "Wi-Fi"

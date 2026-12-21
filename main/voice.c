@@ -1057,33 +1057,161 @@ static void do_pickle_dispatch(const char *heard)
 
 #define ALARM_TTS_TRIES_MAX 2 /* 알람 TTS 문장을 받지 못했을 때 다시 시도하는 최대 횟수 */
 
+/* v0.9.14: AI 태그가 알람·타이머 설정 태그인지 (앞쪽 공백·따옴표·여는 대괄호 허용, 대소문자 무시) */
+static bool alarm_tag_starts(const char *tag, const char *want)
+{
+    if (tag == NULL || want == NULL) {
+        return false;
+    }
+    const char *p = tag;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '"' || *p == '\'' || *p == '`') {
+        p++;
+    }
+    if (*p == '[') {
+        p++;
+    }
+    for (size_t i = 0; want[i] != '\0'; i++) {
+        char c = p[i];
+        if (c >= 'a' && c <= 'z') {
+            c = (char)(c - 'a' + 'A');
+        }
+        if (c != want[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* v0.9.14: AI 알람 태그 인자에서 HH:MM만 뽑아 화면 문구("알람 설정 완료: 07:50")를 통일한다 */
+static void alarm_tag_hhmm(const char *tag, char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    for (const char *p = tag; p != NULL && *p != '\0'; p++) {
+        if (*p != ':') {
+            continue;
+        }
+        const char *q = p;
+        while (q > tag && isdigit((unsigned char)q[-1])) {
+            q--;
+        }
+        if (q == p || (p - q) > 2 || !isdigit((unsigned char)p[1])) {
+            continue;
+        }
+        const int h = atoi(q);
+        const int m = atoi(p + 1);
+        if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+            snprintf(out, cap, "%02d:%02d", h, m);
+            return;
+        }
+    }
+}
+
 /* v0.6.5: AI 두뇌가 [ALARM_SET]·[ALARM_TIMER]·[ALARM_LIST]·[ALARM_CANCEL] 태그로 답하면
  * 피클(ntfy)로 보내지 않고 보드 안 알람 모듈(main/alarm.c)이 실행하고 TTS로 답한다.
- * 예: "네, 오전 9시 50분에 알람 맞출게요." */
+ * v0.9.14: 설정 태그면 먼저 "네, 알겠습니다." → 실제 저장·확인 결과 문구(성공: "… 알람 설정해 뒀습니다." / 실패: ALARM_FAIL_TEXT). */
 static void do_alarm_command(const char *heard, const char *tag)
 {
     char reply[320] = "";
     st_set_answer("");
     st_set_error("");
+    const bool is_set = alarm_tag_starts(tag, "ALARM_SET") || alarm_tag_starts(tag, "ALARM_TIMER");
+    if (is_set) {
+        st_set_state("playing", false);
+        ui_voice_listen(true, ALARM_ACK_TEXT);
+        audio_tts_speak(ALARM_ACK_TEXT);
+    }
     if (!alarm_handle_tag(tag, timesync_epoch(), reply, sizeof(reply)) || reply[0] == '\0') {
         snprintf(reply, sizeof(reply), "알람 명령을 처리하지 못했어요.");
         st_set_error("알람 태그 해석 실패");
     }
+    char disp[160];
+    snprintf(disp, sizeof(disp), "%s", reply);
+    if (alarm_tag_starts(tag, "ALARM_SET") && strstr(reply, ALARM_DONE_SUFFIX) != NULL) {
+        char hhmm[8];
+        alarm_tag_hhmm(tag, hhmm, sizeof(hhmm));
+        if (hhmm[0] != '\0') {
+            snprintf(disp, sizeof(disp), "알람 설정 완료: %s", hhmm);
+        }
+    }
     st_set_answer(reply);
     st_set_state("playing", false);
-    ui_voice_qa(heard, reply, 120000);
+    ui_voice_qa(heard, disp, 120000);
     const bool spoke = audio_tts_speak(reply);
     st_set_state("idle", false);
     if (!spoke) {
         st_set_error(audio_last_error());
         ui_post_note("안내 소리 재생 실패");
-        ui_voice_qa(heard, reply, 4000);
+        ui_voice_qa(heard, disp, 4000);
     } else {
-        ui_post_note(reply);
-        ui_voice_qa(heard, reply, 6000);
+        ui_post_note(disp);
+        ui_voice_qa(heard, disp, 6000);
     }
     ESP_LOGI(TAG, "알람 명령: \"%.120s\" → \"%.120s\" → \"%s\"", heard, tag, reply);
     sd_log("ALARM", "명령 \"%.70s\" → \"%.80s\"", heard, reply);
+}
+
+/* v0.9.14: 음성 알람 설정 — 호출어("아리야") 뒤 명령과 버튼 [녹음] 일반 녹음 공통.
+ *  STT 문장에 명확한 알람·타이머 설정 의도가 있으면 AI 두뇌를 거치지 않고 바로:
+ *    ① "네, 알겠습니다." 먼저 재생(짧은 캐시 문구 — SD TTS 캐시)
+ *    ② alarm_add_abs/alarm_add_timer(NVS 커밋 포함) + 슬롯 확인(alarm_voice_commit)
+ *    ③ 성공했을 때만 "○○시 ○○분 알람 설정해 뒀습니다." / 실패면 "알람 저장에 실패했습니다. 웹에서 확인해 주세요."
+ *  v0.9.13 호출어 감시용 STT 게이트와 무관한 본 명령 경로다(사용자가 직접 말한 명시적 알람 명령).
+ *  반환 true = 알람 설정 요청으로 처리했음(호출자가 일반 메모 안내를 다시 말하지 않는다). */
+static bool try_voice_alarm_set(const char *text)
+{
+    const time_t now = timesync_epoch();
+    const bool clock_ok = timesync_valid();
+    alarm_voice_intent_t it;
+    memset(&it, 0, sizeof(it));
+    const alarm_voice_parse_t pr = alarm_voice_parse_set(text, now, clock_ok, &it);
+    if (pr == ALARM_VOICE_NONE) {
+        return false;
+    }
+
+    st_set_error("");
+    st_set_state("playing", false);
+
+    /* ① 먼저 짧게 "네, 알겠습니다." — 같은 문구는 SD TTS 캐시에서 바로 재생된다 */
+    ui_voice_listen(true, ALARM_ACK_TEXT);
+    ui_voice_qa(text, ALARM_ACK_TEXT, 120000);
+    audio_tts_speak(ALARM_ACK_TEXT);
+
+    /* ② 실제 저장 + NVS 커밋 + 슬롯 확인 */
+    alarm_voice_outcome_t oc;
+    alarm_voice_commit(&it, now, &oc);
+
+    /* ③ 저장 성공이 확인됐을 때만 완료 문구 — 실패면 실패 사실을 그대로 말한다 */
+    st_set_answer(oc.reply);
+    if (!oc.ok) {
+        st_set_error(oc.reason);
+    }
+    st_set_state("playing", false);
+    ui_voice_qa(text, oc.display, 120000);
+    const bool spoke = audio_tts_speak(oc.reply);
+    st_set_state("idle", false);
+    if (!spoke) {
+        ui_post_note("안내 소리 재생 실패");
+    } else {
+        ui_post_note(oc.ok ? oc.display : oc.reply);
+    }
+    ui_voice_qa(text, oc.display, 6000);
+
+    if (oc.ok) {
+        ESP_LOGI(TAG, "알람 음성 설정 OK: \"%s\" → %s (slot=%d)", text, oc.reply, oc.slot);
+        if (oc.kind == ALARM_KIND_ABS) {
+            sd_log("ALARM", "음성 설정 OK %s — %s (slot=%d, \"%.60s\")", oc.hhmm, oc.reply, oc.slot, text);
+        } else {
+            sd_log("ALARM", "음성 타이머 OK %d초 (%s) — %s (slot=%d, \"%.60s\")", oc.timer_sec, oc.speech, oc.reply,
+                   oc.slot, text);
+        }
+    } else {
+        ESP_LOGW(TAG, "알람 음성 설정 FAIL: \"%s\" — %s", text, oc.reason);
+        sd_log("ALARM", "음성 설정 FAIL %s — \"%.60s\"", oc.reason, text);
+    }
+    return true;
 }
 
 /* 알람 반복 사이 대기 — 100ms 조각으로 나누어 끄기 요청(alarm_ring_stop)에 빨리 반응한다 */
@@ -2173,6 +2301,13 @@ static void do_record_cmd(int max_sec, bool from_wake)
 
     st_set_record_sec(0);
     st_set_state("idle", false);
+
+    /* v0.9.14: 명시적 알람·타이머 설정 명령은 호출어·버튼/[녹음] 녹음 모두에서 바로 처리한다.
+     *  AI 두뇌 호출 없이 alarm_voice_parse_set()으로 보수적으로 판정 → "네, 알겠습니다." → 실제 저장 확인 → 완료/실패 문구.
+     *  v0.9.13 호출어 감시용 STT 게이트는 이 본 명령 경로를 막지 않는다. */
+    if (text[0] != '\0' && try_voice_alarm_set(text)) {
+        return;
+    }
 
     /* v0.9.3: "녹음해"·"음성 메모"처럼 말하면 긴 음성 메모 녹음으로 넘어간다 (gpt·피클로 보내지 않음) */
     if (from_wake && text[0] != '\0' && is_voice_memo_request(text)) {
