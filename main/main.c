@@ -1,8 +1,10 @@
 /*
- * 고니봇 v2.0.0 — 내 방 전용 클린 리빌드 펌웨어 메인
+ * 고니봇 v2.0.1 — 내 방 전용 클린 리빌드 펌웨어 메인 (v2.0.0 부트루프 핫픽스)
  *  - 탁상시계(184px 초대형 시계 + 날짜 + 공릉동 날씨 + 모션 반응 바) 한 화면
  *  - Wi-Fi CSI 모션·수면·기상 감지(csi_motion) + 아침 브리핑 1회 자동 낭독 + ntfy 알림(brief_player·ntfy_rx)
  *  - 자동 회전(QMI8658), 집 Wi-Fi 3슬롯(NVS 보존), GitHub OTA, 고속 2탭 웹(gzip·ETag·/api/state)
+ *  - v2.0.1: 자동 롤백(15초 안정 구동 후 esp_ota_mark_app_valid_cancel_rollback 1회) · CSI 15초 지연 시작 ·
+ *            brief_player·ntfy_rx 는 Wi-Fi 연결 후 5초 뒤 지연 시작(부팅 피크 메모리 경합 완화)
  *  - 아리(음성·LLM·STT·TTS·알람·타이머)와 부가 모듈은 제거됐다.
  */
 #include <stdint.h>
@@ -12,6 +14,7 @@
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -72,11 +75,29 @@ const char *boot_reset_reason_name(esp_reset_reason_t r)
 }
 
 static bool s_was_connected = false;
+static int s_stable_ticks = 0;
+static bool s_app_valid_marked = false;
 
 /* ---------- 1초 타이머 (LVGL 태스크) ---------- */
 static void status_timer_cb(lv_timer_t *t)
 {
     (void)t;
+
+    /* v2.0.1: 자동 롤백 해제 — 화면·타이머·웹·태스크가 15초 이상 안정적으로 돌아간 뒤 딱 1회만
+     * 앱 이미지를 유효 처리한다. 그 전에 재부팅·패닉이 나면 부트로더가 이전 정상 버전으로 되돌린다. */
+    if (!s_app_valid_marked) {
+        s_stable_ticks++;
+        if (s_stable_ticks >= 15) {
+            s_app_valid_marked = true;
+            const esp_err_t oe = esp_ota_mark_app_valid_cancel_rollback();
+            const unsigned int_kb = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+            const unsigned ps_kb = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
+            ESP_LOGI(TAG, "OTA 앱 유효 처리 (자동 롤백 해제) %s · 내부 SRAM 여유 %uKB / PSRAM %uKB",
+                     esp_err_to_name(oe), int_kb, ps_kb);
+            sd_log("BOOT", "OTA 앱 유효 처리 %s (15초 안정) free_int=%uKB psram=%uKB", esp_err_to_name(oe), int_kb, ps_kb);
+        }
+    }
+
     power_info_t p;
     memset(&p, 0, sizeof(p));
     p.percent = -1;
@@ -249,11 +270,35 @@ static void key_task(void *arg)
     }
 }
 
+/* ---------- Wi-Fi 연결 후 5초 지연 시작 (부팅 피크 메모리 경합 완화) ----------
+ * v2.0.1: brief_player(16KB)·ntfy(10KB) 내부 SRAM 스택을 부팅 직후 한꺼번에 잡지 않는다.
+ * Wi-Fi 가 붙고 5초 뒤(연결이 없으면 최대 20초 + 5초 뒤)에 시작한다. 그동안에도 웹 UI/
+ * GoniBot-Setup AP(192.168.4.1) 는 httpd 가 app_main 에서 이미 띄웠으므로 바로 살아 있다. */
+static void deferred_start_task(void *arg)
+{
+    (void)arg;
+    int waited_ms = 0;
+    while (wifi_mgr_state() != WIFI_MGR_CONNECTED && waited_ms < 20000) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        waited_ms += 500;
+    }
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    ESP_LOGI(TAG, "지연 시작: brief_player·ntfy_rx (대기 %dms, 내부 SRAM 여유 %uKB / PSRAM %uKB)", waited_ms + 5000,
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    sd_log("BOOT", "지연 시작 brief/ntfy (Wi-Fi %d · %dms 뒤) free_int=%uKB",
+           (wifi_mgr_state() == WIFI_MGR_CONNECTED) ? 1 : 0, waited_ms + 5000,
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+    brief_player_init();
+    ntfy_rx_init();
+    vTaskDelete(NULL);
+}
+
 void app_main(void)
 {
     const esp_reset_reason_t rr = esp_reset_reason();
     ESP_LOGI(TAG, "================================");
-    ESP_LOGI(TAG, " 고니봇 펌웨어 v%s (v2.0.0 내 방 전용 클린 리빌드)", FW_VERSION);
+    ESP_LOGI(TAG, " 고니봇 펌웨어 v%s (v2.0.1 부트루프 핫픽스)", FW_VERSION);
     ESP_LOGI(TAG, " 보드: Waveshare ESP32-S3-Touch-AMOLED-2.16 (480x480)");
     ESP_LOGI(TAG, " 기능: 탁상시계 · Wi-Fi CSI 모션/수면/기상 · 아침 브리핑 · ntfy 알림 · 2탭 고속 웹");
     ESP_LOGI(TAG, " 리셋 원인: %s (%d)", boot_reset_reason_name(rr), (int)rr);
@@ -294,11 +339,15 @@ void app_main(void)
     web_server_start();
 
     csi_motion_init();
-    brief_player_init();
-    ntfy_rx_init();
+    /* v2.0.1: brief_player·ntfy_rx 는 Wi-Fi 연결 + 5초 뒤에 시작 (부팅 피크 SRAM 경합 완화) */
+    if (xTaskCreate(deferred_start_task, "deferred", 4096, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "지연 시작 태스크 생성 실패 — 바로 시작");
+        brief_player_init();
+        ntfy_rx_init();
+    }
     autorot_start();
     xTaskCreate(key_task, "keys", 4096, NULL, 2, NULL);
 
-    sd_log("BOOT", "준비 완료 v%s · 리셋 원인 %s(%d)", FW_VERSION, boot_reset_reason_name(rr), (int)rr);
+    sd_log("BOOT", "준비 완료 v%s · 리셋 원인 %s(%d) · main 스택 8192", FW_VERSION, boot_reset_reason_name(rr), (int)rr);
     ESP_LOGI(TAG, "준비 완료 (v%s)", FW_VERSION);
 }

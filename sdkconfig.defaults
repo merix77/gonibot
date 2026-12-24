@@ -52,7 +52,11 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+# v2.0.1: main 태스크가 sd_store_init()(BSP SD 마운트 + mkdir + sd_log 624B+ 스택)을 직접 돌리므로 8192
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# v2.0.1: 자동 롤백 — OTA 후 새 펌웨어가 부트루프에 빠지면 부트로더가 이전 정상 버전으로 되돌린다.
+#          앱은 main.c status_timer_cb 에서 15초 안정 구동 후 esp_ota_mark_app_valid_cancel_rollback() 1회 호출.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_LWIP_MAX_SOCKETS=16
 # SNTP 서버 3개(pool.ntp.org / time.google.com / kr.pool.ntp.org)
 CONFIG_LWIP_SNTP_MAX_SERVERS=3

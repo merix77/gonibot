@@ -603,12 +603,10 @@ void status_client_start(void)
     memset(&s_snap, 0, sizeof(s_snap));
     ESP_LOGI(TAG, "상태 폴링 시작 (5분마다): %.80s", s_url);
 
-    /* PSRAM 스택 — 이 태스크는 NVS/SD를 직접 쓰지 않는다 (s_fbuf도 PSRAM) */
-    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(status_task, "status", 12288, NULL, 3, &s_task, tskNO_AFFINITY,
-                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (tr != pdPASS) {
-        tr = xTaskCreate(status_task, "status", 12288, NULL, 3, &s_task);
-    }
+    /* v2.0.1: 내부 SRAM 스택 — ESP-IDF 에서 PSRAM 스택 태스크가 플래시 쓰기(NVS 등)를 하면 캐시 정지로
+     * 즉시 assert 패닉이다. 이 태스크는 지금 NVS 를 직접 쓰지 않지만(설정 저장은 웹 핸들러가 한다)
+     * WiFi 상태·시각·HTTP 경로가 늘어나도 안전하도록 PSRAM 스택(WithCaps)을 없애고 내부 SRAM 에 둔다. */
+    BaseType_t tr = xTaskCreate(status_task, "status", 12288, NULL, 3, &s_task);
     if (tr != pdPASS) {
         ESP_LOGE(TAG, "status 태스크 생성 실패");
     }

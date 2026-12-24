@@ -1,7 +1,7 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.0 — 내 방 전용 클린 리빌드 설정
+ * 고니봇 v2.0.1 — 내 방 전용 클린 리빌드 부트루프 핫픽스 설정
  *  - 집(내 방)에서만 쓰는 탁상시계 + Wi-Fi CSI 모션·수면·기상 감지 + 아침 브리핑 1회 낭독 + ntfy 알림
  *  - 아리(음성비서·LLM·STT·TTS·알람·타이머)와 부가 모듈은 모두 제거했다.
  *
@@ -17,7 +17,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "2.0.1"
 #endif
 
 #define FW_NAME "고니봇"
@@ -113,6 +113,7 @@
 #define BRIGHT_MOOD_PCT      10  /* #2 화장실 케어 주황빛 10% */
 
 /* ---------- Wi-Fi CSI 모션·수면 (csi_motion.c) ---------- */
+#define CSI_BOOT_DELAY_MS     15000   /* v2.0.1: 부팅 후 이만큼 지나야 CSI 하드웨어를 켠다 — 웹 UI·OTA·AP 설정 통로 확보 */
 #define CSI_PING_PERIOD_MS    50      /* 게이트웨이에 UDP 1바이트를 보내 ICMP 응답 패킷을 만든다 (약 20pps) */
 #define CSI_SENS_DEFAULT      60      /* 민감도 10~100 */
 #define CSI_TICK_MS           200     /* 모션 점수 계산 주기 */

@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.0</div>
+    <div class="tag" id="ver">v2.0.1</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,19 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.1 — 부트루프 긴급 핫픽스 (정수 CSI 콜백 · 자동 롤백 · 부팅 15초 안전창 · 태스크 스택 정리)</h2>
+    <ul>
+      <li><b>원인</b>: v2.0.0 은 Wi-Fi CSI 콜백(<code>csi_rx_cb</code>) 안에서 <code>float</code>·<code>fabsf()</code>·<code>0.004f</code> 를 썼습니다. Wi-Fi 가 붙고 첫 CSI 패킷이 들어오는 순간 Wi-Fi 드라이버 컨텍스트에서 FPU 패닉으로 즉시 재부팅(부트루프)을 일으켰습니다.</li>
+      <li><b>정수 CSI 콜백</b> (<code>csi_motion.c</code>): <code>s_base_sc[]</code> 를 <code>int32_t</code> 고정소수점(Q8, ×256)으로, <code>s_acc_diff</code>/<code>s_acc_cnt</code>/<code>s_acc_max</code> 도 <code>uint32_t</code> 로 바꿔 <code>csi_rx_cb()</code> 안에는 순수 정수 연산만 남겼습니다(<code>float</code>/<code>double</code>/<code>fabsf</code>/<code>malloc</code>/로그 0개). float 변환은 CSI 태스크의 <code>process_tick()</code> 에서만. <code>IRAM_ATTR</code> 는 ESP-IDF CSI 콜백이 ISR 이 아니라 Wi-Fi 태스크 컨텍스트라 필요 없음을 확인. 콜백 설정 순서도 ESP-IDF 예제대로 <code>config → rx_cb → set_csi(true)</code> 로 맞췄습니다.</li>
+      <li><b>부팅 15초 안전창</b>: CSI 하드웨어는 부팅 15초(<code>CSI_BOOT_DELAY_MS 15000</code>) 뒤에만 켭니다. 설령 CSI 가 다시 문제를 일으켜도 부팅 직후 15초 동안은 웹 UI(<code>/api/state</code>·OTA·CSI 끄기)와 <code>GoniBot-Setup</code> AP(<code>192.168.4.1</code>)가 무조건 살아 있습니다.</li>
+      <li><b>자동 롤백</b>: <code>CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y</code> + <code>main.c</code> <code>status_timer_cb</code> 에서 15초 안정 구동 후 <code>esp_ota_mark_app_valid_cancel_rollback()</code> 1회 호출. 앞으로 어떤 펌웨어가 부트루프에 빠져도 부트로더가 이전 정상 버전으로 자동 복구합니다.</li>
+      <li><b>내부 SRAM 스택 정리</b>: <code>status_client.c</code> 의 PSRAM 스택 태스크(<code>MALLOC_CAP_SPIRAM</code>)를 내부 SRAM <code>xTaskCreate</code> 로 전환(PSRAM 스택 + 플래시 쓰기 assert 패닉 예방). <code>brief_player</code>·<code>ntfy_rx</code> 는 Wi-Fi 연결 후 5초 뒤 지연 시작(부팅 피크 메모리 경합 완화)하고 내부 SRAM 여유를 로그로 남깁니다. <code>CONFIG_ESP_MAIN_TASK_STACK_SIZE</code> 6144 → <b>8192</b>.</li>
+      <li><b>RTC 페일세이프 (2차 방어)</b>: CSI 를 켠 표시를 <code>RTC_NOINIT_ATTR</code> 메모리에 남겨, 다음 부팅의 리셋 원인이 PANIC·WDT 면 CSI 를 자동 OFF 하고 웹 UI(OTA·CSI 켜기)로 무선 복구할 수 있게 한다. <b>화면 문구 정정</b>: CONNECTING 중에는 <code>Wi-Fi 연결 중...</code>, <code>WIFI_MGR_SETUP</code> 때만 <code>Wi-Fi SETUP · 192.168.4.1</code>.</li>
+      <li><b>검증</b>: <code>check.sh</code> (zig cc + LVGL 9.6.1 + IDF 스텁, 17소스 경고 0) + <code>v201_test.py</code> — <code>csi_rx_cb</code> 본문에 <code>float</code>/<code>double</code>/<code>fabsf</code>/<code>malloc</code>/로그 0개, Q8 정수 EMA 단위 시험, 부팅 15초 지연·롤백·스택 설정 계약, v2.0.0 기능 유지.</li>
     </ul>
   </div>
 

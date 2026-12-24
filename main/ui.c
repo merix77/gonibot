@@ -777,7 +777,9 @@ void ui_set_battery(int percent, bool charging, bool vbus)
 
 void ui_set_ip(const char *ip)
 {
-    deskclock_set_link(ip, wifi_mgr_state() != WIFI_MGR_CONNECTED);
+    /* v2.0.1: CONNECTING(1) 중에는 "Wi-Fi SETUP" 이 아니라 "Wi-Fi 연결 중..." 을 보여 준다.
+     *  (v2.0.0 은 state != CONNECTED 이면 모두 SETUP 문구라 연결 중에도 SETUP · 192.168.4.1 이 떠서 오해를 낳았다) */
+    deskclock_set_link(ip, wifi_mgr_state() == WIFI_MGR_SETUP);
 }
 
 void ui_set_note(const char *note)

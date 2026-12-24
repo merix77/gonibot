@@ -1,4 +1,9 @@
-/* v2.0.0 — Wi-Fi CSI 모션·수면·기상 감지 (ESP-IDF 기본 CSI API, espectre 방식) */
+/* v2.0.1 — Wi-Fi CSI 모션·수면·기상 감지 (ESP-IDF 기본 CSI API, espectre 방식)
+ *  - v2.0.1: csi_rx_cb() 안의 float/fabsf 를 전부 걷어 내고 순수 int32 고정소수점(Q8, ×256)만 쓴다.
+ *            Wi-Fi 드라이버 콜백에서 FPU 를 쓰면 Coprocessor/FPU 패닉으로 즉시 재부팅(부트루프)이 난다.
+ *            float 변환은 CSI 태스크의 process_tick() 에서만 한다.
+ *  - v2.0.1: CSI 하드웨어는 부팅 15초(CSI_BOOT_DELAY_MS) 뒤에만 켠다 — 설령 CSI 가 다시 문제를 일으켜도
+ *            부팅 직후 15초 동안은 웹 UI(/api/state·OTA·CSI 끄기)가 무조건 살아 있다. */
 #include "csi_motion.h"
 
 #include <math.h>
@@ -8,10 +13,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -32,15 +39,29 @@ static const char *TAG = "csi";
 #define CSI_MAX_SC 64
 #define CSI_WARM_TICKS 5 /* 첫 1초는 기준선이 잡힐 때까지 점수 0 */
 
-/* ---------- CSI 콜백 누적값 (Wi-Fi 태스크가 쓰고 CSI 태스크가 읽는다) ---------- */
-static float s_base_sc[CSI_MAX_SC];
+/* ---------- CSI 콜백 누적값 (Wi-Fi 태스크가 쓰고 CSI 태스크가 읽는다) ----------
+ * v2.0.1: 전부 정수 — Q8(×256) 고정소수점. 콜백 안에는 float/double/fabsf/malloc/로그가 하나도 없다.
+ *
+ * IRAM_ATTR 확인: ESP-IDF 의 Wi-Fi CSI RX 콜백(wifi_csi_cb_t)은 ISR 이 아니라 Wi-Fi 드라이버 태스크
+ * 컨텍스트에서 호출된다(esp_wifi.h 문서: "called in the context of Wi-Fi task"). 따라서 IRAM_ATTR 는
+ * 필요 없고, 붙이면 IRAM 만 잡아먹는다. 콜백은 flash 상수·코드만 쓰고 블로킹하지 않는다. */
+#define CSI_FP_SHIFT 8
+#define CSI_FP_ONE   (1 << CSI_FP_SHIFT) /* 256 → Q8 */
+
+static int32_t s_base_sc[CSI_MAX_SC]; /* Q8: (|I| + |Q|) << 8 */
 static volatile bool s_sc_init = false;
-static volatile float s_acc_diff = 0.0f;
+static volatile uint32_t s_acc_diff = 0; /* Q8 합계 (process_tick 에서 ÷256) */
 static volatile uint32_t s_acc_cnt = 0;
-static volatile float s_acc_max = 0.0f;
+static volatile uint32_t s_acc_max = 0;  /* Q8 최댓값 (process_tick 에서 ÷256) */
 static volatile uint32_t s_pkts = 0;
 
-/* CSI 콜백 — malloc·로그·블로킹 금지. 정수/float 누적만 한다. */
+static inline int32_t csi_abs8(int8_t v)
+{
+    const int32_t x = (int32_t)v;
+    return (x < 0) ? -x : x;
+}
+
+/* CSI 콜백 — malloc·로그·블로킹·FPU(float/double/fabsf) 금지. 순수 정수 누적만 한다. */
 static void csi_rx_cb(void *ctx, wifi_csi_info_t *data)
 {
     (void)ctx;
@@ -58,24 +79,30 @@ static void csi_rx_cb(void *ctx, wifi_csi_info_t *data)
     const int8_t *b = data->buf;
     if (!s_sc_init) {
         for (int i = start; i < n; i++) {
-            s_base_sc[i] = fabsf((float)b[2 * i]) + fabsf((float)b[2 * i + 1]);
+            const int32_t amp = csi_abs8(b[2 * i]) + csi_abs8(b[2 * i + 1]);
+            s_base_sc[i] = amp << CSI_FP_SHIFT;
         }
         s_sc_init = true;
         s_pkts++;
         return;
     }
-    float diff = 0.0f;
+    int32_t diff = 0;
     for (int i = start; i < n; i++) {
-        const float amp = fabsf((float)b[2 * i]) + fabsf((float)b[2 * i + 1]);
-        const float base = s_base_sc[i];
-        diff += fabsf(amp - base);
-        s_base_sc[i] = base + (amp - base) * 0.004f; /* 느린 기준선 EMA (약 30pps에서 τ≈8초) */
+        const int32_t amp = (csi_abs8(b[2 * i]) + csi_abs8(b[2 * i + 1])) << CSI_FP_SHIFT;
+        const int32_t base = s_base_sc[i];
+        int32_t d = amp - base;
+        if (d < 0) {
+            d = -d;
+        }
+        diff += d;
+        /* 느린 기준선 EMA: base += (amp - base) / 256 (≈ 0.004, 약 30pps에서 τ≈8초) — 정수 나눗셈만 */
+        s_base_sc[i] = base + (amp - base) / CSI_FP_ONE;
     }
-    diff /= (float)(n - start);
-    s_acc_diff += diff;
+    diff /= (n - start); /* Q8 평균 */
+    s_acc_diff += (uint32_t)diff;
     s_acc_cnt++;
-    if (diff > s_acc_max) {
-        s_acc_max = diff;
+    if ((uint32_t)diff > s_acc_max) {
+        s_acc_max = (uint32_t)diff;
     }
     s_pkts++;
 }
@@ -711,12 +738,13 @@ static void timeline_tick(int64_t now, int score)
 /* ---------- 점수 계산 틱 (200ms) ---------- */
 static void process_tick(int64_t dt_ms, uint32_t *prev_pkts, int *warm)
 {
-    const float acc_diff = s_acc_diff;
+    /* v2.0.1: 콜백이 쌓은 Q8 정수값을 여기(CSI 태스크)에서만 float 로 바꾼다 */
+    const float acc_diff = (float)s_acc_diff / (float)CSI_FP_ONE;
     const uint32_t acc_cnt = s_acc_cnt;
-    const float acc_max = s_acc_max;
-    s_acc_diff = 0.0f;
+    const float acc_max = (float)s_acc_max / (float)CSI_FP_ONE;
+    s_acc_diff = 0;
     s_acc_cnt = 0;
-    s_acc_max = 0.0f;
+    s_acc_max = 0;
 
     const uint32_t total = s_pkts;
     const uint32_t dp = total - *prev_pkts;
@@ -791,6 +819,15 @@ static void process_tick(int64_t dt_ms, uint32_t *prev_pkts, int *warm)
     }
 }
 
+/* ---------- RTC 메모리 페일세이프 (v2.0.1) ----------
+ * CSI 하드웨어를 켠 적이 있는 상태에서 패닉/WDT 로 재부팅되면, 이번 부팅에서는 CSI 를 자동으로 끈다.
+ * 그래야 v2.0.0 처럼 Wi-Fi 가 붙는 순간 곧바로 부트루프에 빠져도 웹 UI(OTA·CSI 켜기)로 무선 복구가 가능하다.
+ * (전원을 끊으면 RTC 메모리는 초기화되고 magic 이 맞지 않으면 그대로 CSI 를 켠다. 웹에서 CSI ON 하면 이번 부팅은 다시 켜진다.) */
+#define CSI_RTC_MAGIC 0x43534931u /* "CSI1" */
+RTC_NOINIT_ATTR static uint32_t s_rtc_csi_magic;
+RTC_NOINIT_ATTR static uint32_t s_rtc_csi_active;
+static bool s_csi_failsafe = false;
+
 /* ---------- Wi-Fi CSI 하드웨어 ---------- */
 static int s_sock = -1;
 static struct sockaddr_in s_gw;
@@ -808,14 +845,15 @@ static bool csi_hw_start(void)
     cfg.manu_scale = false;
     cfg.shift = 0;
     cfg.dump_ack_en = false;
-    esp_err_t e = esp_wifi_set_csi_rx_cb(csi_rx_cb, NULL);
-    if (e != ESP_OK) {
-        ESP_LOGW(TAG, "esp_wifi_set_csi_rx_cb 실패: %s", esp_err_to_name(e));
-        return false;
-    }
-    e = esp_wifi_set_csi_config(&cfg);
+    /* v2.0.1: ESP-IDF 예제 순서(config → rx_cb → set_csi(true))대로 맞춘다 */
+    esp_err_t e = esp_wifi_set_csi_config(&cfg);
     if (e != ESP_OK) {
         ESP_LOGW(TAG, "esp_wifi_set_csi_config 실패: %s", esp_err_to_name(e));
+        return false;
+    }
+    e = esp_wifi_set_csi_rx_cb(csi_rx_cb, NULL);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_set_csi_rx_cb 실패: %s", esp_err_to_name(e));
         return false;
     }
     e = esp_wifi_set_csi(true);
@@ -825,9 +863,14 @@ static bool csi_hw_start(void)
     }
     s_sc_init = false;
     s_calib = false;
-    s_acc_diff = 0.0f;
+    s_rtc_csi_magic = CSI_RTC_MAGIC;
+    s_rtc_csi_active = 1; /* 다음 부팅이 패닉이면 CSI 를 자동으로 끈다 */
+    for (int i = 0; i < CSI_MAX_SC; i++) {
+        s_base_sc[i] = 0;
+    }
+    s_acc_diff = 0;
     s_acc_cnt = 0;
-    s_acc_max = 0.0f;
+    s_acc_max = 0;
     s_floor = 1.0f;
     s_thr = 2.0f;
     s_sm = 0.0f;
@@ -839,6 +882,7 @@ static bool csi_hw_start(void)
 static void csi_hw_stop(const char *why)
 {
     esp_wifi_set_csi(false);
+    s_rtc_csi_active = 0;
     if (s_sock >= 0) {
         close(s_sock);
         s_sock = -1;
@@ -882,6 +926,7 @@ static void ping_send(void)
 }
 
 /* ---------- CSI 태스크 (내부 SRAM 스택) ---------- */
+static int64_t s_boot_ms = 0; /* csi_motion_init 시각 — CSI 하드웨어 시작 지연 기준 */
 static void csi_task(void *arg)
 {
     (void)arg;
@@ -889,15 +934,24 @@ static void csi_task(void *arg)
     uint32_t prev_pkts = 0;
     int warm = 0;
     bool hw_on = false;
+    bool delay_logged = false;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(CSI_PING_PERIOD_MS));
-        const bool want = s_en && (wifi_mgr_state() == WIFI_MGR_CONNECTED);
+        const int64_t now_ms = esp_timer_get_time() / 1000;
+        /* v2.0.1: 부팅 15초 동안은 CSI 하드웨어를 켜지 않는다 — 웹 UI·OTA·AP 설정 통로 확보 */
+        const bool boot_ready = s_boot_ms > 0 && (now_ms - s_boot_ms) >= (int64_t)CSI_BOOT_DELAY_MS;
+        if (boot_ready && !delay_logged) {
+            delay_logged = true;
+            sd_log("CSI", "부팅 %d초 경과 — CSI 하드웨어 시작 허용", (int)(CSI_BOOT_DELAY_MS / 1000));
+            ESP_LOGI(TAG, "부팅 %d초 경과 — CSI 시작 허용", (int)(CSI_BOOT_DELAY_MS / 1000));
+        }
+        const bool want = boot_ready && s_en && (wifi_mgr_state() == WIFI_MGR_CONNECTED);
         if (want && !hw_on) {
             if (csi_hw_start()) {
                 hw_on = true;
                 warm = 0;
                 prev_pkts = s_pkts;
-                last_tick = esp_timer_get_time() / 1000;
+                last_tick = now_ms;
                 s_gw_logged = false;
             }
         } else if (!want && hw_on) {
@@ -917,7 +971,6 @@ static void csi_task(void *arg)
         }
         ping_send();
 
-        const int64_t now_ms = esp_timer_get_time() / 1000;
         if (now_ms - last_tick < CSI_TICK_MS) {
             continue;
         }
@@ -930,7 +983,23 @@ static void csi_task(void *arg)
 /* ---------- 공개 API ---------- */
 void csi_motion_init(void)
 {
+    s_boot_ms = esp_timer_get_time() / 1000;
     config_load();
+
+    /* v2.0.1 페일세이프: 직전 부팅이 CSI 를 켠 상태에서 패닉·WDT 로 죽었다면 이번 부팅은 CSI OFF */
+    const esp_reset_reason_t rr = esp_reset_reason();
+    const bool crashed_after_csi = (s_rtc_csi_magic == CSI_RTC_MAGIC) && (s_rtc_csi_active != 0) &&
+                                   (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT ||
+                                    rr == ESP_RST_WDT);
+    s_rtc_csi_magic = CSI_RTC_MAGIC;
+    s_rtc_csi_active = 0;
+    if (crashed_after_csi) {
+        s_en = false;
+        s_csi_failsafe = true;
+        sd_log("CSI", "페일세이프: 직전 리셋 %s 후 CSI 자동 OFF — 웹에서 켤 때까지 CSI 하드웨어를 시작하지 않음",
+               (rr == ESP_RST_PANIC) ? "PANIC" : (rr == ESP_RST_TASK_WDT) ? "TASK_WDT" : (rr == ESP_RST_INT_WDT) ? "INT_WDT" : "WDT");
+        ESP_LOGW(TAG, "CSI 페일세이프 — 직전 재부팅(%d)이 CSI 사용 중 패닉이어서 이번 부팅은 CSI OFF", (int)rr);
+    }
     memset(s_tl, 0, sizeof(s_tl));
     memset(&s_report, 0, sizeof(s_report));
     s_last_motion = (timesync_valid()) ? (int64_t)time(NULL) : 0;
@@ -940,8 +1009,8 @@ void csi_motion_init(void)
     if (tr != pdPASS) {
         ESP_LOGE(TAG, "CSI 태스크 생성 실패");
     } else {
-        ESP_LOGI(TAG, "CSI 모션 태스크 시작 (en=%d sens=%d opt=0x%lx)", s_en ? 1 : 0, (int)s_sens,
-                 (unsigned long)s_opt);
+        ESP_LOGI(TAG, "CSI 모션 태스크 시작 (en=%d sens=%d opt=0x%lx) — CSI 하드웨어는 부팅 %d초 뒤 시작",
+                 s_en ? 1 : 0, (int)s_sens, (unsigned long)s_opt, (int)(CSI_BOOT_DELAY_MS / 1000));
     }
 }
 
@@ -975,6 +1044,9 @@ void csi_motion_peek(int *score, bool *active)
 bool csi_motion_set_enabled(bool en)
 {
     s_en = en;
+    if (en) {
+        s_csi_failsafe = false; /* 사용자가 웹에서 켰으면 페일세이프 해제 */
+    }
     const bool ok = nvs_save_u8(NVS_KEY_CSI_EN, en ? 1 : 0);
     sd_log("CSI", "모션 감지 %s", en ? "ON" : "OFF");
     return ok;
