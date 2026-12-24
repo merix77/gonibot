@@ -1,0 +1,1086 @@
+/* v2.0.0 — Wi-Fi CSI 모션·수면·기상 감지 (ESP-IDF 기본 CSI API, espectre 방식) */
+#include "csi_motion.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "esp_err.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lwip/sockets.h"
+#include "nvs.h"
+
+#include "app_config.h"
+#include "brief_player.h"
+#include "sd_store.h"
+#include "timesync.h"
+#include "ui.h"
+#include "weather.h"
+#include "wifi_mgr.h"
+
+static const char *TAG = "csi";
+
+#define CSI_MAX_SC 64
+#define CSI_WARM_TICKS 5 /* 첫 1초는 기준선이 잡힐 때까지 점수 0 */
+
+/* ---------- CSI 콜백 누적값 (Wi-Fi 태스크가 쓰고 CSI 태스크가 읽는다) ---------- */
+static float s_base_sc[CSI_MAX_SC];
+static volatile bool s_sc_init = false;
+static volatile float s_acc_diff = 0.0f;
+static volatile uint32_t s_acc_cnt = 0;
+static volatile float s_acc_max = 0.0f;
+static volatile uint32_t s_pkts = 0;
+
+/* CSI 콜백 — malloc·로그·블로킹 금지. 정수/float 누적만 한다. */
+static void csi_rx_cb(void *ctx, wifi_csi_info_t *data)
+{
+    (void)ctx;
+    if (data == NULL || data->buf == NULL || data->len < 8) {
+        return;
+    }
+    int n = (int)data->len / 2;
+    if (n > CSI_MAX_SC) {
+        n = CSI_MAX_SC;
+    }
+    const int start = data->first_word_invalid ? 2 : 0;
+    if (n - start < 4) {
+        return;
+    }
+    const int8_t *b = data->buf;
+    if (!s_sc_init) {
+        for (int i = start; i < n; i++) {
+            s_base_sc[i] = fabsf((float)b[2 * i]) + fabsf((float)b[2 * i + 1]);
+        }
+        s_sc_init = true;
+        s_pkts++;
+        return;
+    }
+    float diff = 0.0f;
+    for (int i = start; i < n; i++) {
+        const float amp = fabsf((float)b[2 * i]) + fabsf((float)b[2 * i + 1]);
+        const float base = s_base_sc[i];
+        diff += fabsf(amp - base);
+        s_base_sc[i] = base + (amp - base) * 0.004f; /* 느린 기준선 EMA (약 30pps에서 τ≈8초) */
+    }
+    diff /= (float)(n - start);
+    s_acc_diff += diff;
+    s_acc_cnt++;
+    if (diff > s_acc_max) {
+        s_acc_max = diff;
+    }
+    s_pkts++;
+}
+
+/* ---------- 모션 상태 ---------- */
+static volatile bool s_en = true;
+static volatile int s_sens = CSI_SENS_DEFAULT;
+static volatile int s_score = 0;
+static volatile int s_peak = 0;
+static volatile bool s_active = false;
+static volatile uint32_t s_pps = 0;
+static volatile float s_floor = 1.0f;
+static volatile float s_thr = 2.0f;
+static volatile int s_state = 0; /* 0 = 깨어 있음, 1 = 수면 중 */
+
+static float s_sm = 0.0f;
+static bool s_calib = false;
+
+static uint32_t s_opt = V2OPT_DEFAULT;
+
+/* ---------- 타임라인 (5분 × 288칸 = 24시간) ---------- */
+static uint8_t s_tl[288];
+static char s_day_str[12] = "";
+static int s_slot_idx = -1;
+static uint32_t s_slot_sum = 0;
+static uint32_t s_slot_cnt = 0;
+
+/* ---------- 수면 세션 ---------- */
+static int64_t s_sleep_start = 0;    /* epoch sec — 잠든 시각 */
+static int64_t s_quiet_since = 0;    /* epoch sec — 조용해지기 시작한 시각 */
+static int64_t s_motion_run_start = 0; /* 현재 연속 움직임 시작 (epoch) */
+static int s_toss_cnt = 0;
+static int64_t s_last_toss = 0;
+static int s_awake_cnt = 0;
+static char s_awake_times[3][8];
+static int64_t s_last_awaken = 0;
+static bool s_lamp_on = false;
+static int64_t s_lamp_until = 0;
+static int64_t s_last_motion = 0;
+static bool s_empty = false;
+static int64_t s_welcome_cooldown_until = 0;
+static int64_t s_boost_until = 0;
+static int64_t s_last_wake_epoch = 0;
+static bool s_week_loaded = false;
+
+static sleep_report_t s_report;
+static sleep_day_t s_week[14];
+static int s_week_n = 0;
+
+/* ---------- 시간 도우미 (KST = UTC+9) ---------- */
+static void epoch_kst(int64_t epoch, struct tm *t)
+{
+    const time_t k = (time_t)(epoch + 9 * 3600);
+    gmtime_r(&k, t);
+}
+
+static void fmt_hhmm(int64_t epoch, char out[8])
+{
+    struct tm t;
+    epoch_kst(epoch, &t);
+    snprintf(out, 8, "%02d:%02d", t.tm_hour, t.tm_min);
+}
+
+static void fmt_date(int64_t epoch, char out[12])
+{
+    struct tm t;
+    epoch_kst(epoch, &t);
+    snprintf(out, 12, "%04d-%02d-%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+}
+
+static int minute_of_day(int64_t epoch)
+{
+    struct tm t;
+    epoch_kst(epoch, &t);
+    return t.tm_hour * 60 + t.tm_min;
+}
+
+static void fmt_duration(int mins, char *out, size_t len)
+{
+    if (mins < 0) {
+        mins = 0;
+    }
+    const int h = mins / 60;
+    const int m = mins % 60;
+    if (h > 0) {
+        snprintf(out, len, "%d시간 %d분", h, m);
+    } else {
+        snprintf(out, len, "%d분", m);
+    }
+}
+
+/* ---------- NVS ---------- */
+static bool nvs_save_u8(const char *key, uint8_t v)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t e = nvs_set_u8(h, key, v);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+static bool nvs_save_u32(const char *key, uint32_t v)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t e = nvs_set_u32(h, key, v);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+static void config_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    uint8_t u8;
+    if (nvs_get_u8(h, NVS_KEY_CSI_EN, &u8) == ESP_OK) {
+        s_en = (u8 != 0);
+    }
+    if (nvs_get_u8(h, NVS_KEY_CSI_SENS, &u8) == ESP_OK) {
+        s_sens = (u8 < 10) ? 10 : ((u8 > 100) ? 100 : (int)u8);
+    }
+    uint32_t u32;
+    if (nvs_get_u32(h, NVS_KEY_V2OPT, &u32) == ESP_OK) {
+        s_opt = u32;
+    }
+    nvs_close(h);
+}
+
+/* ---------- 수면 점수 (호스트 단위 시험용 순수 함수) ---------- */
+/* ==== SLEEP_SCORE_PURE_BEGIN ==== */
+int csi_calc_time_pts(int mins)
+{
+    if (mins <= 0) {
+        return 0;
+    }
+    if (mins <= 420) {
+        return (mins * 40) / 420; /* 7시간을 만점 기준으로 */
+    }
+    if (mins <= 540) {
+        return 40; /* 7~9시간 만점 */
+    }
+    const int over = mins - 540;
+    const int p = 40 - (over * 40) / 180;
+    return (p < 0) ? 0 : p;
+}
+
+int csi_calc_toss_pts(int toss)
+{
+    if (toss <= 3) {
+        return 30;
+    }
+    const int p = 30 - ((toss - 3) * 30) / 17; /* 20회면 0점 */
+    return (p < 0) ? 0 : p;
+}
+
+int csi_calc_awake_pts(int aw)
+{
+    static const int tab[] = {20, 16, 12, 8, 4, 0};
+    if (aw < 0) {
+        aw = 0;
+    }
+    return tab[(aw > 5) ? 5 : aw];
+}
+
+/* 규칙성: 지난 기록들의 잠든 시각 평균과 오늘 잠든 시각의 차이 (분) */
+int csi_calc_reg_pts(int sleep_mod, const int *prev_sleep_mods, int n)
+{
+    int sum = 0, c = 0;
+    for (int i = 0; i < n; i++) {
+        int m = prev_sleep_mods[i];
+        if (m < 0) {
+            continue;
+        }
+        if (m < 12 * 60) {
+            m += 24 * 60; /* 00:30 → 24:30 (저녁 23시대와 이어 비교) */
+        }
+        sum += m;
+        c++;
+    }
+    if (c == 0) {
+        return 8; /* 기록이 없으면 기본 8점 */
+    }
+    const int avg = sum / c;
+    int cur = (sleep_mod < 12 * 60) ? sleep_mod + 24 * 60 : sleep_mod;
+    int diff = cur - avg;
+    if (diff < 0) {
+        diff = -diff;
+    }
+    if (diff > 12 * 60) {
+        diff = 24 * 60 - diff;
+    }
+    if (diff <= 30) {
+        return 10;
+    }
+    if (diff <= 60) {
+        return 8;
+    }
+    if (diff <= 90) {
+        return 6;
+    }
+    if (diff <= 120) {
+        return 4;
+    }
+    return 2;
+}
+/* ==== SLEEP_SCORE_PURE_END ==== */
+
+static void report_points(sleep_report_t *r)
+{
+    int total = r->p_time + r->p_toss + r->p_awake + r->p_reg;
+    if (total < 0) {
+        total = 0;
+    }
+    if (total > 100) {
+        total = 100;
+    }
+    r->score = total;
+}
+
+static int prev_sleep_mods(int *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < s_week_n && n < max; i++) {
+        int hh = 0, mm = 0;
+        if (sscanf(s_week[i].sleep_at, "%d:%d", &hh, &mm) == 2) {
+            out[n++] = hh * 60 + mm;
+        }
+    }
+    return n;
+}
+
+/* ---------- 주간 기록 ---------- */
+static void week_push(const sleep_day_t *d)
+{
+    for (int i = 0; i < s_week_n; i++) {
+        if (strcmp(s_week[i].date, d->date) == 0) {
+            s_week[i] = *d; /* 같은 날 짜잔 기상을 하면 마지막 것 */
+            return;
+        }
+    }
+    if (s_week_n < 14) {
+        s_week[s_week_n++] = *d;
+    } else {
+        memmove(&s_week[0], &s_week[1], sizeof(s_week[0]) * 13);
+        s_week[13] = *d;
+    }
+}
+
+static bool parse_csv_line(const char *line, sleep_report_t *r)
+{
+    char date[12] = "", sa[8] = "", wa[8] = "";
+    int sm = 0, toss = 0, aw = 0, score = 0, pt = 0, pto = 0, pa = 0, pr = 0;
+    const int n = sscanf(line, "%11[^,],%7[^,],%7[^,],%d,%d,%d,%d,%d,%d,%d,%d", date, sa, wa, &sm, &toss, &aw, &score,
+                         &pt, &pto, &pa, &pr);
+    if (n < 7 || date[0] != '2') {
+        return false;
+    }
+    memset(r, 0, sizeof(*r));
+    r->valid = true;
+    snprintf(r->date, sizeof(r->date), "%s", date);
+    snprintf(r->sleep_at, sizeof(r->sleep_at), "%s", sa);
+    snprintf(r->wake_at, sizeof(r->wake_at), "%s", wa);
+    r->sleep_min = sm;
+    r->toss_cnt = toss;
+    r->awake_cnt = aw;
+    r->score = score;
+    r->p_time = pt;
+    r->p_toss = pto;
+    r->p_awake = pa;
+    r->p_reg = pr;
+    return true;
+}
+
+static void week_load_from_sd(void)
+{
+    s_week_n = 0;
+    memset(&s_report, 0, sizeof(s_report));
+    if (!sd_store_ready() || !timesync_valid()) {
+        return;
+    }
+    const time_t now = time(NULL);
+    struct tm kt;
+    epoch_kst((int64_t)now, &kt);
+    int y = kt.tm_year + 1900;
+    int m = kt.tm_mon + 1;
+    char yms[2][8];
+    int py = y, pm = m - 1;
+    if (pm < 1) {
+        pm = 12;
+        py--;
+    }
+    snprintf(yms[0], sizeof(yms[0]), "%04d-%02d", py, pm);
+    snprintf(yms[1], sizeof(yms[1]), "%04d-%02d", y, m);
+    sleep_report_t last;
+    bool have_last = false;
+    for (int k = 0; k < 2; k++) {
+        char path[64];
+        if (!sd_sleep_csv_path(yms[k], path, sizeof(path))) {
+            continue;
+        }
+        FILE *fp = fopen(path, "rb");
+        if (fp == NULL) {
+            continue;
+        }
+        char line[192];
+        while (fgets(line, sizeof(line), fp) != NULL) {
+            sleep_report_t r;
+            if (!parse_csv_line(line, &r)) {
+                continue;
+            }
+            sleep_day_t d;
+            memset(&d, 0, sizeof(d));
+            snprintf(d.date, sizeof(d.date), "%s", r.date);
+            snprintf(d.sleep_at, sizeof(d.sleep_at), "%s", r.sleep_at);
+            snprintf(d.wake_at, sizeof(d.wake_at), "%s", r.wake_at);
+            d.sleep_min = r.sleep_min;
+            d.toss_cnt = r.toss_cnt;
+            d.awake_cnt = r.awake_cnt;
+            d.score = r.score;
+            week_push(&d);
+            last = r;
+            have_last = true;
+        }
+        fclose(fp);
+    }
+    if (have_last) {
+        /* 마지막 기록이 오늘이거나 어제면 어젯밤 리포트로 보여 준다 */
+        char today[12], yday[12];
+        fmt_date((int64_t)now, today);
+        fmt_date((int64_t)now - 24 * 3600, yday);
+        if (strcmp(last.date, today) == 0 || strcmp(last.date, yday) == 0) {
+            last.live = false;
+            s_report = last;
+        }
+    }
+    ESP_LOGI(TAG, "수면 기록 %d일 불러옴 (SD)", s_week_n);
+}
+
+/* ---------- 리포트 ---------- */
+static void finalize_report_at_wake(int64_t now, int64_t wake_epoch)
+{
+    sleep_report_t r;
+    memset(&r, 0, sizeof(r));
+    r.valid = true;
+    r.live = false;
+    fmt_date(now, r.date);
+    fmt_hhmm(s_sleep_start, r.sleep_at);
+    fmt_hhmm(wake_epoch, r.wake_at);
+    int dur = (int)((wake_epoch - s_sleep_start) / 60);
+    if (dur < 0) {
+        dur = 0;
+    }
+    r.sleep_min = dur;
+    r.toss_cnt = s_toss_cnt;
+    r.awake_cnt = s_awake_cnt;
+    memcpy(r.awake_times, s_awake_times, sizeof(r.awake_times));
+    r.p_time = csi_calc_time_pts(dur);
+    r.p_toss = csi_calc_toss_pts(s_toss_cnt);
+    r.p_awake = csi_calc_awake_pts(s_awake_cnt);
+    int mods[14];
+    const int nm = prev_sleep_mods(mods, 14);
+    r.p_reg = csi_calc_reg_pts(minute_of_day(s_sleep_start), mods, nm);
+    report_points(&r);
+
+    s_report = r;
+
+    /* SD CSV 저장 */
+    char ym[8];
+    snprintf(ym, sizeof(ym), "%.7s", r.date);
+    char line[192];
+    snprintf(line, sizeof(line), "%s,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d", r.date, r.sleep_at, r.wake_at, r.sleep_min,
+             r.toss_cnt, r.awake_cnt, r.score, r.p_time, r.p_toss, r.p_awake, r.p_reg);
+    static const char HDR[] =
+        "date,sleep_at,wake_at,sleep_min,toss,awake_cnt,score,time_pts,toss_pts,awake_pts,reg_pts\n";
+    const bool saved = sd_sleep_csv_append(ym, HDR, line);
+
+    sleep_day_t d;
+    memset(&d, 0, sizeof(d));
+    snprintf(d.date, sizeof(d.date), "%s", r.date);
+    snprintf(d.sleep_at, sizeof(d.sleep_at), "%s", r.sleep_at);
+    snprintf(d.wake_at, sizeof(d.wake_at), "%s", r.wake_at);
+    d.sleep_min = r.sleep_min;
+    d.toss_cnt = r.toss_cnt;
+    d.awake_cnt = r.awake_cnt;
+    d.score = r.score;
+    week_push(&d);
+
+    char durs[32];
+    fmt_duration(r.sleep_min, durs, sizeof(durs));
+    sd_log("SLEEP", "wake_at %s score=%d (%s, toss=%d, awake=%d, parts=%d/%d/%d/%d) csv=%s", r.wake_at, r.score, durs,
+           r.toss_cnt, r.awake_cnt, r.p_time, r.p_toss, r.p_awake, r.p_reg, saved ? "저장" : "SD없음");
+
+    s_state = 0;
+    if (s_lamp_on) {
+        s_lamp_on = false;
+        ui_sleep_motion_lamp(false);
+    }
+    ui_set_sleeping(false);
+    if ((s_opt & V2OPT_SHOW_SUMMARY) != 0) {
+        char sum[64];
+        snprintf(sum, sizeof(sum), "수면 %d점 · %s", r.score, durs);
+        ui_show_sleep_summary(sum, 60000);
+    }
+    if ((s_opt & V2OPT_BRIEF_WAKE) != 0) {
+        brief_player_wake_briefing();
+    }
+}
+
+static void build_live_report(sleep_report_t *r, int64_t now)
+{
+    memset(r, 0, sizeof(*r));
+    r->valid = true;
+    r->live = true;
+    fmt_date(now, r->date);
+    fmt_hhmm(s_sleep_start, r->sleep_at);
+    fmt_hhmm(now, r->wake_at);
+    int dur = (int)((now - s_sleep_start) / 60);
+    if (dur < 0) {
+        dur = 0;
+    }
+    r->sleep_min = dur;
+    r->toss_cnt = s_toss_cnt;
+    r->awake_cnt = s_awake_cnt;
+    memcpy(r->awake_times, s_awake_times, sizeof(r->awake_times));
+    r->p_time = csi_calc_time_pts(dur);
+    r->p_toss = csi_calc_toss_pts(s_toss_cnt);
+    r->p_awake = csi_calc_awake_pts(s_awake_cnt);
+    int mods[14];
+    const int nm = prev_sleep_mods(mods, 14);
+    r->p_reg = csi_calc_reg_pts(minute_of_day(s_sleep_start), mods, nm);
+    report_points(r);
+}
+
+/* ---------- 수면 엔진 ---------- */
+static void enter_sleep(int64_t now, int64_t quiet_since)
+{
+    s_state = 1;
+    s_sleep_start = quiet_since;
+    s_toss_cnt = 0;
+    s_last_toss = 0;
+    s_awake_cnt = 0;
+    memset(s_awake_times, 0, sizeof(s_awake_times));
+    s_last_awaken = 0;
+    s_motion_run_start = 0;
+    s_lamp_on = false;
+    s_lamp_until = 0;
+    char sa[8];
+    fmt_hhmm(quiet_since, sa);
+    const int qm = (int)((now - quiet_since) / 60);
+    ui_set_sleeping(true);
+    brief_player_ambient_fadeout();
+    sd_log("SLEEP", "sleep_at %s (quiet %dm, score=%d base=%.2f thr=%.2f)", sa, qm, (int)s_score, s_floor, s_thr);
+    ESP_LOGI(TAG, "수면 시작 %s (조용 %d분)", sa, qm);
+}
+
+static void record_awaken(int64_t t)
+{
+    if (s_awake_cnt < 3) {
+        fmt_hhmm(t, s_awake_times[s_awake_cnt]);
+    }
+    s_awake_cnt++;
+    s_last_awaken = t;
+}
+
+static void trigger_welcome(int64_t now, int score)
+{
+    int temp = 0, code = 0;
+    char body[128];
+    if (weather_get(&temp, &code)) {
+        snprintf(body, sizeof(body), "어서 오세요! 지금 공릉동 %d°C · %s", temp, weather_code_kr(code));
+    } else {
+        snprintf(body, sizeof(body), "어서 오세요! 편히 쉬세요.");
+    }
+    brief_player_play_dingdong();
+    ui_show_popup("귀가 환영", body, 15000);
+    s_welcome_cooldown_until = now + (int64_t)HOME_COOLDOWN_MIN * 60;
+    sd_log("CSI", "귀가 환영 모드 — 빈 방 첫 움직임 (score=%d)", score);
+}
+
+static void sleep_engine_tick(int64_t now, int score)
+{
+    if (!timesync_valid()) {
+        return;
+    }
+    if (!s_week_loaded) {
+        s_week_loaded = true;
+        if (s_week_n == 0) {
+            week_load_from_sd();
+        }
+    }
+    struct tm kt;
+    epoch_kst(now, &kt);
+    const int h = kt.tm_hour;
+    const bool night = (h >= SLEEP_START_HOUR || h < SLEEP_START_END_HOUR);
+    const bool morning = (h >= WAKE_START_HOUR && h < WAKE_END_HOUR);
+    const bool active = s_active;
+
+    if (s_state == 0) {
+        /* ----- 깨어 있음 ----- */
+        if (score < SLEEP_QUIET_SCORE) {
+            if (s_quiet_since == 0) {
+                s_quiet_since = now;
+            }
+            if (night && (now - s_last_wake_epoch) > 12LL * 3600 &&
+                (now - s_quiet_since) >= (int64_t)SLEEP_QUIET_MIN * 60) {
+                enter_sleep(now, s_quiet_since);
+                return;
+            }
+        } else {
+            s_quiet_since = 0;
+        }
+
+        /* #7 귀가 환영: 장시간 무움직임(빈 방) 뒤 첫 큰 움직임 */
+        if (active || score >= 20) {
+            if (s_empty && score >= HOME_WELCOME_SCORE && (s_opt & V2OPT_HOME) != 0 && h >= 7 && h < 24 &&
+                now >= s_welcome_cooldown_until) {
+                trigger_welcome(now, score);
+            }
+            s_empty = false;
+            s_last_motion = now;
+        } else if (!s_empty && s_last_motion > 0 && (now - s_last_motion) >= (int64_t)HOME_EMPTY_MIN * 60) {
+            s_empty = true;
+            sd_log("CSI", "빈 방 감지 — %d분 무움직임", HOME_EMPTY_MIN);
+        }
+        /* #8 큰 움직임 피크 시 5초 30% (어두운 화면 포함, 깨어 있을 때) */
+        if ((s_opt & V2OPT_WAKE_BOOST) != 0 && score >= CSI_PEAK_BOOST_SCORE && now >= s_boost_until) {
+            s_boost_until = now + WAKE_BOOST_MS / 1000 + 2;
+            ui_wake_boost_pulse(WAKE_BOOST_MS);
+            sd_log("CSI", "큰 움직임 피크 score=%d → 화면 5초 30%% 부스트", score);
+        }
+        return;
+    }
+
+    /* ----- 수면 중 ----- */
+    /* 뒤척임 */
+    if (score >= TOSS_SCORE && (now - s_last_toss) >= (int64_t)TOSS_GAP_MIN * 60 &&
+        (now - s_sleep_start) >= 600) {
+        s_toss_cnt++;
+        s_last_toss = now;
+    }
+    /* #2 야간 화장실 케어 — 수면 중 움직임 → 주황빛 무드등 10% (마지막 움직임 뒤 60초 유지) */
+    if (score >= TOSS_SCORE) {
+        s_lamp_until = now + MOOD_LAMP_HOLD_S;
+        if ((s_opt & V2OPT_MOOD) != 0 && !s_lamp_on) {
+            s_lamp_on = true;
+            ui_sleep_motion_lamp(true);
+            char t[8];
+            fmt_hhmm(now, t);
+            sd_log("SLEEP", "수면 중 움직임 %s (score=%d) → 주황빛 무드등 10%%", t, score);
+        }
+    } else if (s_lamp_on && now >= s_lamp_until) {
+        s_lamp_on = false;
+        ui_sleep_motion_lamp(false);
+    }
+
+    /* 연속 움직임 추적: 아침 3분 이상 → 기상 */
+    if (active) {
+        if (s_motion_run_start == 0) {
+            s_motion_run_start = now;
+        }
+        if ((morning && (now - s_motion_run_start) >= (int64_t)WAKE_MOTION_MIN * 60) ||
+            (h >= WAKE_END_HOUR && (now - s_motion_run_start) >= 60)) {
+            /* 정해진 아침 시간(04~13시)을 지나 깨어난 경우에도 화면·기록이 수면 상태로 남지 않게 기상으로 처리 */
+            const int64_t wake_at = s_motion_run_start;
+            s_last_wake_epoch = now;
+            finalize_report_at_wake(now, wake_at);
+            s_quiet_since = 0;
+            s_motion_run_start = 0;
+            s_last_motion = now;
+            s_empty = false;
+            s_toss_cnt = 0;
+            s_awake_cnt = 0;
+            memset(s_awake_times, 0, sizeof(s_awake_times));
+            return;
+        }
+    } else if (s_motion_run_start != 0) {
+        const int64_t dur = now - s_motion_run_start;
+        if (dur >= (int64_t)AWAKEN_MOTION_MIN * 60 && (s_motion_run_start - s_sleep_start) >= 10 * 60 &&
+            (s_motion_run_start - s_last_awaken) >= (int64_t)AWAKEN_GAP_MIN * 60) {
+            record_awaken(s_motion_run_start);
+            char t[8];
+            fmt_hhmm(s_motion_run_start, t);
+            sd_log("SLEEP", "중간 각성 %s (연속 %d분, score=%d, %d회째)", t, (int)(dur / 60), score, s_awake_cnt);
+        }
+        s_motion_run_start = 0;
+    }
+}
+
+/* ---------- 타임라인 틱 ---------- */
+static void timeline_tick(int64_t now, int score)
+{
+    char day[12];
+    fmt_date(now, day);
+    if (strcmp(day, s_day_str) != 0) {
+        snprintf(s_day_str, sizeof(s_day_str), "%s", day);
+        memset(s_tl, 0, sizeof(s_tl));
+        s_slot_idx = -1;
+        s_slot_sum = 0;
+        s_slot_cnt = 0;
+    }
+    int mod = minute_of_day(now);
+    int slot = mod / 5;
+    if (slot < 0) {
+        slot = 0;
+    }
+    if (slot > 287) {
+        slot = 287;
+    }
+    if (slot != s_slot_idx) {
+        if (s_slot_idx >= 0 && s_slot_cnt > 0) {
+            s_tl[s_slot_idx] = (uint8_t)(s_slot_sum / s_slot_cnt);
+        }
+        s_slot_idx = slot;
+        s_slot_sum = 0;
+        s_slot_cnt = 0;
+    }
+    s_slot_sum += (uint32_t)score;
+    s_slot_cnt++;
+}
+
+/* ---------- 점수 계산 틱 (200ms) ---------- */
+static void process_tick(int64_t dt_ms, uint32_t *prev_pkts, int *warm)
+{
+    const float acc_diff = s_acc_diff;
+    const uint32_t acc_cnt = s_acc_cnt;
+    const float acc_max = s_acc_max;
+    s_acc_diff = 0.0f;
+    s_acc_cnt = 0;
+    s_acc_max = 0.0f;
+
+    const uint32_t total = s_pkts;
+    const uint32_t dp = total - *prev_pkts;
+    *prev_pkts = total;
+    if (dt_ms > 0) {
+        s_pps = (uint32_t)((uint32_t)dp * 1000u / (uint32_t)dt_ms);
+    }
+
+    if (*warm < CSI_WARM_TICKS) {
+        (*warm)++;
+        s_score = 0;
+        s_active = false;
+        s_peak = 0;
+        return;
+    }
+
+    int score = 0;
+    const int sens = (int)s_sens;
+    if (acc_cnt == 0) {
+        s_sm *= 0.85f; /* 패킷이 끊기면 서서히 가라앉힘 */
+    } else {
+        const float avg = acc_diff / (float)acc_cnt;
+        if (!s_calib) {
+            s_floor = (avg > 0.05f) ? avg : 0.05f;
+            s_sm = avg;
+            s_calib = true;
+        }
+        s_sm = s_sm * 0.6f + avg * 0.4f;
+        if (s_sm < s_floor) {
+            s_floor += (s_sm - s_floor) * 0.05f;
+        } else {
+            s_floor += (s_sm - s_floor) * 0.008f; /* 느린 상승 — 오래 움직여도 기준선이 크게 안 올라감 */
+        }
+        if (s_floor < 0.05f) {
+            s_floor = 0.05f;
+        }
+    }
+    const float thr_ratio = 1.6f + (float)(100 - sens) * 0.025f; /* sens 60 → 2.6배 */
+    s_thr = s_floor * thr_ratio;
+    const float v = (acc_cnt == 0) ? s_sm : (s_sm * 0.7f + acc_max * 0.3f);
+    if (v > s_floor) {
+        const float span = s_thr - s_floor;
+        if (span > 0.001f) {
+            score = (int)((v - s_floor) / span * 35.0f);
+        } else {
+            score = 0;
+        }
+    }
+    if (score < 0) {
+        score = 0;
+    }
+    if (score > 100) {
+        score = 100;
+    }
+    s_score = score;
+
+    if (score >= CSI_ACTIVE_ON) {
+        s_active = true;
+    } else if (score <= CSI_ACTIVE_OFF) {
+        s_active = false;
+    }
+    int pk = (int)((float)s_peak * 0.93f);
+    if (score > pk) {
+        pk = score;
+    }
+    s_peak = pk;
+
+    if (timesync_valid()) {
+        const int64_t now = (int64_t)time(NULL);
+        timeline_tick(now, score);
+        sleep_engine_tick(now, score);
+    }
+}
+
+/* ---------- Wi-Fi CSI 하드웨어 ---------- */
+static int s_sock = -1;
+static struct sockaddr_in s_gw;
+static bool s_gw_logged = false;
+
+static bool csi_hw_start(void)
+{
+    wifi_csi_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.lltf_en = true;
+    cfg.htltf_en = true;
+    cfg.stbc_htltf2_en = true;
+    cfg.ltf_merge_en = true;
+    cfg.channel_filter_en = false; /* 부캐리어 독립 유지 (움직임 민감도) */
+    cfg.manu_scale = false;
+    cfg.shift = 0;
+    cfg.dump_ack_en = false;
+    esp_err_t e = esp_wifi_set_csi_rx_cb(csi_rx_cb, NULL);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_set_csi_rx_cb 실패: %s", esp_err_to_name(e));
+        return false;
+    }
+    e = esp_wifi_set_csi_config(&cfg);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_set_csi_config 실패: %s", esp_err_to_name(e));
+        return false;
+    }
+    e = esp_wifi_set_csi(true);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_set_csi(true) 실패: %s", esp_err_to_name(e));
+        return false;
+    }
+    s_sc_init = false;
+    s_calib = false;
+    s_acc_diff = 0.0f;
+    s_acc_cnt = 0;
+    s_acc_max = 0.0f;
+    s_floor = 1.0f;
+    s_thr = 2.0f;
+    s_sm = 0.0f;
+    sd_log("CSI", "CSI 활성화 sens=%d (CSI 콜백 등록 + esp_wifi_set_csi)", (int)s_sens);
+    ESP_LOGI(TAG, "Wi-Fi CSI 활성화 (sens=%d)", (int)s_sens);
+    return true;
+}
+
+static void csi_hw_stop(const char *why)
+{
+    esp_wifi_set_csi(false);
+    if (s_sock >= 0) {
+        close(s_sock);
+        s_sock = -1;
+    }
+    s_pps = 0;
+    s_score = 0;
+    s_active = false;
+    s_peak = 0;
+    sd_log("CSI", "CSI 비활성화 (%s)", why);
+    ESP_LOGI(TAG, "Wi-Fi CSI 비활성화 (%s)", why);
+}
+
+static bool ping_open(void)
+{
+    esp_netif_t *nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (nif == NULL) {
+        return false;
+    }
+    esp_netif_ip_info_t info;
+    memset(&info, 0, sizeof(info));
+    if (esp_netif_get_ip_info(nif, &info) != ESP_OK || info.gw.addr == 0) {
+        return false;
+    }
+    s_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s_sock < 0) {
+        return false;
+    }
+    memset(&s_gw, 0, sizeof(s_gw));
+    s_gw.sin_family = AF_INET;
+    s_gw.sin_port = htons(55055); /* 닫힌 UDP 포트 → 라우터가 ICMP Port Unreachable로 응답 */
+    s_gw.sin_addr.s_addr = info.gw.addr;
+    return true;
+}
+
+static void ping_send(void)
+{
+    if (s_sock >= 0) {
+        const char b = 0;
+        (void)sendto(s_sock, &b, 1, 0, (const struct sockaddr *)&s_gw, sizeof(s_gw));
+    }
+}
+
+/* ---------- CSI 태스크 (내부 SRAM 스택) ---------- */
+static void csi_task(void *arg)
+{
+    (void)arg;
+    int64_t last_tick = esp_timer_get_time() / 1000;
+    uint32_t prev_pkts = 0;
+    int warm = 0;
+    bool hw_on = false;
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(CSI_PING_PERIOD_MS));
+        const bool want = s_en && (wifi_mgr_state() == WIFI_MGR_CONNECTED);
+        if (want && !hw_on) {
+            if (csi_hw_start()) {
+                hw_on = true;
+                warm = 0;
+                prev_pkts = s_pkts;
+                last_tick = esp_timer_get_time() / 1000;
+                s_gw_logged = false;
+            }
+        } else if (!want && hw_on) {
+            char why[32];
+            snprintf(why, sizeof(why), "en=%d wifi=%d", s_en ? 1 : 0, (int)wifi_mgr_state());
+            csi_hw_stop(why);
+            hw_on = false;
+        }
+        if (!hw_on) {
+            continue;
+        }
+        if (s_sock < 0) {
+            if (!ping_open() && !s_gw_logged) {
+                s_gw_logged = true;
+                ESP_LOGW(TAG, "게이트웨이 주소를 못 얻어 CSI 유도 패킷을 보내지 못합니다");
+            }
+        }
+        ping_send();
+
+        const int64_t now_ms = esp_timer_get_time() / 1000;
+        if (now_ms - last_tick < CSI_TICK_MS) {
+            continue;
+        }
+        const int64_t dt = now_ms - last_tick;
+        last_tick = now_ms;
+        process_tick(dt, &prev_pkts, &warm);
+    }
+}
+
+/* ---------- 공개 API ---------- */
+void csi_motion_init(void)
+{
+    config_load();
+    memset(s_tl, 0, sizeof(s_tl));
+    memset(&s_report, 0, sizeof(s_report));
+    s_last_motion = (timesync_valid()) ? (int64_t)time(NULL) : 0;
+    week_load_from_sd();
+    /* 내부 SRAM 스택 — SD 로그·NVS 쓰기를 이 태스크가 직접 한다 */
+    const BaseType_t tr = xTaskCreate(csi_task, "csi", 8192, NULL, 4, NULL);
+    if (tr != pdPASS) {
+        ESP_LOGE(TAG, "CSI 태스크 생성 실패");
+    } else {
+        ESP_LOGI(TAG, "CSI 모션 태스크 시작 (en=%d sens=%d opt=0x%lx)", s_en ? 1 : 0, (int)s_sens,
+                 (unsigned long)s_opt);
+    }
+}
+
+void csi_motion_get(csi_motion_info_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    out->en = s_en;
+    out->sens = s_sens;
+    out->active = s_active;
+    out->score = s_score;
+    out->peak = s_peak;
+    out->pps = s_pps;
+    out->pkts = s_pkts;
+    out->base = s_floor;
+    out->thr = s_thr;
+    out->state = s_state;
+}
+
+void csi_motion_peek(int *score, bool *active)
+{
+    if (score) {
+        *score = s_score;
+    }
+    if (active) {
+        *active = s_active;
+    }
+}
+
+bool csi_motion_set_enabled(bool en)
+{
+    s_en = en;
+    const bool ok = nvs_save_u8(NVS_KEY_CSI_EN, en ? 1 : 0);
+    sd_log("CSI", "모션 감지 %s", en ? "ON" : "OFF");
+    return ok;
+}
+
+bool csi_motion_set_sens(int sens)
+{
+    if (sens < 10) {
+        sens = 10;
+    }
+    if (sens > 100) {
+        sens = 100;
+    }
+    s_sens = sens;
+    const bool ok = nvs_save_u8(NVS_KEY_CSI_SENS, (uint8_t)sens);
+    sd_log("CSI", "민감도 %d 저장", sens);
+    return ok;
+}
+
+csi_opts_t csi_motion_get_opts(void)
+{
+    csi_opts_t o;
+    o.mood = (s_opt & V2OPT_MOOD) != 0;
+    o.home = (s_opt & V2OPT_HOME) != 0;
+    o.wake_boost = (s_opt & V2OPT_WAKE_BOOST) != 0;
+    o.show_summary = (s_opt & V2OPT_SHOW_SUMMARY) != 0;
+    o.brief_wake = (s_opt & V2OPT_BRIEF_WAKE) != 0;
+    return o;
+}
+
+static const char *opt_name(unsigned bit)
+{
+    switch (bit) {
+    case V2OPT_MOOD:
+        return "mood";
+    case V2OPT_HOME:
+        return "home";
+    case V2OPT_WAKE_BOOST:
+        return "wake_boost";
+    case V2OPT_SHOW_SUMMARY:
+        return "show_summary";
+    case V2OPT_BRIEF_WAKE:
+        return "brief_wake";
+    default:
+        return "opt";
+    }
+}
+
+bool csi_motion_set_opt(unsigned bit, bool on)
+{
+    if (on) {
+        s_opt |= bit;
+    } else {
+        s_opt &= ~bit;
+    }
+    const bool ok = nvs_save_u32(NVS_KEY_V2OPT, s_opt);
+    sd_log("CSI", "옵션 %s=%s", opt_name(bit), on ? "ON" : "OFF");
+    return ok;
+}
+
+void csi_motion_timeline(uint8_t out[288])
+{
+    if (out == NULL) {
+        return;
+    }
+    memcpy(out, s_tl, 288);
+    if (s_slot_idx >= 0 && s_slot_idx < 288 && s_slot_cnt > 0) {
+        out[s_slot_idx] = (uint8_t)(s_slot_sum / s_slot_cnt);
+    }
+}
+
+void csi_motion_sleep_report(sleep_report_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    if (s_state == 1 && timesync_valid()) {
+        build_live_report(out, (int64_t)time(NULL));
+        return;
+    }
+    *out = s_report;
+}
+
+int csi_motion_week(sleep_day_t *out, int max)
+{
+    if (out == NULL || max <= 0) {
+        return 0;
+    }
+    int n = 0;
+    const int start = (s_week_n > max) ? (s_week_n - max) : 0;
+    for (int i = start; i < s_week_n && n < max; i++) {
+        out[n++] = s_week[i];
+    }
+    return n;
+}
+
+void csi_motion_sleep_clear(void)
+{
+    sd_sleep_csv_clear_all();
+    s_week_n = 0;
+    memset(&s_report, 0, sizeof(s_report));
+    sd_log("SLEEP", "수면 기록 초기화 (CSV 삭제 + 메모리 비움)");
+    ESP_LOGI(TAG, "수면 기록 초기화");
+}
+
+bool csi_motion_sleeping(void)
+{
+    return s_state == 1;
+}

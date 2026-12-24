@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v0.9.14</div>
+    <div class="tag" id="ver">v2.0.0</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.0 — 내 방 전용 클린 리빌드 (Wi-Fi CSI 모션·수면·기상 · 아침 브리핑 1회 · ntfy 알림 · 고속 2탭 웹)</h2>
+    <ul>
+      <li><b>아리 제거</b>: 음성비서·LLM·STT·TTS·알람·타이머·부가기능 17모듈 삭제. 184px 시계·날씨·자동 회전·집 Wi-Fi(NVS 보존)·OTA는 그대로.</li>
+      <li><b>Wi-Fi CSI 모션·수면·기상</b> (<code>csi_motion.c/.h</code>, <code>CONFIG_ESP_WIFI_CSI_ENABLED=y</code>): 시계 KITT 자리는 14칸 모션 반응 바. 수면 점수(시간 40+뒤척임 30+각성 20+규칙성 10)·24h 타임라인·7일 CSV·무드등 10%·귀가 환영·피크 5초 30%·기상 후 요약 표시.</li>
+      <li><b>아침 브리핑·ntfy</b> (<code>brief_player.c/.h</code>, <code>ntfy_rx.c/.h</code>): 오늘 날짜(<code>briefing_date</code>)일 때만 기상 후 1회 낭독. ntfy 수신 → 딩동→WAV 3회→터치/버튼 즉시 중단·팝업 30초. 백색소음(<code>ambient/*.wav</code>)은 잠들면 30초 페이드아웃.</li>
+      <li><b>SD 5종·고속 웹</b>: 일별 로그 <code>logs/YYYY-MM-DD.log</code>(30일)·<code>sleep/YYYY-MM.csv</code>·<code>briefing/today.wav</code>·<code>config/settings.json</code>·<code>ambient/</code>. 2탭 다크 OLED 웹 gzip 10.4KB + ETag 304 + <code>/api/state</code> 1회, 핸들러 26개.</li>
+      <li><b>아리 구데이터 정리</b>: 웹 <code>화면 · 설정</code> 탭 버튼 — NVS 아리 키 15개만 개별 삭제 + SD 아리 폴더만 삭제(집 Wi-Fi·수면 기록·설정 유지).</li>
     </ul>
   </div>
 

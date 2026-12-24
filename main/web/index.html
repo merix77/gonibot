@@ -1,2067 +1,586 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>고니봇</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>고니봇 v2.0</title>
 <style>
   :root{
-    --bg:#0a0a0c; --card:#15151a; --card2:#1c1c23; --line:#2a2a33;
-    --fg:#ededf2; --dim:#9a9aa6; --orange:#ff8a1e; --yellow:#ffc247;
-    --ok:#3ddc84; --warn:#ffb020; --err:#ff5a4a;
+    --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
+    --accent:#ff5a5f;--amber:#ffb020;--ok:#2dd4bf;--blue:#60a5fa;--danger:#ef4444;--r:16px;
   }
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--fg);
-    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",sans-serif;
-    -webkit-font-smoothing:antialiased;line-height:1.5}
-  .wrap{max-width:640px;margin:0 auto;padding:20px 16px 56px}
-  header{display:flex;align-items:center;gap:12px;margin-bottom:18px}
-  .logo{width:38px;height:38px;border-radius:12px;position:relative;
-    background:radial-gradient(circle at 50% 45%, #fff6d8 0%, #ffc247 35%, #ff6a00 68%, #3a1400 100%);
-    box-shadow:0 0 22px rgba(255,120,0,.45)}
-  h1{font-size:20px;margin:0;letter-spacing:-.2px}
-  .sub{font-size:12px;color:var(--dim);margin-top:2px}
-  .chip{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;
-    background:var(--card2);border:1px solid var(--line);color:var(--dim);margin-left:auto}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
-  .card h2{font-size:14px;margin:0 0 12px;color:var(--orange);font-weight:700;letter-spacing:.2px}
-  .row{display:flex;justify-content:space-between;gap:12px;font-size:14px;padding:5px 0}
-  .row span:first-child{color:var(--dim);white-space:nowrap;flex-shrink:0}
-  .row b{font-weight:600;min-width:0;text-align:right;overflow-wrap:anywhere}
-  .banner{background:rgba(255,138,30,.12);border:1px solid rgba(255,138,30,.4);
-    border-radius:14px;padding:14px;margin-bottom:14px;font-size:14px}
-  .banner b{color:var(--yellow)}
-  .btns{display:flex;flex-wrap:wrap;gap:8px}
-  button{font:inherit;font-size:14px;font-weight:600;color:var(--fg);background:var(--card2);
-    border:1px solid var(--line);border-radius:12px;padding:10px 14px;cursor:pointer;
-    transition:.15s border-color,.15s background,.15s transform}
-  button:hover{border-color:#3d3d49;background:#22222b}
-  button:active{transform:scale(.98)}
-  button:disabled{opacity:.45;cursor:not-allowed}
-  button.primary{background:linear-gradient(180deg,#ff9c33,#f07700);border-color:#ff9c33;color:#1a0d00}
-  button.primary:hover{background:linear-gradient(180deg,#ffab52,#ff8308)}
-  button.mini{padding:7px 11px;font-size:13px;border-radius:10px}
-  button.danger{color:#ff8b7d;border-color:#4a2a28}
-  button.danger:hover{background:#2a1a18;border-color:#6a3a34}
-  .colors{display:flex;gap:8px;flex-wrap:wrap}
-  .sw{width:34px;height:34px;border-radius:50%;border:2px solid transparent;cursor:pointer}
-  .sw.on{border-color:#fff}
-  .bar{height:8px;background:var(--card2);border-radius:999px;overflow:hidden;margin:12px 0 6px;
-    border:1px solid var(--line)}
-  .bar > i{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--orange),var(--yellow));
-    transition:width .25s}
-  .muted{font-size:12.5px;color:var(--dim)}
-  input[type=text],input[type=password],select{width:100%;font:inherit;font-size:14px;color:var(--fg);
-    background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:11px 12px;margin-bottom:8px}
-  input:focus,select:focus{outline:none;border-color:var(--orange)}
-  label.file{display:block;border:1px dashed #3a3a44;border-radius:12px;padding:14px;text-align:center;
-    color:var(--dim);font-size:13px;cursor:pointer}
-  label.file:hover{border-color:var(--orange);color:var(--fg)}
-  input[type=file]{display:none}
-  .foot{text-align:center;font-size:12px;color:#5c5c66;margin-top:22px;line-height:1.7}
-  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#555}
-  .dot.ok{background:var(--ok);box-shadow:0 0 8px rgba(61,220,132,.8)}
-  .dot.warn{background:var(--warn);box-shadow:0 0 8px rgba(255,176,32,.7)}
-  .dot.err{background:var(--err)}
-  .slot{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
-  .slot:last-child{border-bottom:0}
-  .slot .num{width:26px;height:26px;border-radius:8px;background:var(--card2);border:1px solid var(--line);
-    display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--dim);flex:none}
-  .slot .name{flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .slot .name small{display:block;font-size:11.5px;color:var(--dim)}
-  .tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(61,220,132,.14);
-    color:var(--ok);border:1px solid rgba(61,220,132,.4);margin-left:4px}
-  .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;margin-right:6px}
-  .pill.miss{background:rgba(255,138,30,.16);color:#ffb05c;border:1px solid rgba(255,138,30,.45)}
-  .pill.deliv{background:rgba(30,136,229,.18);color:#7cc6ff;border:1px solid rgba(30,136,229,.5)}
-  .pill.ok{background:rgba(46,158,91,.18);color:#7fe0a6;border:1px solid rgba(46,158,91,.5)}
-  .seg{display:flex;gap:8px;flex-wrap:wrap}
-  .seg button{flex:1 1 80px;text-align:center}
-  .seg button.on{background:linear-gradient(180deg,#ff9c33,#f07700);border-color:#ff9c33;color:#1a0d00}
-  input[type=range]{width:100%;accent-color:var(--orange)}
-  .memo{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--card2)}
-  .memo-head{font-size:13px;margin-bottom:4px}
-  .memo-text{font-size:14px;margin:4px 0 8px;white-space:pre-wrap;word-break:break-word}
-  .memo audio{width:100%;height:34px;margin-top:4px}
-  .btnlink{display:inline-block;font-size:13px;font-weight:600;color:var(--fg);background:var(--card2);
-    border:1px solid var(--line);border-radius:10px;padding:7px 11px;text-decoration:none}
-  .btnlink:hover{border-color:#3d3d49;background:#22222b}
-  .logbox{white-space:pre-wrap;word-break:break-word;background:var(--card2);border:1px solid var(--line);
-    border-radius:12px;padding:10px;font-size:11.5px;line-height:1.5;max-height:260px;overflow:auto;
-    margin-top:8px;display:none;font-family:ui-monospace,Menlo,Consolas,monospace}
-  .sdsep{height:1px;background:var(--line);margin:14px 0 10px}
-  /* v0.9.13: 4탭 정리 — sticky 탭 바 + 접히는 도움말(details.help) */
-  .tabbar{position:sticky;top:0;z-index:30;display:flex;gap:6px;background:rgba(10,10,12,.94);
-    backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);
-    border-radius:14px;padding:6px;margin:0 0 14px}
-  .tabbar button{flex:1 1 0;padding:9px 6px;border-radius:10px;font-size:13px;white-space:nowrap;
-    background:var(--card2);border:1px solid var(--line);color:var(--dim)}
-  .tabbar button:hover{border-color:#3d3d49;background:#22222b;color:var(--fg)}
-  .tabbar button.on{background:linear-gradient(180deg,#ff9c33,#f07700);border-color:#ff9c33;color:#1a0d00}
-  body[data-tab="home"] .card[data-tab]:not([data-tab="home"]),
-  body[data-tab="av"] .card[data-tab]:not([data-tab="av"]),
-  body[data-tab="mem"] .card[data-tab]:not([data-tab="mem"]),
-  body[data-tab="cfg"] .card[data-tab]:not([data-tab="cfg"]){display:none}
-  details.help{margin-top:8px}
-  details.help summary{cursor:pointer;font-size:12.5px;color:var(--dim);list-style:none;user-select:none;
-    display:inline-flex;align-items:center;gap:5px;padding:3px 0}
-  details.help summary::-webkit-details-marker{display:none}
-  details.help summary::before{content:"\25B8";font-size:11px;display:inline-block;transition:transform .15s}
-  details.help[open] summary::before{transform:rotate(90deg)}
-  details.help > .muted{margin-top:2px}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",sans-serif;font-size:14px;line-height:1.45}
+  .app{max-width:440px;margin:0 auto;padding:14px 14px 92px}
+  .hdr{display:flex;align-items:center;justify-content:space-between;padding:4px 2px 12px}
+  .brand{display:flex;align-items:center;gap:10px}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok)}
+  .dot.off{background:var(--danger);box-shadow:0 0 10px var(--danger)}
+  .title{font-size:18px;font-weight:700;letter-spacing:-0.3px}
+  .ver{font-size:11px;color:var(--muted);background:var(--card2);border:1px solid var(--line);padding:2px 7px;border-radius:999px;font-weight:600}
+  .pill{font-size:11px;color:var(--muted);display:flex;gap:8px;align-items:center}
+  .pill b{color:var(--text);font-weight:600}
+  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--card);border:1px solid var(--line);padding:4px;border-radius:14px;margin-bottom:14px;position:sticky;top:8px;z-index:10}
+  .tab{border:0;background:transparent;color:var(--muted);font-size:14px;font-weight:600;padding:10px 8px;border-radius:10px;cursor:pointer}
+  .tab.active{background:var(--card2);color:var(--text);box-shadow:inset 0 0 0 1px #2f3645}
+  .pane{display:none}.pane.active{display:block}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:15px;margin-bottom:12px}
+  .card-hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px}
+  .card-t{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:0.2px}
+  .badge{font-size:11px;padding:3px 8px;border-radius:999px;background:#102926;color:var(--ok);font-weight:600;border:1px solid #1d4e47;white-space:nowrap}
+  .badge.amber{background:#2a200d;color:var(--amber);border-color:#573f14}
+  .badge.blue{background:#112238;color:var(--blue);border-color:#1f3f69}
+  .badge.red{background:#2b1214;color:#ff7b7f;border-color:#632226}
+  .motion-top{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:8px}
+  .motion-val{font-size:38px;font-weight:800;letter-spacing:-1px;line-height:1}
+  .motion-val span{font-size:15px;color:var(--muted);font-weight:600;margin-left:3px}
+  .motion-meta{font-size:12px;color:var(--muted);text-align:right}
+  .motion-meta b{color:var(--text)}
+  .bar-track{height:12px;background:#1c2029;border-radius:999px;overflow:hidden;display:grid;grid-template-columns:repeat(14,1fr);gap:3px;padding:2px;margin-bottom:12px}
+  .bar-seg{border-radius:2px;background:#262b36}
+  .bar-seg.on{background:linear-gradient(90deg,#ef4444,#ff6b6b)}
+  .bar-seg.mid{background:#7f1d1d}
+  .bar-seg.ok{background:var(--ok)}
+  .bar-seg.am{background:var(--amber)}
+  .score-row{display:grid;grid-template-columns:108px 1fr;gap:14px;align-items:center}
+  .ring-wrap{position:relative;width:108px;height:108px}
+  .ring-txt{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .ring-num{font-size:32px;font-weight:800;line-height:1}
+  .ring-sub{font-size:11px;color:var(--ok);font-weight:700;margin-top:2px}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .stat{background:var(--card2);border:1px solid #202531;border-radius:11px;padding:8px 10px}
+  .stat-k{font-size:11px;color:var(--muted)}
+  .stat-v{font-size:14px;font-weight:700;margin-top:2px}
+  .breakdown{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:11px;padding-top:11px;border-top:1px solid var(--line)}
+  .bd-item{text-align:center}
+  .bd-k{font-size:10px;color:var(--muted)}
+  .bd-v{font-size:12px;font-weight:700;margin-top:2px}
+  .tl-wrap{margin-top:6px}
+  .tl-legend{display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin-top:4px}
+  .tl-tags{display:flex;gap:10px;font-size:10px;color:var(--muted);margin-top:8px}
+  .tl-tags i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+  .week-row{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;align-items:end;height:84px;padding-top:10px}
+  .wk{display:flex;flex-direction:column;align-items:center;gap:4px;justify-content:flex-end}
+  .wk-bar{width:100%;max-width:28px;border-radius:6px 6px 2px 2px;background:#263042}
+  .wk-bar.hi{background:linear-gradient(180deg,var(--ok),#146c62)}
+  .wk-bar.mid{background:linear-gradient(180deg,var(--amber),#7c5310)}
+  .wk-sc{font-size:10px;font-weight:700;color:var(--text)}
+  .wk-d{font-size:10px;color:var(--muted)}
+  .row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid #1c2029;gap:10px}
+  .row:last-child{border-bottom:0;padding-bottom:0}
+  .row:first-child{padding-top:0}
+  .row-l b{display:block;font-size:14px;font-weight:600}
+  .row-l span{font-size:12px;color:var(--muted)}
+  .sw{position:relative;width:44px;height:26px;flex:0 0 44px}
+  .sw input{opacity:0;width:0;height:0}
+  .sl{position:absolute;inset:0;background:#262b36;border-radius:999px;transition:.2s;cursor:pointer}
+  .sl:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.2s}
+  .sw input:checked + .sl{background:var(--ok)}
+  .sw input:checked + .sl:before{transform:translateX(18px)}
+  .sw.amber input:checked + .sl{background:var(--amber)}
+  .sw input:disabled + .sl{opacity:.4}
+  .range-box{padding:8px 0 2px}
+  .range-hd{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:6px}
+  .range-hd b{color:var(--text)}
+  input[type=range]{width:100%;accent-color:var(--ok);height:4px;background:#262b36;border-radius:999px}
+  .btn-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+  .btn-row.tri{grid-template-columns:1fr 1fr 1fr}
+  .btn{border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:13px;font-weight:600;padding:10px 10px;border-radius:11px;cursor:pointer;text-align:center}
+  .btn:active{opacity:.7}
+  .btn.pri{background:#12332f;border-color:#226158;color:var(--ok)}
+  .btn.amber{background:#2d210b;border-color:#5e4212;color:var(--amber)}
+  .btn.red{background:#2b1214;border-color:#632226;color:#ff7b7f}
+  .btn.sm{padding:7px 10px;font-size:12px}
+  select{background:var(--card2);border:1px solid var(--line);color:var(--text);padding:8px 10px;border-radius:10px;font-size:13px;min-width:130px;max-width:190px}
+  .wifi-slot{display:flex;align-items:center;justify-content:space-between;background:var(--card2);border:1px solid #202531;border-radius:11px;padding:9px 11px;margin-top:7px;gap:8px}
+  .wifi-slot b{font-size:13px}
+  .wifi-slot span{font-size:11px;color:var(--muted)}
+  .wifi-act{display:flex;gap:6px;flex:0 0 auto}
+  .log{background:#090b0f;border:1px solid var(--line);border-radius:11px;padding:10px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.5;color:#cbd5e1;max-height:190px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+  .hint{text-align:center;font-size:11px;color:var(--muted);padding:6px 0 0}
+  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#1b2130;border:1px solid #33405a;color:#e6edf7;padding:10px 16px;border-radius:12px;font-size:13px;font-weight:600;z-index:99;opacity:0;transition:.25s;pointer-events:none;max-width:90vw;text-align:center}
+  .toast.show{opacity:1}
 </style>
 </head>
-<body data-tab="home">
-<div class="wrap">
-  <header>
-    <div class="logo"></div>
-    <div>
-      <h1>고니봇</h1>
-      <div class="sub" id="sub">연결 확인 중…</div>
+<body>
+<div class="app">
+  <div class="hdr">
+    <div class="brand">
+      <div class="dot" id="dot"></div>
+      <div class="title">고니봇</div>
+      <div class="ver" id="ver">v2.0.0</div>
     </div>
-    <div class="chip" id="ver">v-</div>
-  </header>
-
-  <div class="banner" id="setupBanner" style="display:none">
-    <b>Wi-Fi 설정이 필요합니다.</b><br>
-    휴대폰을 <b>GoniBot-Setup</b>(비밀번호 <code>gonibot1234</code>)에 연결한 뒤, 아래 슬롯에 집·가게·핫스팟 Wi-Fi를 저장하세요.
-  </div>
-
-  <div class="tabbar" id="tabBar" role="tablist" aria-label="고니봇 메뉴">
-    <button type="button" data-tab="home" class="on" role="tab" aria-selected="true">홈</button>
-    <button type="button" data-tab="av" role="tab" aria-selected="false">화면·소리</button>
-    <button type="button" data-tab="mem" role="tab" aria-selected="false">기억·SD</button>
-    <button type="button" data-tab="cfg" role="tab" aria-selected="false">설정</button>
-  </div>
-
-  <div class="card" data-tab="home">
-    <h2>상태</h2>
-    <div class="row"><span>화면</span><b id="stScreen">-</b></div>
-    <div class="row"><span>Wi-Fi</span><b id="stWifi"><span class="dot"></span>-</b></div>
-    <div class="row"><span>IP 주소</span><b id="stIp">-</b></div>
-    <div class="row"><span>배터리</span><b id="stBat">-</b></div>
-    <div class="row"><span>저장소</span><b id="stStorage" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="row"><span>펌웨어 슬롯</span><b id="stSlot">-</b></div>
-    <div class="row"><span>빌드</span><b id="stBuilt" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
-    <div class="row"><span>매입·납품 데이터</span><b id="stPrices" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-  </div>
-  <div class="card" data-tab="home">
-    <h2>음성메모 · "아리야" 호출어</h2>
-    <div class="row"><span>상태</span><b id="voiceState">-</b></div>
-    <div class="row"><span>최근 변환 글</span><b id="voiceText" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="row"><span>최근 답변</span><b id="voiceAnswer" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="row"><span>마이크</span><b id="voiceMic" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="row"><span>메모 저장소</span><b id="voiceMemo" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="muted" id="voiceHeard" style="margin-top:4px"></div>
-    <div class="muted" id="voiceErr" style="color:#ff8b7d;margin-top:4px"></div>
-    <div class="btns" style="align-items:center">
-      <button class="mini" id="btnHotword">상시 호출어 "아리야": -</button>
-      <a class="btnlink" id="linkHotLogDl" href="/api/sd/log?dl=1" target="_blank">로그 다운로드</a>
-    </div>
-    <div class="muted" id="hotGate" style="margin-top:6px">호출어 확인 상한: -</div>
-    <div class="muted" id="hotMsg" style="margin-top:8px">
-      켜면 짧은 발화(약 1.3초, 무음이 이어지면 더 짧게)를 음성인식(gpt-transcribe 또는 Groq)으로 확인해 "아리야"·"아리아"·"알리야"·"하리야"·"Aria"가 들어 있을 때만 큰 눈("네, 주인님! 말씀하세요.")으로 깨어나
-      "네, 주인님! 말씀하세요."라고 말한 뒤 8초 동안(말이 없으면 4초 뒤 종료) 명령을 녹음·저장합니다. 음성인식 키(OpenAI gpt-transcribe 또는 Groq)가 필요하고 호출어 확인마다 API 사용료가 발생합니다(OpenAI는 유료, Groq는 무료 한도 안에서).
-      v0.9.13: 매장 소음에 반응한 오인식으로 유료 호출이 폭주하지 않도록 <b>호출어 확인을 1시간에 최대 20회(유료 4회)</b>로 제한합니다. 버튼·웹 녹음과 호출 뒤 본 명령은 그대로입니다.
-    </div>
-    <details class="help"><summary>자세히 보기</summary>
-      v0.5.0부터는 "아리야" 호출 뒤 말한 질문을 AI 두뇌(page 아래 🧠 AI 엔진 설정의 gpt-5.4-mini 또는 Gemini)로 답해(정육 원가·마진 계산 포함, 1근=600g) TTS로 바로 들려주고 화면에 들은 말과 답 요약을 띄웁니다(녹음은 메모로도 저장).
-      v0.6.0부터 피클 실행이 필요한 명령은 [PICKLE]로 분류해 ntfy 토픽으로 전달하고 "피클에 전달했어요!"라고 답합니다.
-      마이크 게인 33dB·발화 문턱은 바탕 소음에 맞춰 자동으로 오르내립니다(조용한 방은 민감하게, 시끄러운 가게는 높게 — v0.9.6부터 집 하한 170·호출어 피크 180). 위 [마이크] 숫자로 실제 크기를 볼 수 있습니다.
-    </details>
-
-    <div style="height:14px"></div>
-    <div class="btns" style="margin-top:10px">
-      <button class="primary" id="btnRec">음성 녹음</button>
-      <button class="mini" id="btnRecStop" style="display:none">저장하고 멈추기</button>
-      <button class="mini danger" id="btnRecCancel" style="display:none">취소</button>
-    </div>
-    <div class="muted" style="margin-top:8px">
-      보드 위쪽 KEY3 버튼, 시계 화면의 [녹음] 버튼, 또는 이 버튼으로 16kHz WAV를 10초까지 녹음해 기기에 저장합니다.
-      음성인식 키(OpenAI gpt-transcribe 또는 Groq whisper-large-v3-turbo)가 있으면 글자로 바꿔 메모에 붙입니다.
-    </div>
-
-
-    <div style="height:14px"></div>
-    <div class="muted" style="margin-bottom:6px">OpenAI API Key — 이 기기의 NVS에만 저장하며 저장소·화면에는 다시 보여 주지 않습니다.</div>
-    <input type="password" id="oaiKey" placeholder="sk-... (비워 두고 저장하면 삭제)" autocomplete="off">
-    <div class="btns">
-      <button class="mini primary" id="btnKeySave">키 저장</button>
-      <button class="mini danger" id="btnKeyClear">키 삭제</button>
-    </div>
-    <div class="muted" id="keyMsg" style="margin-top:8px">-</div>
-
-    <div style="height:16px"></div>
-    <div class="muted" style="margin-bottom:6px">최근 음성메모 (최신순)</div>
-    <div id="memoList"><div class="muted">불러오는 중…</div></div>
-    <div class="btns" style="margin-top:8px">
-      <button class="mini" id="btnMemoRefresh">목록 새로고침</button>
-    </div>
-  </div>
-  <div class="card" data-tab="home">
-    <h2>소리 · 아침 브리핑</h2>
-    <div class="row"><span>볼륨</span><b id="volVal">-</b></div>
-    <input type="range" id="volRange" min="0" max="100" step="5" value="70">
-    <div class="btns" style="margin-top:10px">
-      <button class="mini primary" id="btnVolSave">볼륨 저장</button>
-      <button class="mini" id="btnBriefing">브리핑 듣기</button>
-      <button class="mini" id="btnBriefRefresh">상태 새로고침</button>
-      <button class="mini" id="btnDing">스피커 테스트 딩동</button>
-    </div>
-    <div class="muted" id="audioMsg" style="margin-top:10px"></div>
-    <details class="help"><summary>자세히 보기</summary>
-      ES8311 스피커로 브리핑(gonibot-status.json의 briefing_text / briefing_audio_url)을 읽어 줍니다.
-      briefing_text는 OpenAI 키가 있을 때 TTS로 읽습니다.
-      Gist에 새 브리핑을 올린 직후에는 [상태 새로고침]을 한 번 누르면 5분을 기다리지 않고 바로 받아옵니다.<br>
-      v0.6.2: 기기 옆 <b>+/KEY</b> 버튼을 짧게 누르면 볼륨 +10, <b>BOOT/-</b> 버튼을 짧게 누르면 볼륨 -10 (화면에 소리 크기 바가 2초 뜸).
-      <b>+/KEY</b>를 1초 이상 길게 누르면 녹음 시작/중지.<br>
-      v0.6.3: 가운데 <b>PWR</b> 버튼을 짧게 누르면 큰 눈·알림 상세·마감 체크 화면에서 탁상시계로 바로 돌아옵니다 (음성 녹음·재생 중에는 그대로 둠).
-    </details>
-    <div class="row" style="margin-top:10px"><span>브리핑 글</span></div>
-    <div class="muted" id="briefText" style="margin-top:-2px">-</div>
-  </div>
-  <div class="card" data-tab="home">
-    <h2>알람 · 타이머</h2>
-    <div id="alarmList"><div class="muted">불러오는 중…</div></div>
-    <div class="btns" style="margin-top:10px">
-      <button class="mini danger" id="btnAlarmClearAll">전체 삭제</button>
-    </div>
-    <div class="muted" id="alarmMsg" style="margin-top:8px"></div>
-    <details class="help"><summary>자세히 보기</summary>
-      “아리야”라고 부른 뒤 “9시 50분에 알람 맞춰줘”, “내일 아침 7시 알람”, “10분 뒤 타이머”처럼 말하면
-      보드가 직접 저장하고 정각에 화면과 소리로 울립니다. 울릴 때는 가운데 PWR·옆 버튼·화면 터치로 끕니다.
-    </details>
-  </div>
-  <div class="card" data-tab="home">
-    <h2>마감·납품 알림</h2>
-    <div class="row"><span>미입력 매출</span><b id="alMiss">-</b></div>
-    <div class="row"><span>예정 납품</span><b id="alDeliv" style="text-align:right">-</b></div>
-    <div class="row"><span>기준</span><b id="alUpdated" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
-    <div class="row"><span>마지막 확인</span><b id="alFetched" style="font-weight:400;font-size:12.5px;color:var(--dim)">-</b></div>
-    <div class="btns" style="margin-top:10px">
-      <button class="primary" id="btnStatusRefresh">지금 새로고침</button>
-    </div>
-    <div class="muted" id="statusMsg" style="margin-top:8px">기기 시계 화면의 배지와 같은 내용입니다. 5분마다 자동으로 받아옵니다.</div>
-
-    <div style="height:14px"></div>
-    <div class="muted" style="margin-bottom:6px">알림 JSON 주소 (비워 두면 기본 Gist 주소)</div>
-    <input type="text" id="statusUrl" placeholder="https://gist.githubusercontent.com/…/gonibot-status.json">
-    <div class="btns">
-      <button class="mini" id="btnStatusUrlSave">주소 저장</button>
-      <button class="mini" id="btnStatusUrlReset">기본 주소로</button>
-    </div>
-
-    <div style="height:14px"></div>
-    <div class="muted" style="margin-bottom:6px">피클 전달 토픽 (ntfy) — 비워 두면 Gist의 <code>ntfy_topic</code> 값을 씁니다. 여기에 넣으면 기기 NVS에만 저장됩니다.</div>
-    <input type="text" id="ntfyTopic" placeholder="토픽 이름 또는 https://ntfy.sh/토픽" autocomplete="off">
-    <div class="btns">
-      <button class="mini primary" id="btnNtfySave">토픽 저장</button>
-      <button class="mini" id="btnNtfyReset">Gist 값 사용</button>
-    </div>
-    <div class="row"><span>지금 쓰는 토픽</span><b id="ntfyCur" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
-    <div class="muted" id="ntfyMsg" style="margin-top:8px"></div>
-    <details class="help"><summary>자세히 보기</summary>
-      v0.6.0: “아리야”로 깨워 명령을 말했을 때 알람·세금계산서·납품·매출 기록·메일/시트 작업처럼 피클이 실행해야 할 일이면
-      AI 두뇌(gpt-5.4-mini 또는 Gemini)가 [PICKLE]로 골라 이 토픽으로 원문을 보내고 “피클에 전달했어요!”라고 답합니다.
-    </details>
-  </div>
-  <div class="card" data-tab="av">
-    <h2>화면 모드</h2>
-    <div class="btns">
-      <button id="btnClock">🕐 시계 모드</button>
-      <button id="btnFace">👀 큰 눈 모드</button>
-      <button id="btnCheck">📋 마감 체크</button>
-    </div>
-    <div class="muted" id="modeMsg" style="margin-top:10px"></div>
-    <details class="help"><summary>자세히 보기</summary>
-      v0.6.0부터 시계 화면을 터치해도 눈 화면으로 넘어가지 않습니다 — "아리야"라고 부르거나 이 화면의 [큰 눈 모드] 버튼으로만 깨어납니다.
-      큰 눈 모드에서 10초 동안 터치가 없으면 시계로 돌아옵니다.
-      시계 화면 위쪽의 <b>마감 미입력</b> 배지를 누르면 퇴근 전 마감 체크, <b>오늘/내일 납품</b> 배지를 누르면 알림 상세 화면이 열립니다.
-    </details>
-  </div>
-  <div class="card" data-tab="av">
-    <h2>눈 표정 테스트</h2>
-    <div class="muted" style="margin:0 0 8px">눈 테마 (v0.9.7) — 기본은 🔹 EMO</div>
-    <div class="btns" id="themeBtns">
-      <button data-theme="emo">🔹 EMO (기본)</button>
-      <button data-theme="mini">💚 미니</button>
-      <button data-theme="orange">🟠 오렌지 (클래식)</button>
-    </div>
-    <div class="muted" style="margin:10px 0 10px">표정</div>
-    <div class="btns" id="exprBtns">
-      <button data-expr="neutral">기본</button>
-      <button data-expr="happy">기쁨</button>
-      <button data-expr="surprised">놀람</button>
-      <button data-expr="wink">윙크</button>
-      <button data-expr="sleepy">졸림</button>
-    </div>
-    <div class="muted" style="margin:14px 0 8px">색상</div>
-    <div class="colors" id="colorBtns">
-      <div class="sw on" data-color="orange" style="background:radial-gradient(circle at 40% 35%,#fff6d8,#ffc247 45%,#ff6a00)"></div>
-      <div class="sw" data-color="amber" style="background:radial-gradient(circle at 40% 35%,#fffae2,#ffd878 45%,#ff9810)"></div>
-      <div class="sw" data-color="red" style="background:radial-gradient(circle at 40% 35%,#fff0ec,#ff8a6c 45%,#e2220a)"></div>
-      <div class="sw" data-color="ice" style="background:radial-gradient(circle at 40% 35%,#f2fcff,#96e0ff 45%,#148cff)"></div>
-    </div>
-    <div class="muted" id="faceMsg" style="margin-top:10px">표정 버튼을 누르면 큰 눈 모드로 바뀌어 표정이 보입니다.</div>
-  </div>
-  <div class="card" data-tab="av">
-    <h2>화면 방향 · 자동 회전</h2>
-    <div class="btns" style="margin-bottom:10px">
-      <button id="btnAutoRot">자동 회전: -</button>
-      <button id="btnRotSwap" class="mini">90°↔270° 바꾸기</button>
-    </div>
-    <div class="seg" id="rotBtns">
-      <button data-deg="0">0°</button>
-      <button data-deg="90">90°</button>
-      <button data-deg="180">180°</button>
-      <button data-deg="270">270°</button>
-    </div>
-    <div class="muted" id="rotMsg" style="margin-top:10px">
-      자동 회전은 기본으로 켜져 있습니다. 기기를 돌리는 대로 중력 방향을 읽어 0°/90°/180°/270°가 0.6초 유지 후 바뀝니다.
-      수동 버튼을 누르면 자동 회전은 꺼집니다. 값은 기기에 저장됩니다.
-      기기를 돌렸는데 90°/270°가 반대로 보이면 [90°↔270° 바꾸기]를 한 번 눌러 주세요.
-    </div>
-    <div class="btns" style="margin-top:12px">
-      <button id="btnNightMode">🌙 자동 야간모드 (23:00~07:00): -</button>
-    </div>
-    <div class="muted" id="nightMsg" style="margin-top:8px">
-      밤 23시~아침 7시 사이에는 백라이트를 18%로 낮춰 어두운 방에서도 눈부시지 않게 합니다(0%가 되지는 않습니다).
-      아침 7시가 되면 원래 밝기(100%)로 자동으로 돌아옵니다. 기본 켜짐이고, 시각 동기화가 된 뒤에만 동작합니다.
-    </div>
-  </div>
-  <div class="card" data-tab="av">
-    <h2>🔊 스피커 음질 · 성우</h2>
-    <div class="row"><span>지금 설정</span><b id="audioCfgNow" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
-    <div class="btns" style="margin-top:10px">
-      <button class="mini" id="btnSpkEq">저음 컷 EQ (250Hz HPF + 리미터): -</button>
-      <button class="mini" id="btnAudioTest1">테스트 멘트 재생</button>
-      <button class="mini" id="btnAudioTest2">다른 멘트</button>
-    </div>
-    <details class="help"><summary>자세히 보기</summary>
-      ON이면 내장 스피커가 제대로 재생 못 하는 250Hz 이하 저음을 2차 버터워스 하이패스로 깎아 웅웅거림·콘 떨림·찌그러짐을 줄이고,
-      3kHz +2dB 프레즌스와 소프트 리미터로 목소리를 또렷하고 부드럽게 만듭니다. 짧은 차임·알람·부팅 비프는 그대로 둡니다. 기본 ON이고,
-      <b>ON/OFF로 바꿔 [테스트 멘트 재생]을 들어 비교</b>해 보세요. 같은 문구는 SD 캐시에서 재생해 API 호출이 없습니다.
-    </details>
-
-    <div class="muted" style="margin:14px 0 6px">TTS 모델 — tts-1은 기본(빠르고 저렴), tts-1-hd는 고음질(약간 더 부드럽고 생성이 조금 느림).</div>
-    <select id="ttsModel">
-      <option value="tts-1">tts-1 (기본 · 빠름 · 저렴)</option>
-      <option value="tts-1-hd">tts-1-hd (고음질 · 약간 더 부드러움)</option>
-    </select>
-    <div class="muted" style="margin:12px 0 6px">TTS 성우 — tts-1·tts-1-hd가 공식 지원하는 9종만 넣었습니다. 바꾸면 예전 성우 SD 캐시는 쓰지 않고 새로 받습니다.</div>
-    <select id="ttsVoice">
-      <option value="alloy">alloy (기본 · 균형)</option>
-      <option value="nova">nova (밝고 또렷)</option>
-      <option value="shimmer">shimmer (부드럽고 맑음)</option>
-      <option value="sage">sage (차분)</option>
-      <option value="coral">coral (따뜻하고 친근함)</option>
-      <option value="ash">ash (단단)</option>
-      <option value="echo">echo (안정적)</option>
-      <option value="onyx">onyx (깊고 묵직함)</option>
-      <option value="fable">fable (이야기하듯)</option>
-    </select>
-    <div class="btns" style="margin-top:8px">
-      <button class="mini primary" id="btnAudioCfgSave">저장</button>
-    </div>
-    <div class="muted" id="audioCfgMsg" style="margin-top:6px">-</div>
-  </div>
-  <div class="card" data-tab="av">
-    <h2>🔔 커스텀 효과음 · 알람음</h2>
-    <div class="row"><span>저장 폴더</span><b style="font-weight:400;font-size:12.5px">/sdcard/sounds</b></div>
-    <div class="row"><span>지금 선택</span><b id="sndSel" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="btns" style="margin-top:8px">
-      <button class="mini" data-snd-default="alarm">알람 기본음</button>
-      <button class="mini" data-snd-default="chime">딩동 기본음</button>
-      <button class="mini" data-snd-default="wake">호출 기본음</button>
-    </div>
-    <label class="file" for="sndFile">WAV 올리기 (PCM · 모노/스테레오 8~48kHz · 16bit · 최대 2MB)</label>
-    <input type="file" id="sndFile" accept=".wav,audio/wav">
-    <div class="muted" id="sndMsg" style="margin-top:6px"></div>
-    <details class="help"><summary>자세히 보기</summary>
-      고른 파일이 없거나 재생에 실패하면 기본음(알람=딩-동 2연속, 호출=상승 2음 차임)으로 자동 폴백합니다. 펌웨어 재업로드 없이 바꿀 수 있습니다.<br>
-      v0.9.6: 부팅 때 <code>/sdcard/sounds</code>에 없으면 전환 차임 3종을 자동 생성합니다 — <b>wake.wav</b>(호출어→눈, D5→A5 상승 2음),
-      <b>think.wav</b>(생각 중 전환, A4→G4 낮은 2음), <b>reply.wav</b>(답변 시작 직전, E5 1음). PC에서 같은 이름으로 바꿔 끼우거나
-      지우면 내장 차임으로 돌아갑니다(이미 있는 파일은 덮지 않음).
-    </details>
-    <div id="sndList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
-  </div>
-  <div class="card" data-tab="mem">
-    <h2>🧠 아리 장기 기억</h2>
-    <div class="row"><span>저장소</span><b id="memBackend">-</b></div>
-    <div class="row"><span>기억 건수</span><b id="memCount">-</b></div>
-    <div class="muted" style="margin:8px 0">
-      “아리야, 목전지 한 박스는 18킬로야, 기억해”, “앞으로는 짧게 대답해”처럼 말하면 아리가 저장하고
-      다음 질문부터도 기억합니다. “~ 잊어”라고 하면 지우고, 여기서 직접 추가·삭제도 됩니다.
-    </div>
-    <input type="text" id="memInput" placeholder="예: 목전지 1박스는 약 18.7kg" maxlength="200" autocomplete="off">
-    <div class="btns">
-      <button class="mini primary" id="btnMemAdd">기억 추가</button>
-      <button class="mini danger" id="btnMemClearAll">전체 삭제</button>
-    </div>
-    <div class="muted" id="memMsg" style="margin-top:8px"></div>
-    <div id="memList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
-  </div>
-  <div class="card" data-tab="mem">
-    <h2>🎙️ 음성 메모 (SD카드)</h2>
-    <div class="row"><span>저장소</span><b id="vmState">-</b></div>
-    <div class="row"><span>녹음</span><b id="vmRec">-</b></div>
-    <div class="btns" style="margin-top:8px">
-      <button class="primary" id="btnVmRec">녹음 시작</button>
-      <button class="mini" id="btnVmStop" style="display:none">저장하고 멈추기</button>
-      <button class="mini danger" id="btnVmCancel" style="display:none">취소</button>
-      <button class="mini" id="btnVmRefresh">목록 새로고침</button>
-    </div>
-    <div class="muted" id="vmMsg" style="margin-top:8px"></div>
-    <details class="help"><summary>자세히 보기</summary>
-      “아리야, 음성 메모”·“녹음해”라고 말해도 녹음합니다. 최대 120초, 말이 끝나고 3.5초 조용하면 자동 저장.
-      녹음 중 PWR·+/KEY·BOOT/- 버튼이나 화면을 누르면 저장하고 멈춥니다.
-      저장 파일은 <code>/sdcard/voice_memos/YYYYMMDD_HHMMSS.wav</code>(표준 PCM WAV)라 PC·휴대폰에서 바로 재생됩니다.
-      SD카드가 없으면 긴 녹음은 저장하지 않고 안내합니다.
-    </details>
-    <div id="vmList" style="margin-top:10px"><div class="muted">불러오는 중…</div></div>
-  </div>
-  <div class="card" data-tab="mem">
-    <h2>SD카드 활용 (128GB)</h2>
-    <div class="row"><span>SD카드</span><b id="sdState">-</b></div>
-    <div class="muted" id="sdDiag" style="margin-top:4px"></div>
-    <div class="muted" id="sdUsage" style="margin-top:4px"></div>
-    <div class="sdsep"></div>
-    <div class="row"><span>커스텀 알람음</span><b id="sdAlarmState" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <label class="file" for="sdAlarmFile">알람음 WAV 올리기 (16/24kHz 모노 16bit PCM · 최대 2MB)</label>
-    <input type="file" id="sdAlarmFile" accept=".wav,audio/wav">
-    <div class="btns" style="margin-top:8px">
-      <button class="mini" id="btnSdAlarmTest">테스트 재생</button>
-      <button class="mini danger" id="btnSdAlarmDel">알람음 삭제</button>
-    </div>
-    <div class="muted" id="sdAlarmMsg" style="margin-top:6px">알람·타이머가 울릴 때 기본 딩동 대신 이 소리를 먼저 재생합니다.</div>
-    <div class="sdsep"></div>
-    <div class="row"><span>탁상시계 배경</span><b id="sdBgState" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <label class="file" for="sdBgFile">배경 이미지 올리기 (480×480으로 자동 변환)</label>
-    <input type="file" id="sdBgFile" accept="image/*">
-    <div class="btns" style="margin-top:8px">
-      <button class="mini" id="btnSdBgToggle">배경 적용: -</button>
-      <button class="mini danger" id="btnSdBgDel">배경 삭제</button>
-    </div>
-    <div class="muted" id="sdBgMsg" style="margin-top:6px">배경이 없거나 꺼져 있으면 기존 검은 탁상시계 화면 그대로입니다.</div>
-    <div class="sdsep"></div>
-    <div class="row"><span>오프라인 로그</span><b id="sdLogInfo" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <div class="btns" style="margin-top:6px">
-      <button class="mini primary" id="btnSdLogView">최근 로그 보기</button>
-      <a class="btnlink" id="linkSdLogDl" href="/api/sd/log?dl=1" target="_blank">로그 다운로드</a>
-      <button class="mini danger" id="btnSdLogClear">로그 비우기</button>
-    </div>
-    <pre class="logbox" id="sdLogBox"></pre>
-    <div class="muted" id="sdLogMsg" style="margin-top:6px">부팅·Wi-Fi·SD·알람·호출어·브리핑·대화·오류 기록이 /sdcard/logs/gonibot.log에 쌓입니다 (1MB마다 이전 로그 .1로 이동).</div>
-  </div>
-  <div class="card" data-tab="mem">
-    <h2>⚡ TTS 오프라인 캐시</h2>
-    <div class="row"><span>캐시 파일</span><b id="ttsFiles">-</b></div>
-    <div class="row"><span>용량</span><b id="ttsSize">-</b></div>
-    <div class="row"><span>재사용 / 새로 받음</span><b id="ttsHit">-</b></div>
-    <div class="btns" style="margin-top:8px">
-      <button class="mini danger" id="btnTtsClear">캐시 비우기</button>
-    </div>
-    <div class="muted" id="ttsMsg" style="margin-top:6px">
-      같은 멘트를 다시 읽을 때 OpenAI TTS를 부르지 않고 <code>/sdcard/tts</code>에서 바로 재생합니다(크레딧 0).
-      짧고 반복되는 멘트(240바이트 이하)만 캐시하고, 긴 브리핑·일회성 답변은 캐시하지 않습니다. SD카드가 없으면 그대로 온라인 TTS로 재생합니다.
-    </div>
-  </div>
-  <div class="card" data-tab="mem">
-    <h2>🕰️ 블랙박스 아카이브</h2>
-    <div class="row"><span>기록 위치</span><b style="font-weight:400;font-size:12.5px">/sdcard/archive</b></div>
-    <div class="muted" id="arcMsg" style="margin-top:4px">
-      날짜별 대화(<code>chat/YYYY-MM-DD.jsonl</code>)와 시세·단가 스냅샷(<code>prices/YYYY-MM-DD.json</code>)이 쌓입니다.
-      “아리야, 어제 단가”처럼 날짜를 말하면 아리가 그날 기록을 찾아 답합니다.
-    </div>
-    <div id="arcDates" class="btns" style="margin-top:10px;flex-wrap:wrap"></div>
-    <div class="btns" style="margin-top:8px">
-      <button class="mini primary" id="btnArcChat">대화 보기</button>
-      <button class="mini" id="btnArcPrices">단가 스냅샷 보기</button>
-      <a class="btnlink" id="arcDl" href="#" target="_blank">다운로드</a>
-      <button class="mini danger" id="btnArcClose" style="display:none">닫기</button>
-    </div>
-    <pre class="logbox" id="arcBox" style="max-height:340px"></pre>
-  </div>
-  <div class="card" data-tab="mem">
-    <h2>🚚 SD 이사 (보드 교체 대비)</h2>
-    <div class="row"><span>프로필 파일</span><b id="profState">-</b></div>
-    <div class="muted" id="profMsg" style="margin-top:6px">
-      기억·음성메모·블랙박스·커스텀 알람음·TTS 캐시는 SD카드에 그대로 있어 <b>SD만 새 보드에 꽂으면 즉시 복원</b>됩니다.
-      비민감 설정(볼륨·자동 회전·화면 방향·효과음 선택)은 이 프로필 파일로 옮깁니다.
-      <b>Wi-Fi 비밀번호·OpenAI API 키는 평문으로 SD에 두지 않고</b> 아래 🔐 암호화 백업(PIN)으로 옮깁니다. 새 보드에서는 PIN 한 번으로 복원하면 됩니다.
-    </div>
-    <div class="btns" style="margin-top:8px">
-      <button class="mini primary" id="btnProfSave">SD에 설정 저장</button>
-      <button class="mini" id="btnProfLoad">SD에서 설정 불러오기</button>
-    </div>
-    <div class="muted" id="profOut" style="margin-top:6px">SD 이사 준비: 기억·음성메모·블랙박스·효과음·비민감 설정 자동 유지</div>
-
-    <div class="sdsep"></div>
-    <div class="row"><span>🔐 암호화 백업 (Wi-Fi·API 키)</span><b id="secState" style="font-weight:400;text-align:right;font-size:13px">-</b></div>
-    <input type="password" id="secPin" placeholder="PIN 4~6자리 (영문·숫자)" maxlength="6" autocomplete="new-password">
-    <div class="btns">
-      <button class="mini primary" id="btnSecBackup">암호화 백업 저장</button>
-      <button class="mini" id="btnSecRestore">PIN으로 복원</button>
-    </div>
-    <div class="muted" id="secMsg" style="margin-top:6px"></div>
-    <details class="help"><summary>자세히 보기</summary>
-      Wi-Fi 비밀번호·OpenAI API 키는 평문으로 SD에 두지 않고 <b>AES-256-GCM</b>(키는 PIN에서 PBKDF2-HMAC-SHA256 20,000회로 파생)으로
-      <code>/sdcard/gonibot_secrets.enc</code>에 저장합니다. <b>PIN은 기기·SD 어디에도 저장하지 않으니</b> 잊으면 복원할 수 없습니다.
-      PIN이 틀리거나 파일이 1비트라도 변조되면 GCM 태그에서 거부되고 기존 설정은 그대로 둡니다.
-    </details>
-  </div>
-  <div class="card" data-tab="cfg">
-    <h2>🧠 AI 엔진 설정</h2>
-    <div class="row"><span>지금 조합</span><b id="aiNow" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
-    <div class="row"><span>최근 호출</span><b id="aiStats" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
-    <div class="row"><span>Gemini 키</span><b id="aiGemState" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
-    <div class="row"><span>Groq 키</span><b id="aiGroqState" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
-    <div class="row"><span>Tavily 키</span><b id="aiTavilyState" style="font-weight:400;text-align:right;font-size:12.5px">-</b></div>
-
-    <div class="muted" style="margin:14px 0 6px">두뇌(대화·계산) — Gemini 무료는 Google AI Studio 키만 있으면 됩니다.</div>
-    <select id="aiProv">
-      <option value="">자동 (키에 맞춰)</option>
-      <option value="openai">OpenAI · gpt-5.4-mini</option>
-      <option value="gemini">Gemini 무료 · gemini-helium</option>
-    </select>
-    <div class="btns"><button class="mini primary" id="btnAiProvSave">두뇌 저장</button></div>
-    <div class="muted" id="aiProvMsg" style="margin-top:6px">-</div>
-
-    <div class="muted" style="margin:14px 0 6px">Gemini API 키 — 저장하면 웹에는 <b>끝 4자리</b>만 보입니다.</div>
-    <input type="password" id="aiGemKey" placeholder="AIza... (비워 두고 저장하면 삭제)" autocomplete="off">
-    <div class="btns">
-      <button class="mini primary" id="btnAiGemSave">Gemini 키 저장</button>
-      <button class="mini danger" id="btnAiGemClear">키 삭제</button>
-    </div>
-    <div class="muted" id="aiGemMsg" style="margin-top:6px">-</div>
-
-    <div class="muted" style="margin:14px 0 6px">Groq API 키 (선택) — 넣으면 듣기를 무료 초고속 whisper-large-v3-turbo로 바꿉니다.</div>
-    <input type="password" id="aiGroqKey" placeholder="gsk_... (비워 두고 저장하면 삭제)" autocomplete="off">
-    <div class="btns">
-      <button class="mini primary" id="btnAiGroqSave">Groq 키 저장</button>
-      <button class="mini danger" id="btnAiGroqClear">키 삭제</button>
-    </div>
-    <div class="muted" id="aiGroqMsg" style="margin-top:6px">-</div>
-
-    <div class="muted" style="margin:14px 0 6px">Tavily 검색 API 키 (무료 월 1,000건, 선택) — 넣으면 뉴스·환율·주가·시세 같은 실시간 질문에만 검색 결과를 붙여 답합니다.</div>
-    <input type="password" id="aiTavilyKey" placeholder="tvly-... (비워 두고 저장하면 삭제)" autocomplete="off">
-    <div class="btns">
-      <button class="mini primary" id="btnAiTavilySave">Tavily 키 저장</button>
-      <button class="mini danger" id="btnAiTavilyClear">키 삭제</button>
-    </div>
-    <div class="muted" id="aiTavilyMsg" style="margin-top:6px">-</div>
-
-    <div class="muted" style="margin:14px 0 6px">모델 직접 지정 (선택) — 비우면 위 두뇌의 기본 모델을 씁니다.</div>
-    <input type="text" id="aiModel" placeholder="예: gemini-helium" autocomplete="off">
-    <div class="btns">
-      <button class="mini primary" id="btnAiModelSave">모델 저장</button>
-      <button class="mini" id="btnAiModelClear">기본 모델로</button>
-    </div>
-    <div class="muted" id="aiModelMsg" style="margin-top:6px">-</div>
-
-    <details class="help"><summary>자세히 보기</summary>
-      v0.9.4: 두뇌를 <b>OpenAI gpt-5.4-mini</b> 또는 <b>Gemini 무료(gemini-helium)</b>로, 듣기를 <b>OpenAI gpt-transcribe</b> 또는
-      <b>Groq whisper-large-v3-turbo</b>로 바꿉니다. Gemini가 한도(429)·네트워크·키 오류로 실패하면 OpenAI 키가 있을 때 조용히 gpt-5.4-mini로 한 번 더 시도합니다.
-      말하기(TTS)는 지금처럼 OpenAI tts-1이라 OpenAI 키가 필요합니다(같은 멘트는 SD 캐시로 다시 재생). Gemini 무료 티어는 Google이 입력·응답을 제품 개선에 쓸 수 있습니다.<br>
-      v0.9.5: Gemini는 Google 검색 그라운딩(실시간 검색)을 먼저 시도하고, 무료 티어 등으로 막혀 있으면 검색 없이 일반 Gemini로 조용히 넘어갑니다(→ 필요 시 OpenAI). 공릉동 현재 날씨는 보드가 바로 프롬프트에 넣어 답합니다.<br>
-      v0.9.6: <b>Tavily 키</b>를 넣으면 실시간 질문(뉴스·속보·환율·달러·주가·시세·금리·오늘 경기 등)일 때만 Tavily(무료 월 1,000건)로 찾아 요약·스니펫 3줄을 붙여 답합니다. 공릉동 날씨·시간·가게 매입·납품·매출·장기 기억·알람 질문은 검색하지 않습니다. 실패·타임아웃이어도 대화는 그대로 이어집니다.
-    </details>
-  </div>
-  <div class="card" data-tab="cfg">
-    <h2>Wi-Fi (집 · 가게 · 핫스팟)</h2>
-    <div class="muted" style="margin-bottom:10px">
-      부팅할 때 주변 AP를 훑어, 신호가 잡히는 저장 슬롯에 자동으로 붙습니다. 3개까지 저장됩니다.
-    </div>
-    <div id="slotList"></div>
-
-    <div style="height:14px"></div>
-    <div class="btns" style="margin-bottom:8px;align-items:center">
-      <select id="slotSel" style="width:auto;margin-bottom:0">
-        <option value="0">1번 슬롯</option>
-        <option value="1">2번 슬롯</option>
-        <option value="2">3번 슬롯</option>
-      </select>
-      <button class="mini" id="btnScan">주변 Wi-Fi 찾기</button>
-    </div>
-    <select id="ssidSel"><option value="">— 공유기를 선택하세요 —</option></select>
-    <input type="text" id="ssidText" placeholder="또는 SSID 직접 입력">
-    <input type="password" id="passText" placeholder="비밀번호">
-    <button class="primary" id="btnSaveWifi" style="width:100%">이 슬롯에 저장</button>
-    <div class="muted" id="wifiMsg" style="margin-top:8px">고니봇은 2.4GHz Wi-Fi만 연결됩니다.</div>
-  </div>
-  <div class="card" data-tab="cfg">
-    <h2>펌웨어 업데이트 (OTA)</h2>
-    <div class="muted" id="otaInfo" style="margin-bottom:10px">현재 버전 v- · 최신 확인 전</div>
-    <div class="btns">
-      <button class="primary" id="btnGh">GitHub 최신 버전으로 업데이트</button>
-    </div>
-    <div class="bar"><i id="ghBar"></i></div>
-    <div class="muted" id="ghMsg">평소에는 이 버튼만 누르면 됩니다.</div>
-
-    <div style="height:14px"></div>
-    <label class="file" for="fileInput">.bin 파일 골라서 직접 올리기 (gonibot-app.bin)</label>
-    <input type="file" id="fileInput" accept=".bin">
-    <div class="bar" style="margin-top:12px"><i id="upBar"></i></div>
-    <div class="muted" id="upMsg">직접 빌드한 파일을 시험할 때 사용합니다.</div>
-  </div>
-  <div class="card" data-tab="cfg">
-    <h2>기기</h2>
-    <div class="row"><span>보드</span><b>Waveshare ESP32-S3-Touch-AMOLED-2.16</b></div>
-    <div class="row"><span>화면</span><b>480×480 QSPI AMOLED</b></div>
-    <div class="row"><span>펌웨어</span><b id="stVer2">-</b></div>
-    <div class="btns" style="margin-top:12px">
-      <button class="mini" id="btnReboot">재부팅</button>
+    <div class="pill">
+      <span>Wi-Fi <b id="hdrRssi">-</b></span>
+      <span>SD <b id="hdrSd">-</b></span>
     </div>
   </div>
 
-  <div class="foot">
-    고니봇 v0.9.13 · 이 페이지는 고니봇이 직접 제공합니다.<br>
-    같은 Wi-Fi에서 표시된 IP 또는 <b>http://gonibot.local</b> 로 접속할 수 있습니다.
+  <div class="tabs">
+    <button class="tab active" id="tab1" onclick="showTab(1)">모션 · 수면</button>
+    <button class="tab" id="tab2" onclick="showTab(2)">화면 · 설정</button>
   </div>
+
+  <!-- TAB 1 -->
+  <div class="pane active" id="pane1">
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-t">실시간 Wi-Fi 움직임</div>
+        <div class="badge" id="mvBadge">-</div>
+      </div>
+      <div class="motion-top">
+        <div class="motion-val"><span id="mvScore">0</span><span>/ 100</span></div>
+        <div class="motion-meta">
+          현재 상태 <b id="mvState">-</b><br>
+          기준선 <span id="mvBase">0</span> · 임계값 <span id="mvThr">0</span>
+        </div>
+      </div>
+      <div class="bar-track" id="mvBar"></div>
+      <div class="range-box">
+        <div class="range-hd"><span>움직임 민감도</span><b id="sensLbl">중간 (60)</b></div>
+        <input type="range" id="sens" min="10" max="100" step="1" value="60" onchange="setSens(this.value)">
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-t" id="slTitle">어젯밤 수면 리포트</div>
+        <div class="badge" id="slDate">-</div>
+      </div>
+      <div class="score-row">
+        <div class="ring-wrap">
+          <svg viewBox="0 0 120 120" width="108" height="108">
+            <circle cx="60" cy="60" r="50" fill="none" stroke="#1f2430" stroke-width="11"/>
+            <circle id="ringArc" cx="60" cy="60" r="50" fill="none" stroke="#2dd4bf" stroke-width="11"
+              stroke-linecap="round" stroke-dasharray="314.16" stroke-dashoffset="314.16" transform="rotate(-90 60 60)"/>
+          </svg>
+          <div class="ring-txt">
+            <div class="ring-num" id="slScore">-</div>
+            <div class="ring-sub" id="slGrade">-</div>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="stat-k">총 수면</div><div class="stat-v" id="slDur">-</div></div>
+          <div class="stat"><div class="stat-k">취침 → 기상</div><div class="stat-v" id="slSpan">-</div></div>
+          <div class="stat"><div class="stat-k">뒤척임</div><div class="stat-v" id="slToss">-</div></div>
+          <div class="stat"><div class="stat-k">중간 각성</div><div class="stat-v" id="slAwake">-</div></div>
+        </div>
+      </div>
+      <div class="breakdown">
+        <div class="bd-item"><div class="bd-k">시간(40)</div><div class="bd-v" id="pTime">-</div></div>
+        <div class="bd-item"><div class="bd-k">뒤척임(30)</div><div class="bd-v" id="pToss">-</div></div>
+        <div class="bd-item"><div class="bd-k">각성(20)</div><div class="bd-v" id="pAwake">-</div></div>
+        <div class="bd-item"><div class="bd-k">규칙성(10)</div><div class="bd-v" id="pReg">-</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-t">24시간 움직임 타임라인 (5분 단위)</div>
+        <div class="badge blue" id="tlBadge">SD 저장</div>
+      </div>
+      <div class="tl-wrap">
+        <svg id="tlSvg" viewBox="0 0 360 68" width="100%" height="68" preserveAspectRatio="none"></svg>
+        <div class="tl-legend"><span>00시</span><span>06시</span><span>12시</span><span>18시</span><span>24시</span></div>
+        <div class="tl-tags">
+          <span><i style="background:#2dd4bf"></i>수면</span>
+          <span><i style="background:#ffb020"></i>각성·무드등</span>
+          <span><i style="background:#ff5a5f"></i>기상</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-t" id="wkTitle">최근 7일 수면 점수</div>
+        <button class="btn sm" onclick="location.href='/api/sleep/csv?dl=1'">CSV 받기</button>
+      </div>
+      <div class="week-row" id="weekRow"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-t">아침 브리핑 · 수면 사운드</div>
+        <div class="badge" id="brBadge">-</div>
+      </div>
+      <div class="row">
+        <div class="row-l"><b>기상 시 아침 브리핑 1회 낭독</b><span>오늘 날짜 브리핑일 때만 딩동 후 재생</span></div>
+        <label class="sw"><input type="checkbox" id="opBriefWake" onchange="setOpt('brief_wake',this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="row" style="border-bottom:0">
+        <div class="row-l"><b>오늘 브리핑</b><span id="brText" style="display:block;max-height:52px;overflow:hidden">-</span></div>
+      </div>
+      <div class="btn-row">
+        <button class="btn pri" id="btnBrief" onclick="briefPlay()">지금 브리핑 듣기</button>
+        <button class="btn" onclick="stopAll()">재생 중지</button>
+      </div>
+      <div class="row" style="margin-top:10px;border-top:1px solid #1c2029;padding-top:12px">
+        <div class="row-l"><b>백색소음 (SD ambient/)</b><span>잠들면 서서히 페이드아웃 자동 종료</span></div>
+        <select id="ambSel"></select>
+      </div>
+      <div class="btn-row">
+        <button class="btn amber" onclick="ambPlay()">사운드 재생</button>
+        <button class="btn" onclick="ambStop()">끄기</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><div class="card-t">자동화 옵션</div></div>
+      <div class="row">
+        <div class="row-l"><b>야간 화장실 케어 무드등</b><span>수면 중 움직임 → 주황빛 10% 점등</span></div>
+        <label class="sw amber"><input type="checkbox" id="opMood" onchange="setOpt('mood',this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="row">
+        <div class="row-l"><b>귀가 환영 모드</b><span>빈방 첫 움직임 → 딩동 + 날씨</span></div>
+        <label class="sw"><input type="checkbox" id="opHome" onchange="setOpt('home',this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="row">
+        <div class="row-l"><b>큰 움직임 깨우기</b><span>어두운 화면에서 피크 → 5초 30% 켜기</span></div>
+        <label class="sw"><input type="checkbox" id="opBoost" onchange="setOpt('wake_boost',this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="row">
+        <div class="row-l"><b>방등 자동 ON (준비 중)</b><span>집 리모컨 확인 뒤 연결 예정</span></div>
+        <label class="sw"><input type="checkbox" disabled><span class="sl"></span></label>
+      </div>
+      <div class="row">
+        <div class="row-l"><b>모션 감지 ON</b><span>Wi-Fi CSI 모션·수면·기상 감지</span></div>
+        <label class="sw"><input type="checkbox" id="opCsiEn" onchange="setOpt('csi_en',this.checked)"><span class="sl"></span></label>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2 -->
+  <div class="pane" id="pane2">
+    <div class="card">
+      <div class="card-hd"><div class="card-t">화면 · 소리</div></div>
+      <div class="range-box">
+        <div class="range-hd"><span>기본 밝기</span><b id="dayBrLbl">100%</b></div>
+        <input type="range" id="dayBr" min="10" max="100" value="100" onchange="setRange('day_bright',this.value,'dayBrLbl','%')">
+      </div>
+      <div class="range-box" style="margin-top:8px">
+        <div class="range-hd"><span>수면 중 밝기 (최저)</span><b id="slBrLbl">5%</b></div>
+        <input type="range" id="slBr" min="1" max="20" value="5" onchange="setRange('sleep_bright',this.value,'slBrLbl','%')">
+      </div>
+      <div class="range-box" style="margin-top:8px">
+        <div class="range-hd"><span>스피커 볼륨</span><b id="volLbl">70%</b></div>
+        <input type="range" id="vol" min="0" max="100" value="70" onchange="setRange('volume',this.value,'volLbl','%')">
+      </div>
+      <div class="row" style="margin-top:10px;border-top:1px solid #1c2029;padding-top:12px">
+        <div class="row-l"><b>자동 화면 회전</b><span>QMI8658 센서 기반</span></div>
+        <label class="sw"><input type="checkbox" id="opAutorot" onchange="setOpt('auto_rot',this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="row">
+        <div class="row-l"><b>자동 야간모드</b><span>밤 23:00~07:00에는 18%로 낮춤</span></div>
+        <label class="sw"><input type="checkbox" id="opNight" onchange="setOpt('night_mode',this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="row">
+        <div class="row-l"><b>시계에 수면 점수 요약</b><span>아침 기상 후 "82점 · 6시간 40분" 표시</span></div>
+        <label class="sw"><input type="checkbox" id="opSummary" onchange="setOpt('show_summary',this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="row">
+        <div class="row-l"><b>스피커 저음 컷 EQ</b><span>250Hz 하이패스 + 또렷함 보정</span></div>
+        <label class="sw"><input type="checkbox" id="opEq" onchange="setOpt('spk_eq',this.checked)"><span class="sl"></span></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-t">집 Wi-Fi 슬롯 (NVS 보존)</div>
+        <div class="badge">절전 해제 (PS_NONE)</div>
+      </div>
+      <div id="wifiSlots"></div>
+      <div class="hint" id="wifiNow" style="text-align:left;padding-top:8px">-</div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-t">128GB SD카드 · 진단 로그</div>
+        <button class="btn sm" onclick="location.href='/api/logs?dl=1'">.log 다운로드</button>
+      </div>
+      <div class="log" id="logBox">불러오는 중...</div>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn" onclick="loadLogs()">로그 새로고침</button>
+        <button class="btn" onclick="backupCfg()">설정 SD 백업</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-t">아리 구데이터 정리 · 업데이트</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.0</div>
+      </div>
+      <div class="row">
+        <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
+      </div>
+      <div class="btn-row">
+        <button class="btn red" onclick="ariCleanup()">아리 구데이터 정리</button>
+        <button class="btn" onclick="sleepClear()">수면 기록 초기화</button>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn pri" onclick="otaGithub()">GitHub OTA 업데이트</button>
+        <button class="btn" onclick="reboot()">재부팅</button>
+      </div>
+      <div class="hint" id="otaMsg" style="text-align:left;padding-top:8px">-</div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd"><div class="card-t">기기 상태</div></div>
+      <div class="hint" id="sysInfo" style="text-align:left">-</div>
+    </div>
+  </div>
+
+  <div class="hint">고니봇 v2.0.0 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
+<div class="toast" id="toast"></div>
 
 <script>
-const $ = s => document.querySelector(s);
-let info = {};
-let pollTimer = null;
-/* v0.9.10: /api/info 폴링 가드 상태 (refresh() 참고) */
-let infoInFlight = false;
-let infoPending = false;
-let infoAbort = null;
-let uploading = false;
+let S=null, toastT=0;
+const $=id=>document.getElementById(id);
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2200)}
+async function api(path,opt){const r=await fetch(path,Object.assign({cache:'no-store'},opt||{}));return r.json()}
+async function post(path,body){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})}
+function showTab(n){$('tab1').classList.toggle('active',n===1);$('tab2').classList.toggle('active',n===2);$('pane1').classList.toggle('active',n===1);$('pane2').classList.toggle('active',n===2)}
 
-/* v0.9.13: 4탭 정리 — 선택 탭을 localStorage에 기억한다 (기존 카드·DOM ID·핸들러·/api 호출은 그대로) */
-const TAB_KEY = 'gonibot_tab';
-const TAB_NAMES = ['home', 'av', 'mem', 'cfg'];
-function setTab(name){
-  const t = TAB_NAMES.indexOf(name) >= 0 ? name : 'home';
-  document.body.dataset.tab = t;
-  document.querySelectorAll('#tabBar button').forEach(b => {
-    const on = b.dataset.tab === t;
-    b.classList.toggle('on', on);
-    b.setAttribute('aria-selected', on ? 'true' : 'false');
+function fmtDur(m){m=Math.max(0,m|0);const h=(m/60)|0,x=m%60;return h>0?h+'시간 '+x+'분':x+'분'}
+function weekdayOf(ds){const p=(ds||'').split('-');if(p.length<3)return '';const d=new Date(+p[0],+p[1]-1,+p[2]);return '일월화수목금토'[d.getDay()]}
+function mdOf(ds){const p=(ds||'').split('-');return p.length>=3?(+p[1])+'/'+(+p[2]):''}
+function hmMin(s){if(!s||s.length<4)return -1;const p=s.split(':');return (+p[0])*60+(+p[1])}
+
+function renderMotion(m){
+  $('mvScore').textContent=m.score;
+  $('mvBase').textContent=(+m.base).toFixed(2);
+  $('mvThr').textContent=(+m.thr).toFixed(2);
+  const b=$('mvBadge');
+  if(!m.en){b.textContent='꺼짐';b.className='badge red'}
+  else if(m.active){b.textContent='감지 중 · '+m.pps+' pps';b.className='badge amber'}
+  else {b.textContent='대기 · '+m.pps+' pps';b.className='badge'}
+  $('mvState').textContent=!m.en?'꺼짐':(m.active?'움직임 감지':(m.score>15?'미세 움직임':'안정 (재실)'));
+  const segs=$('mvBar').children;
+  const lit=Math.min(14,Math.round(m.score*14/100)+(m.active&&m.score>0?1:0));
+  for(let i=0;i<14;i++){
+    const c=segs[i].classList;const pct=(i+1)*100/14;
+    c.remove('on','mid','ok','am');
+    if(i<lit){ if(pct>70)c.add('on'); else if(pct>35)c.add('am'); else c.add('ok'); }
+  }
+}
+function initBar(){const b=$('mvBar');b.innerHTML='';for(let i=0;i<14;i++){const d=document.createElement('div');d.className='bar-seg';b.appendChild(d)}}
+
+function renderSleep(sl){
+  $('slTitle').textContent=sl.live?'오늘 수면 (실시간)':'어젯밤 수면 리포트';
+  $('slDate').textContent=(sl.date?sl.date+'('+weekdayOf(sl.date)+') 기준':'기록 없음');
+  const v=sl.valid?sl.score:0;
+  $('slScore').textContent=sl.valid?v:'-';
+  $('slGrade').textContent=sl.valid?sl.grade:'-';
+  $('ringArc').setAttribute('stroke-dashoffset',(314.16*(1-v/100)).toFixed(1));
+  $('slDur').textContent=sl.valid?fmtDur(sl.sleep_min):'-';
+  $('slSpan').textContent=sl.valid?(sl.sleep_at+'→'+sl.wake_at):'-';
+  $('slToss').textContent=sl.valid?sl.toss+'회':'-';
+  let aw='-';
+  if(sl.valid){ aw=sl.awake_cnt+'회'; if(sl.awake_cnt>0&&sl.awake_times&&sl.awake_times.length)aw+=' ('+sl.awake_times.join(', ')+')'; }
+  $('slAwake').textContent=aw;
+  const pt=sl.parts||{};
+  $('pTime').textContent=sl.valid?pt.time:'-';
+  $('pToss').textContent=sl.valid?pt.toss:'-';
+  $('pAwake').textContent=sl.valid?pt.awake:'-';
+  $('pReg').textContent=sl.valid?pt.reg:'-';
+}
+
+function renderTimeline(tl,sl){
+  const H=62,bars=56;
+  let s='';
+  const a=hmMin(sl.sleep_at),b=hmMin(sl.wake_at);
+  const now=new Date();const nowMin=now.getHours()*60+now.getMinutes();
+  const nowSlot=Math.max(0,Math.min(287,Math.round(nowMin/5)));
+  let ranges=[];
+  if(sl.valid&&a>=0){
+    if(sl.live||sl.state===1){
+      const sa=a/5;
+      if(a<=nowMin&&sa<=nowSlot)ranges.push([sa,nowSlot]);
+      else ranges.push([sa,288],[0,nowSlot]);
+    }else if(b>=0){
+      if(b>=a)ranges.push([a/5,b/5]);
+      else ranges.push([a/5,288],[0,b/5]);
+    }
+  }
+  ranges.forEach(r=>{
+    const x=r[0]*1.25,w=Math.max(1,(r[1]-r[0])*1.25);
+    s+='<rect x="'+x.toFixed(1)+'" y="0" width="'+w.toFixed(1)+'" height="'+H+'" rx="2" fill="#0d2320"/>';
   });
-  try { localStorage.setItem(TAB_KEY, t); } catch(e){}
+  const inSleep=i=>ranges.some(r=>i>=r[0]&&i<=r[1]);
+  for(let i=0;i<288;i++){
+    const v=tl&&tl.length>i?tl[i]:0;
+    const h=Math.max(2,Math.round(v*bars/100));
+    let col=v>=35?'#ff5a5f':(v>=20?'#60a5fa':'#3a455a');
+    if(inSleep(i))col=(v>=20?'#ffb020':'#2dd4bf');
+    s+='<rect x="'+(i*1.25).toFixed(2)+'" y="'+(H-h)+'" width="1" height="'+h+'" rx="0.4" fill="'+col+'"/>';
+  }
+  s+='<line x1="0" y1="62" x2="360" y2="62" stroke="#242934" stroke-width="1"/>';
+  $('tlSvg').innerHTML=s;
+  $('tlBadge').textContent=(S&&S.sd&&S.sd.ready)?'SD 저장':'메모리';
+  $('tlBadge').className=(S&&S.sd&&S.sd.ready)?'badge blue':'badge amber';
 }
-document.querySelectorAll('#tabBar button').forEach(b => { b.onclick = () => setTab(b.dataset.tab); });
-setTab((() => { try { return localStorage.getItem(TAB_KEY) || 'home'; } catch(e) { return 'home'; } })());
 
-function setText(el, t){ if(el.textContent !== t) el.textContent = t; }
-function esc(s){
-  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
-    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-
-function renderSlots(list){
-  const box = $('#slotList');
-  box.innerHTML = '';
-  if (!list || !list.length) return;
-  list.forEach(s => {
-    const el = document.createElement('div');
-    el.className = 'slot';
-    el.innerHTML =
-      '<div class="num">' + s.n + '</div>' +
-      '<div class="name">' + (s.ssid ? esc(s.ssid) : '<span class="muted">비어 있음</span>') +
-        (s.active ? '<span class="tag">사용 중</span>' : '') +
-      '</div>';
-    if (s.ssid) {
-      const b1 = document.createElement('button');
-      b1.className = 'mini';
-      b1.textContent = '연결';
-      b1.onclick = () => connectSlot(s.n - 1);
-      const b2 = document.createElement('button');
-      b2.className = 'mini danger';
-      b2.textContent = '삭제';
-      b2.onclick = () => deleteSlot(s.n - 1, s.ssid);
-      el.appendChild(b1);
-      el.appendChild(b2);
-    } else {
-      const b = document.createElement('button');
-      b.className = 'mini';
-      b.textContent = '추가';
-      b.onclick = () => { $('#slotSel').value = String(s.n - 1); $('#ssidText').focus(); };
-      el.appendChild(b);
-    }
-    box.appendChild(el);
+function renderWeek(w){
+  const row=$('weekRow');row.innerHTML='';
+  if(!w||!w.length){row.innerHTML='<div class="hint" style="grid-column:1/8">아직 기록이 없어요</div>';$('wkTitle').textContent='최근 7일 수면 점수';return}
+  let sum=0;
+  const today=(S&&S.time&&S.time.date)||'';
+  w.forEach(d=>{
+    sum+=d.score;
+    const div=document.createElement('div');div.className='wk';
+    const h=Math.max(6,Math.round(d.score*0.62));
+    const cls=d.score>=75?'hi':(d.score>=60?'mid':'');
+    const lbl=(d.date===today)?'오늘':weekdayOf(d.date);
+    div.innerHTML='<div class="wk-sc">'+d.score+'</div><div class="wk-bar '+cls+'" style="height:'+h+'px"></div><div class="wk-d">'+lbl+'</div>';
+    row.appendChild(div);
   });
+  $('wkTitle').textContent='최근 '+w.length+'일 수면 점수 · 평균 '+Math.round(sum/w.length)+'점';
 }
 
-function renderInfo(i){
-  info = i;
-  setText($('#ver'), 'v' + (i.ver || '-'));
-  setText($('#stVer2'), 'v' + (i.ver || '-'));
-  const connected = i.mode === 'sta';
-  $('#sub').textContent = connected
-      ? (i.ssid ? i.ssid + ' 에 연결됨' : '연결됨')
-      : 'Wi-Fi 설정 모드';
-  setText($('#stScreen'), i.screen === 'face' ? '큰 눈 모드' : (i.screen === 'alert' ? '알림 상세' : (i.screen === 'check' ? '퇴근 전 마감 체크' : (i.screen === 'alarm' ? '알람 울림' : '탁상시계 모드'))));
-  $('#stWifi').innerHTML = connected
-      ? '<span class="dot ok"></span>' + esc(i.ssid || '연결됨') +
-        (i.slot ? ' <small class="muted">(' + i.slot + '번 슬롯)</small>' : '') +
-        (i.rssi ? ' ' + i.rssi + 'dBm' : '')
-      : '<span class="dot warn"></span>설정 필요';
-  setText($('#stIp'), i.ip || '-');
-  setText($('#stBat'), (i.bat >= 0 ? i.bat + '%' : '측정 없음') + (i.charging ? ' ⚡충전 중' : (i.vbus ? ' 🔌 USB 연결 (충전 중 아님)' : '')) +
-        (i.mvolt ? ' · ' + i.mvolt + 'mV' : ''));
-  setText($('#stSlot'), i.ota && i.ota.slot ? i.ota.slot : '-');
-  setText($('#stBuilt'), i.built || '-');
-  /* v0.5.0: 저장소(SD카드 우선) 인식 여부·여유/전체 용량 */
-  {
-    const v0 = i.voice || {};
-    const kb = n => (n == null ? '-' : (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + 'GB' : (n >= 1024 ? Math.round(n / 1024) + 'MB' : n + 'KB')));
-    if (v0.storage === 'sdcard') {
-      setText($('#stStorage'), 'SD카드 인식됨 · 여유 ' + kb(v0.memo_free_kb) + ' / ' + kb(v0.memo_total_kb));
-    } else if (v0.storage === 'spiffs') {
-      const sd0 = i.sd || {};
-      setText($('#stStorage'), 'SD카드 없음' + (sd0.err_name ? ' (' + sd0.err_name + ')' : '') +
-        ' · SPIFFS 폴백 · 남은 ' + kb(v0.memo_free_kb));
-    } else {
-      setText($('#stStorage'), '없음 (SD카드·SPIFFS 마운트 실패)');
-    }
-  }
-  $('#setupBanner').style.display = connected ? 'none' : 'block';
-
-  renderSlots(i.slots);
-
-  renderStatus(i.status, i.rotate);
-  renderRotate(i.rotate);
-  renderVoice(i);
-  renderAlarms(i.alarms || [], !!i.alarm_ringing);
-  renderSd(i);
-
-  if (i.color) {
-    document.querySelectorAll('.sw').forEach(el => el.classList.toggle('on', el.dataset.color === i.color));
-  }
-
-  if (i.ota){
-    const st = i.ota.state;
-    const names = {0:'대기',1:'확인 중',2:'다운로드 중',3:'이미 최신',4:'오류',5:'완료'};
-    let msg = names[st] || '대기';
-    if (st === 1) msg = 'GitHub에서 최신 릴리스 확인 중…';
-    if (st === 2) msg = '다운로드 중 ' + i.ota.pct + '%';
-    if (st === 3) msg = '이미 최신 버전입니다 (' + (i.ota.latest || i.ver) + ')';
-    if (st === 4) msg = '실패: ' + (i.ota.msg || '알 수 없음');
-    if (st === 5) msg = '업데이트 완료, 재부팅 중…';
-    setText($('#ghMsg'), msg);
-    $('#ghBar').style.width = (st === 2 ? i.ota.pct : (st === 5 ? 100 : 0)) + '%';
-    setText($('#otaInfo'), '현재 v' + (i.ver || '-') +
-        (i.ota.latest ? ' · 최신 ' + i.ota.latest : ' · 최신 확인 전'));
-    $('#btnGh').disabled = (st === 1 || st === 2 || st === 5);
-  }
-  updatePolling();
+function renderBrief(b){
+  $('brBadge').textContent=b.ready_today?'오늘 브리핑 준비됨':(b.has_audio?'이전 브리핑':'브리핑 없음');
+  $('brBadge').className=b.ready_today?'badge':'badge amber';
+  $('brText').textContent=b.text?b.text.slice(0,120)+'…':'-';
+  $('opBriefWake').checked=!!b.auto_wake;
 }
 
-function updatePolling(){
-  const otaBusy = info.ota && (info.ota.state === 1 || info.ota.state === 2 || info.ota.state === 5);
-  const vBusy = info.voice && (info.voice.state === 'recording' || info.voice.state === 'transcribing' || info.voice.state === 'playing');
-  if (otaBusy || vBusy) startPoll(); else stopPoll();
+function renderFull(s){
+  S=s;
+  $('ver').textContent='v'+s.ver;
+  $('dot').className='dot'+(s.wifi.state===2?'':' off');
+  $('hdrRssi').textContent=s.wifi.state===2?(s.wifi.rssi+'dBm'):'-';
+  $('hdrSd').textContent=s.sd.ready?Math.round(s.sd.free_gb)+'GB 여유':'없음';
+  renderMotion(s.motion);
+  renderSleep(s.sleep);
+  renderTimeline(s.sleep.timeline,s.sleep);
+  renderWeek(s.sleep.week);
+  renderBrief(s.brief);
+
+  $('sens').value=s.motion.sens;
+  $('sensLbl').textContent=(s.motion.sens<=40?'낮음':(s.motion.sens<=70?'중간':'높음'))+' ('+s.motion.sens+')';
+  $('opMood').checked=!!s.opts.mood;
+  $('opHome').checked=!!s.opts.home;
+  $('opBoost').checked=!!s.opts.wake_boost;
+  $('opSummary').checked=!!s.opts.show_summary;
+  $('opCsiEn').checked=!!s.motion.en;
+
+  $('dayBr').value=s.display.day_bright;$('dayBrLbl').textContent=s.display.day_bright+'%';
+  $('slBr').value=s.display.sleep_bright;$('slBrLbl').textContent=s.display.sleep_bright+'%';
+  $('vol').value=s.display.vol;$('volLbl').textContent=s.display.vol+'%';
+  $('opAutorot').checked=!!s.display.auto_rot;
+  $('opNight').checked=!!s.display.night_mode;
+  $('opEq').checked=!!s.display.spk_eq;
+
+  // ambient list
+  const sel=$('ambSel');const cur=s.ambient.current||'';
+  const files=s.ambient.files||[];
+  if(sel.dataset.sig!==files.join('|')){
+    sel.dataset.sig=files.join('|');
+    sel.innerHTML='';
+    if(!files.length){const o=document.createElement('option');o.value='';o.textContent='ambient/*.wav 없음';sel.appendChild(o)}
+    files.forEach(f=>{const o=document.createElement('option');o.value=f;o.textContent=f;sel.appendChild(o)});
+    if(cur&&files.includes(cur))sel.value=cur;
+  }
+  if(s.ambient.playing)$('ambSel').value=cur||sel.value;
+
+  // wifi slots
+  const ws=$('wifiSlots');ws.innerHTML='';
+  (s.wifi.slots||[]).forEach(sl=>{
+    const d=document.createElement('div');d.className='wifi-slot';
+    const t=sl.present?('슬롯 '+(sl.i+1)+' · '+sl.ssid):('슬롯 '+(sl.i+1)+' · (비어 있음)');
+    const sub=sl.active&&s.wifi.state===2?('연결됨 · '+s.wifi.ip+' · '+s.wifi.rssi+' dBm'):(sl.present?'대기 슬롯':'백업 공유기 등록 가능');
+    d.innerHTML='<div><b>'+esc(t)+'</b><br><span>'+esc(sub)+'</span></div>';
+    const act=document.createElement('div');act.className='wifi-act';
+    if(sl.present&&!sl.active){const b=document.createElement('button');b.className='btn sm pri';b.textContent='연결';b.onclick=()=>wifiConnect(sl.i);act.appendChild(b)}
+    const e=document.createElement('button');e.className='btn sm';e.textContent=sl.present?'편집':'등록';e.onclick=()=>wifiEdit(sl.i,sl.ssid);act.appendChild(e);
+    if(sl.present){const x=document.createElement('button');x.className='btn sm red';x.textContent='삭제';x.onclick=()=>wifiDel(sl.i);act.appendChild(x)}
+    d.appendChild(act);ws.appendChild(d);
+  });
+  $('wifiNow').textContent='현재: '+(s.wifi.state===2?('연결됨 · '+s.wifi.ssid):(s.wifi.ap_mode?'설정 모드 (GoniBot-Setup)':'연결 중'))+' · ntfy '+(s.ntfy.connected?('구독 중 ('+s.ntfy.rx_count+'건 수신)'):(s.ntfy.topic_set?'연결 대기':'토픽 없음'));
+
+  $('otaBadge').textContent='최신 v'+s.ver;
+  const ot=s.ota||{};
+  $('otaMsg').textContent='OTA: '+(ot.msg||'대기')+(ot.latest?(' · 최신 '+ot.latest):'');
+  $('sysInfo').textContent='리셋 '+(s.reset||'-')+' · 가동 '+fmtUptime(s.uptime_s)+' · 내부RAM '+s.heap.int_kb+'KB · PSRAM '+Math.round(s.heap.psram_kb/1024)+'MB'
+    +' · 상태 Gist '+(s.status.valid?(s.status.updated||'OK'):'없음')+' · 미입력 '+(s.status.missing_total||0)+'건';
 }
+function esc(x){return String(x==null?'':x).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]))}
+function fmtUptime(s){s=s|0;const h=(s/3600)|0,m=((s%3600)/60)|0;return h>0?(h+'시간 '+m+'분'):(m+'분')}
 
-let lastVoiceState = '';
-function renderVoice(i){
-  const v = i.voice || {};
-  const stNames = {idle:'대기', recording:'녹음 중', transcribing:'음성 변환 중', playing:'재생 중', hotword:'호출어 대기 중'};
-  let st = stNames[v.state] || v.state || '-';
-  if (v.state === 'recording') st += ' (' + (v.record_sec || 0) + '초)';
-  setText($('#voiceState'), st);
-  setText($('#voiceText'), v.last_text || '-');
-  setText($('#voiceAnswer'), v.last_answer || '-');
-  setText($('#voiceErr'), v.last_error || '');
-  /* v0.4.7: 마이크가 실제로 얼마 크기로 듣는지 — 멀리서 불러도 여기 숫자가 올라가야 합니다 */
-  if (v.mic_rms != null && (i.hotword || v.mic_rms > 0)) {
-    setText($('#voiceMic'), 'RMS ' + v.mic_rms + ' (최근 최대 ' + (v.mic_rms_peak || 0) + ')'
-      + ' · 기준 ' + (v.vad_thresh || 0) + ' · 게인 ' + (v.mic_gain_db != null ? v.mic_gain_db : 30) + 'dB');
-  } else {
-    setText($('#voiceMic'), '-');
-  }
-  setText($('#voiceHeard'), v.last_heard
-      ? '들은 말: "' + v.last_heard + '" · 발화 감지 ' + (v.vad_hits || 0) + '회 · 호출어 인정 ' + (v.wake_hits || 0) + '회'
-      : '');
-  /* v0.9.13: 호출어 확인 STT 상한·백오프 상태 한 줄 */
-  if ($('#hotGate') && v.wake_stt_max_hour != null) {
-    let g = '최근 1시간 호출어 확인 ' + (v.wake_stt_hour || 0) + '/' + v.wake_stt_max_hour + '회 · 유료 ' + (v.wake_stt_hour_paid || 0) + '/' + (v.wake_stt_paid_max_hour || 0);
-    if (v.wake_stt_rest_sec > 0) {
-      g += ' · ⏸ 상한 휴식, 약 ' + Math.max(1, Math.ceil(v.wake_stt_rest_sec / 60)) + '분 뒤 재개 (부팅 후 ' + (v.wake_stt_total || 0) + '회)';
-    } else if (v.wake_stt_wait_sec > 0) {
-      g += ' · 다음 확인 ' + v.wake_stt_wait_sec + '초 후 (부팅 후 ' + (v.wake_stt_total || 0) + '회)';
-    } else {
-      g += ' · 지금 확인 가능 (부팅 후 ' + (v.wake_stt_total || 0) + '회)';
-    }
-    if (v.wake_stt_paid_now) g += ' · 유료 직행';
-    setText($('#hotGate'), g);
-  }
-  /* v0.4.8: 메모 저장소 상태(마운트·건수·남은 공간)와 "네, 주인님!" 캐시 */
-  if (v.memo_count != null) {
-    const kb = n => (n == null ? '-' : (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + 'GB' : (n >= 1024 ? Math.round(n / 1024) + 'MB' : n + 'KB')));
-    const where = v.storage === 'sdcard' ? 'SD카드 /sdcard' : (v.storage === 'spiffs' ? 'SPIFFS /storage' : '저장소 없음');
-    setText($('#voiceMemo'), where + ' · ' + (v.memo_count || 0) + '건 · ' + (v.storage === 'sdcard' ? '여유 ' : '남은 ') + kb(v.memo_free_kb)
-      + (v.wake_reply_cached ? ' · 응답음 준비됨' : ' · 응답음 없음'));
-  }
-  if (v.memo_error) {
-    setText($('#voiceErr'), (v.last_error ? v.last_error + ' / ' : '') + v.memo_error);
-  }
-  const rec = (v.state === 'recording');
-  $('#btnRec').style.display = rec ? 'none' : '';
-  $('#btnRec').disabled = (v.state === 'transcribing');
-  $('#btnRecStop').style.display = rec ? '' : 'none';
-  $('#btnRecCancel').style.display = rec ? '' : 'none';
-
-  const hb = $('#btnHotword');
-  hb.textContent = '상시 호출어 "아리야": ' + (i.hotword ? 'ON' : 'OFF');
-  hb.classList.toggle('primary', !!i.hotword);
-  setText($('#keyMsg'), i.oai_key_set
-      ? '키 저장됨 — 브리핑·답변 TTS와 OpenAI 모델을 쓸 수 있습니다.'
-      : '키 없음 — 녹음/재생은 되고, TTS는 OpenAI 키가 필요합니다. 글자 변환은 Groq 키로도 됩니다.');
-
-  /* v0.9.4: AI 두뇌·듣기·말하기 조합 */
-  if (i.ai) {
-    const a = i.ai;
-    const brain = (a.prov === 'gemini' ? 'Gemini 무료 (' : 'OpenAI (') + a.model + ')';
-    const ear = a.stt_prov === 'groq' ? 'Groq 무료 (' + a.stt_model + ')' : 'OpenAI (' + a.stt_model + ')';
-    const mouth = a.tts_ready ? 'OpenAI TTS (' + a.tts_model + (a.tts_voice ? ' · ' + a.tts_voice : '') + ')' : '없음 (OpenAI 키 필요)';
-    setText($('#aiNow'), '두뇌: ' + brain + ' · 듣기: ' + ear + ' · 말하기: ' + mouth);
-    setText($('#aiStats'), '성공 ' + (a.chat_ok || 0) + ' · 실패 ' + (a.chat_fail || 0) + ' · 폴백 성공 ' + (a.fallback_ok || 0)
-      + (a.last_stt_prov ? ' · STT ' + a.last_stt_prov + ' ' + (a.last_stt_ms || 0) + 'ms' : '')
-      + (a.last_tavily_used ? ' · 검색 tavily ' + (a.last_tavily_ok ? (a.last_tavily_hits || 0) + '줄 ' : '실패 ') + (a.last_tavily_ms || 0) + 'ms' : '')
-      + (a.last_chat_prov ? ' · 답변 ' + a.last_chat_prov + (a.last_chat_fallback ? '(폴백)' : '') + ' ' + (a.last_chat_ms || 0) + 'ms' : '')
-      + (a.last_tts_ms ? ' · 말하기 ' + a.last_tts_ms + 'ms' + (a.last_tts_cache ? '(캐시)' : '') : '')
-      + (a.ground_state === 'off' ? ' · 검색그라운딩 끔' : ''));
-    setText($('#aiGemState'), a.gem_set ? '저장됨 (끝 ' + (a.gem_tail || '----') + ')' : '없음');
-    setText($('#aiGroqState'), a.groq_set ? '저장됨 (끝 ' + (a.groq_tail || '----') + ')' : '없음 — OpenAI로 듣습니다');
-    setText($('#aiTavilyState'), a.tavily_set ? '저장됨 (끝 ' + (a.tavily_tail || '----') + ')' : '없음 — 실시간 검색 안 함');
-    /* 서버 값이 바뀔 때만 다시 채운다 — 0.8초마다 덮어써 사용자가 고른 값·입력 중인 값을 지우지 않게 */
-    if (aiProvSeen !== (a.prov_raw || '')) {
-      aiProvSeen = a.prov_raw || '';
-      if (document.activeElement !== $('#aiProv')) $('#aiProv').value = aiProvSeen;
-    }
-    if (aiModelSeen !== (a.model_override || '')) {
-      aiModelSeen = a.model_override || '';
-      if (document.activeElement !== $('#aiModel')) $('#aiModel').value = aiModelSeen;
-    }
-    /* v0.9.8: TTS 모델·성우 선택 값 동기화 (사용자가 고르는 중에는 덮어쓰지 않는다) */
-    if (ttsModelSeen !== (a.tts_model || 'tts-1')) {
-      ttsModelSeen = a.tts_model || 'tts-1';
-      if (document.activeElement !== $('#ttsModel')) $('#ttsModel').value = ttsModelSeen;
-    }
-    if (ttsVoiceSeen !== (a.tts_voice || 'alloy')) {
-      ttsVoiceSeen = a.tts_voice || 'alloy';
-      if (document.activeElement !== $('#ttsVoice')) $('#ttsVoice').value = ttsVoiceSeen;
-    }
-  }
-
-  if (document.activeElement !== $('#volRange')) $('#volRange').value = i.vol || 0;
-  setText($('#volVal'), (i.vol != null ? i.vol : '-') + '%');
-  /* v0.9.8: 스피커 저음 컷 EQ 상태 표시 */
-  const eqb = $('#btnSpkEq');
-  if (eqb) {
-    eqb.textContent = '저음 컷 EQ (250Hz HPF + 리미터): ' + (i.spk_eq ? 'ON' : 'OFF');
-    eqb.classList.toggle('primary', !!i.spk_eq);
-  }
-  if ($('#audioCfgNow')) {
-    setText($('#audioCfgNow'), (i.spk_eq ? 'EQ ON' : 'EQ OFF') +
-      (i.ai ? ' · ' + (i.ai.tts_model || '-') + ' / ' + (i.ai.tts_voice || '-') : ''));
-  }
-
-  const btxt = (i.status && i.status.briefing_text) || '';
-  setText($('#briefText'), btxt || '-');
-
-  const ab = $('#btnAutoRot');
-  ab.textContent = '자동 회전: ' + (i.auto_rot ? 'ON' : 'OFF') + (i.imu ? '' : ' (IMU 없음)');
-  ab.classList.toggle('primary', !!i.auto_rot);
-  /* v0.9.7: 눈 테마 3종 · 자동 야간모드 상태 표시 */
-  const tb = $('#themeBtns');
-  if (tb) {
-    tb.querySelectorAll('button').forEach(b => b.classList.toggle('primary', b.dataset.theme === (i.eye_theme || 'emo')));
-  }
-  const nb = $('#btnNightMode');
-  if (nb) {
-    const nm = !!i.night_mode;
-    nb.textContent = '🌙 자동 야간모드 (23:00~07:00): ' + (nm ? 'ON' : 'OFF') +
-      (i.night_active ? ' · 지금 야간 ' + (i.brightness != null ? i.brightness : 18) + '%' : '');
-    nb.classList.toggle('primary', nm);
-  }
-  const sw = $('#btnRotSwap');
-  if (sw) {
-    sw.textContent = '90°↔270°: ' + (i.rot_swap ? '바뀜' : '기본');
-    sw.classList.toggle('primary', !!i.rot_swap);
-  }
-
-  if ((lastVoiceState === 'recording' || lastVoiceState === 'transcribing') && v.state === 'idle') {
-    memosSig = '';
-    loadMemos();
-  }
-  lastVoiceState = v.state || '';
-  if (v.state === 'idle') $('#btnRec').textContent = '음성 녹음';
-  else if (v.state === 'transcribing') $('#btnRec').textContent = '변환 중…';
-}
-
-let memosSig = '';
-async function loadMemos(){
+async function refresh(){try{const s=await api('/api/state');renderFull(s)}catch(e){}}
+let mvBusy=false;
+async function poll(){
+  if(mvBusy||document.hidden)return;
+  mvBusy=true;
   try{
-    const r = await fetch('/api/memos', {cache:'no-store'});
-    const j = await r.json();
-    const arr = j.memos || [];
-    const sig = JSON.stringify(arr.map(m => [m.id, m.text, m.size]));
-    if (sig === memosSig) return;
-    memosSig = sig;
-    const box = $('#memoList');
-    box.innerHTML = '';
-    if (!arr.length){
-      box.innerHTML = '<div class="muted">저장된 음성메모가 없습니다.</div>';
-      return;
+    const s=await api('/api/state?mv=1');
+    renderMotion(s.motion);
+    if(S&&S.sleep){
+      const live=s.sleep_live||{};
+      if(live.state===1){S.sleep.live=true;S.sleep.state=1;S.sleep.sleep_at=live.sleep_at||S.sleep.sleep_at;S.sleep.wake_at=live.wake_at||S.sleep.wake_at;S.sleep.sleep_min=live.sleep_min||0;S.sleep.toss=live.toss||0;S.sleep.awake_cnt=live.awake_cnt||0;renderSleep(Object.assign({},S.sleep,{valid:true,live:true,grade:'수면 중',score:live.score||0,parts:live.parts||S.sleep.parts}));}
     }
-    arr.forEach(m => {
-      const el = document.createElement('div');
-      el.className = 'memo';
-      el.innerHTML =
-        '<div class="memo-head"><b>memo_' + String(m.id).padStart(4, '0') + '</b> <span class="muted">' +
-          Math.round((m.size || 0) / 1024) + 'KB</span></div>' +
-        (m.text ? '<div class="memo-text">' + esc(m.text) + '</div>'
-                : '<div class="muted">(변환된 글 없음)</div>') +
-        '<audio controls preload="none" src="/api/memo?id=' + m.id + '"></audio>' +
-        '<div class="btns" style="margin-top:8px">' +
-          '<button class="mini" data-play="' + m.index + '">기기 스피커로 듣기</button>' +
-          '<a class="btnlink" href="/api/memo?id=' + m.id + '&dl=1">다운로드</a>' +
-        '</div>';
-      box.appendChild(el);
-    });
-    box.querySelectorAll('button[data-play]').forEach(b => {
-      b.onclick = async () => {
-        await postJson('/api/voice/play?i=' + b.dataset.play, $('#audioMsg'), '기기 스피커로 재생을 시작합니다.');
-      };
-    });
+    const pl=s.play||{};
+    $('btnBrief').textContent=pl.state==='brief'?'브리핑 재생 중…':'지금 브리핑 듣기';
+    if(s.brief_played_today&&S&&S.brief)S.brief.played_today=true;
   }catch(e){}
+  mvBusy=false;
 }
 
-/* v0.6.6: SD카드 진단·활용 4종 상태 */
-function renderSd(i){
-  const sd = i.sd;
-  if (!sd) return;
-  const kb = n => (n == null ? '-' : (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + 'GB' : (n >= 1024 ? Math.round(n / 1024) + 'MB' : n + 'KB')));
-  const st = $('#sdState');
-  if (sd.on_sd) {
-    setText(st, '인식됨 (FAT32)');
-    st.style.color = '#4A9EFF';
-    setText($('#sdDiag'), '탁상시계 SD 표시: 파란색 · SD 활용 폴더 ' + (sd.ready ? '준비됨' : '준비 안 됨'));
-    setText($('#sdUsage'), '여유 ' + kb(sd.free_kb) + ' / 전체 ' + kb(sd.total_kb) + ' · TTS 캐시 ' + (sd.tts_files || 0) + '개');
-  } else {
-    setText(st, '인식 안 됨 (SPIFFS 폴백)');
-    st.style.color = '#FF4D4F';
-    const en = sd.err_name ? ('마운트 오류: ' + sd.err_name + ' (코드 ' + sd.err_code + (sd.errno ? ', errno ' + sd.errno : '') + ')') : '마운트 오류 정보 없음';
-    setText($('#sdDiag'), en + (sd.err_hint ? ' — ' + sd.err_hint : ''));
-    setText($('#sdUsage'), '탁상시계 SD 표시: 빨간색 · SD카드가 없으면 SPIFFS에 메모 3건만 보관합니다');
-  }
-  setText($('#sdAlarmState'), sd.alarm_sound ? ('커스텀 알람음 사용 중 (' + Math.round((sd.alarm_sound_size || 0) / 1024) + 'KB)') : '기본 딩동');
-  setText($('#sdBgState'), sd.bg_exists ? ('이미지 있음 (' + Math.round((sd.bg_size || 0) / 1024) + 'KB) · ' + (sd.bg_on ? '적용 중' : '꺼짐')) : '이미지 없음 (기본 검정)');
-  const bg = $('#btnSdBgToggle');
-  if (bg) {
-    const on = !!(sd.bg_on && sd.bg_exists);
-    bg.textContent = '배경 ' + (on ? '적용됨 → 기본 검정으로' : '기본 검정 → 배경 적용');
-    bg.classList.toggle('primary', on);
-  }
-  setText($('#sdLogInfo'), sd.log_size ? (Math.round(sd.log_size / 1024) + 'KB / 1MB') : (sd.ready ? '비어 있음' : '-'));
-  const ready = !!sd.ready;
-  ['#btnSdAlarmTest','#btnSdAlarmDel','#btnSdBgToggle','#btnSdBgDel','#btnSdLogView','#btnSdLogClear'].forEach(sel => {
-    const el = $(sel); if (el) el.disabled = !ready;
-  });
-  const dl = $('#linkSdLogDl');
-  if (dl) { dl.style.pointerEvents = ready ? '' : 'none'; dl.style.opacity = ready ? '' : '.45'; }
+/* ---- 설정 ---- */
+async function setSens(v){
+  $('sensLbl').textContent=(v<=40?'낮음':(v<=70?'중간':'높음'))+' ('+v+')';
+  const r=await post('/api/cfg',{csi_sens:+v});toast(r.ok?'민감도 '+v+' 저장':'저장 실패');
 }
-
-function fmtKst(epoch){
-  if (!epoch) return '';
-  const d = new Date((epoch + 9*3600) * 1000);
-  const p = n => String(n).padStart(2, '0');
-  return p(d.getUTCMonth()+1) + '-' + p(d.getUTCDate()) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+async function setOpt(k,v){
+  const r=await post('/api/cfg',{[k]:!!v});toast(r.ok?'저장됨':'저장 실패');
 }
-
-function renderStatus(s, rotate){
-  if (!s) return;
-  const missEl = $('#alMiss'), delivEl = $('#alDeliv');
-  if (!s.valid){
-    missEl.innerHTML = '<span class="muted">아직 받은 데이터 없음</span>';
-  } else if ((s.missing_total || 0) > 0){
-    missEl.innerHTML = '<span class="pill miss">마감 미입력 ' + s.missing_total + '</span>';
-  } else {
-    missEl.innerHTML = '<span class="pill ok">없음</span>';
-  }
-  if (!s.valid){
-    delivEl.innerHTML = '<span class="muted">-</span>';
-  } else if ((s.delivery_total || 0) > 0 && (s.deliveries || []).length){
-    delivEl.innerHTML = (s.deliveries || []).map(d =>
-      '<div><span class="pill deliv">' + esc(d.date) + ' ' + esc(d.client) + ' · ' +
-      (d.count > 0 ? d.count + '건 · ' : '') + Number(d.kg).toFixed(1) + 'kg</span></div>'
-    ).join('') + ((s.delivery_total > (s.deliveries || []).length) ?
-      '<div class="muted">외 ' + (s.delivery_total - s.deliveries.length) + '건</div>' : '');
-  } else {
-    delivEl.innerHTML = '<span class="pill ok">없음</span>';
-  }
-  setText($('#alUpdated'), s.updated || '-');
-  /* v0.7.0: gonibot-prices.json (매입·납품·매출 데이터) — 상태 카드에 한 줄로 */
-  {
-    const p = s.prices || {};
-    const el = $('#stPrices');
-    if (el) {
-      if (p.valid) {
-        const upd = (p.updated || '').replace(/^\d{4}-/, '');
-        setText(el, '매입 ' + (p.purchase || 0) + '개 · 납품 ' + (p.delivery || 0) + '개' + (upd ? ' · ' + upd : ''));
-      } else if (p.error) {
-        setText(el, '아직 없음 (' + p.error + ')');
-      } else {
-        setText(el, '아직 없음');
-      }
-    }
-  }
-  let f = '-';
-  if (s.fetching) f = '받는 중…';
-  else if (s.last_ok) f = fmtKst(s.fetched) + ' 성공';
-  else if (s.error) f = '실패: ' + s.error;
-  setText($('#alFetched'), f);
-  if (document.activeElement !== $('#statusUrl')) $('#statusUrl').value = s.url || '';
-  /* v0.6.0: 피클 전달 ntfy 토픽 */
-  {
-    const srcName = s.ntfy_source === 'nvs' ? '기기 저장값' : (s.ntfy_source === 'gist' ? 'Gist' : '');
-    setText($('#ntfyCur'), s.ntfy_topic ? (s.ntfy_topic + (srcName ? ' (' + srcName + ')' : '')) : '설정 안 됨');
-    if (document.activeElement !== $('#ntfyTopic')) $('#ntfyTopic').value = s.ntfy_source === 'nvs' ? (s.ntfy_topic || '') : '';
-  }
+async function setRange(k,v,lbl,unit){
+  $(lbl).textContent=v+unit;
+  const r=await post('/api/cfg',{[k]:+v});toast(r.ok?'저장됨':'저장 실패');
 }
+async function briefPlay(){const r=await post('/api/briefing/play',{});toast(r.ok?'브리핑 재생 요청':'요청 실패')}
+async function stopAll(){await post('/api/alert/stop',{});toast('재생을 중지했어요')}
+async function ambPlay(){const f=$('ambSel').value;if(!f){toast('ambient 폴더에 wav 파일이 없어요');return}const r=await post('/api/ambient/toggle',{file:f});toast(r.ok?f+' 재생':'재생 실패')}
+async function ambStop(){await post('/api/ambient/toggle',{stop:true});toast('백색소음 꺼짐')}
 
-function renderRotate(deg){
-  document.querySelectorAll('#rotBtns button').forEach(b => {
-    b.classList.toggle('on', String(b.dataset.deg) === String(deg));
-  });
+async function wifiEdit(i,cur){
+  const ssid=prompt('슬롯 '+(i+1)+' Wi-Fi 이름(SSID)',cur||'');
+  if(ssid===null||ssid.trim()==='')return;
+  const pass=prompt('비밀번호 (없으면 비워 두세요)','');
+  if(pass===null)return;
+  const r=await post('/api/wifi/slot',{slot:i,ssid:ssid.trim(),pass:pass});
+  toast(r.ok?'슬롯 '+(i+1)+' 저장됨':'저장 실패');refresh();
 }
+async function wifiConnect(i){const r=await post('/api/wifi/connect',{slot:i});toast(r.ok?'슬롯 '+(i+1)+' 연결 시도':'연결 실패');setTimeout(refresh,1500)}
+async function wifiDel(i){if(!confirm('슬롯 '+(i+1)+'을(를) 삭제할까요?'))return;const r=await post('/api/wifi/slot/delete',{slot:i});toast(r.ok?'삭제됨':'삭제 실패');refresh()}
 
-/* v0.6.5: 보드 자체 알람·타이머 목록 (GET /api/info의 alarms) */
-let alarmsSig = '';
-function renderAlarms(list, ringing){
-  const box = $('#alarmList');
-  if (!box) return;
-  const sig = JSON.stringify(list || []) + (ringing ? '!ring' : '');
-  if (sig === alarmsSig) return;
-  alarmsSig = sig;
-  box.innerHTML = '';
-  if (!list || !list.length){
-    box.innerHTML = '<div class="muted">설정된 알람·타이머가 없습니다.</div>';
-    return;
-  }
-  list.forEach(a => {
-    const el = document.createElement('div');
-    el.className = 'slot';
-    el.innerHTML = '<div class="num">' + (a.kind === 'timer' ? '⏱' : '⏰') + '</div>' +
-      '<div class="name">' + esc(a.desc || '') + (ringing ? ' <span class="tag">울리는 중</span>' : '') +
-        '<small>' + esc(fmtKst(a.target)) + ' 도착</small></div>';
-    const b = document.createElement('button');
-    b.className = 'mini danger';
-    b.textContent = '삭제';
-    b.onclick = () => alarmDelete({slot: a.slot});
-    el.appendChild(b);
-    box.appendChild(el);
-  });
+async function loadLogs(){
+  try{const r=await api('/api/logs');const box=$('logBox');
+    if(!r.sd){box.textContent='SD카드가 없어 오늘 로그가 없어요';return}
+    box.textContent=r.text&&r.text.length?r.text:'(오늘 로그가 비어 있어요)';
+    box.scrollTop=box.scrollHeight;
+  }catch(e){$('logBox').textContent='로그를 불러오지 못했어요'}
 }
-async function alarmDelete(payload, okText){
-  try{
-    const r = await fetch('/api/alarm/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-    const j = await r.json().catch(()=>({}));
-    if (r.ok && j.ok){
-      setText($('#alarmMsg'), okText || ('알람을 삭제했습니다 (' + (j.canceled || 0) + '개).'));
-      alarmsSig = ''; refresh();
-    } else {
-      setText($('#alarmMsg'), '삭제 실패: ' + (j.error || ('HTTP ' + r.status)));
-    }
-  }catch(e){ setText($('#alarmMsg'), '요청 실패'); }
+async function backupCfg(){const r=await post('/api/settings/backup',{});toast(r.ok?'config/settings.json 저장됨':'백업 실패')}
+async function ariCleanup(){
+  if(!confirm('아리 구데이터를 정리할까요?\n\n· NVS 15개 키 (oai_key·alarms·hotkey 등)\n· SD 아리 폴더 (archive·sounds·tts·voice_memos·bg 등)\n\n집 Wi-Fi·회전·수면 기록·설정은 그대로 유지됩니다.'))return;
+  const r=await post('/api/ari/cleanup',{});
+  toast(r.ok?('정리 완료 — NVS '+r.nvs_erased+'개 · SD '+r.sd_removed+'개 삭제'):'정리 실패');loadLogs();
 }
-
-/* v0.9.2: 아리 장기 기억 (GET /api/memories · POST /api/memories · POST /api/memories/del) */
-let memoriesSig = '';
-function renderMemories(j){
-  const box = $('#memList');
-  if (!box) return;
-  const items = j.items || [];
-  const sig = JSON.stringify([j.backend, j.count, items.map(m => [m.id, m.t, m.ts])]);
-  if (sig === memoriesSig) return;
-  memoriesSig = sig;
-  setText($('#memBackend'), j.backend || '-');
-  setText($('#memCount'), (j.count != null ? j.count : items.length) + '건');
-  box.innerHTML = '';
-  if (!items.length){
-    box.innerHTML = '<div class="muted">저장된 장기 기억이 없습니다.</div>';
-    return;
-  }
-  items.forEach(m => {
-    const el = document.createElement('div');
-    el.className = 'slot';
-    el.innerHTML = '<div class="num">🧠</div>' +
-      '<div class="name" style="white-space:normal"><b>' + esc(m.t || '') + '</b>' +
-        '<small>' + esc(m.ts || '') + ' · #' + m.id + '</small></div>';
-    const b = document.createElement('button');
-    b.className = 'mini danger';
-    b.textContent = '삭제';
-    b.onclick = () => memoryDelete({id: m.id});
-    el.appendChild(b);
-    box.appendChild(el);
-  });
+async function sleepClear(){
+  if(!confirm('수면 기록(CSV + 7일 추이)을 모두 지울까요?'))return;
+  const r=await post('/api/sleep/clear',{});toast(r.ok?'수면 기록 초기화 완료':'실패');refresh();
 }
-async function loadMemories(){
-  try{
-    const r = await fetch('/api/memories', {cache:'no-store'});
-    if (!r.ok) return;
-    renderMemories(await r.json());
-  }catch(e){}
+async function otaGithub(){
+  if(!confirm('GitHub 최신 릴리스를 확인하고 OTA 업데이트할까요?'))return;
+  const r=await post('/api/ota/github',{});toast(r.ok?'OTA 확인 시작':'OTA 시작 실패');setTimeout(refresh,2000);
 }
-async function memoryDelete(payload, okText){
-  try{
-    const r = await fetch('/api/memories/del', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-    const j = await r.json().catch(()=>({}));
-    if (r.ok && j.ok){
-      setText($('#memMsg'), okText || ('장기 기억을 삭제했습니다 (' + (j.deleted || 0) + '건 · 남은 ' + (j.count != null ? j.count : '?') + '건).'));
-      memoriesSig = ''; loadMemories();
-    } else {
-      setText($('#memMsg'), '삭제 실패: ' + (j.error || ('HTTP ' + r.status)));
-    }
-  }catch(e){ setText($('#memMsg'), '요청 실패'); }
-}
-$('#btnMemAdd').onclick = async () => {
-  const inp = $('#memInput');
-  const text = (inp.value || '').trim();
-  if (!text){ setText($('#memMsg'), '기억할 내용을 입력하세요.'); inp.focus(); return; }
-  try{
-    const r = await fetch('/api/memories', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text})});
-    const j = await r.json().catch(()=>({}));
-    if (r.ok && j.ok){
-      setText($('#memMsg'), '저장했습니다 (#' + j.id + ' · 총 ' + (j.count != null ? j.count : '?') + '건 · ' + (j.backend || '-') + ').');
-      inp.value = '';
-      memoriesSig = ''; loadMemories();
-    } else {
-      setText($('#memMsg'), '저장 실패: ' + (j.error || ('HTTP ' + r.status)));
-    }
-  }catch(e){ setText($('#memMsg'), '요청 실패'); }
-};
-$('#memInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#btnMemAdd').click(); });
-$('#btnMemClearAll').onclick = async () => {
-  if (!confirm('아리 장기 기억을 모두 삭제할까요?')) return;
-  await memoryDelete({all: true}, '장기 기억을 모두 삭제했습니다.');
-};
+async function reboot(){if(!confirm('고니봇을 재부팅할까요?'))return;await post('/api/reboot',{});toast('재부팅 중...')}
 
-/* v0.9.10: /api/info 폴링 가드 — 응답이 늦어도 요청이 겹쳐 ESP32 소켓(7개)을 말리지 않게 한다.
- *  · infoInFlight: 앞 요청이 아직 안 끝났으면 새 요청을 보내지 않는다(밀린 호출은 끝난 뒤 1회만)
- *  · AbortController 6초 타임아웃: 멈춘 요청을 끊고 다음 주기에 다시 시도
- *  · uploading: .bin 업로드 중에는 자동 폴링·자동 조회를 모두 건너뛴다 */
-const INFO_TIMEOUT_MS = 6000;
-
-async function refresh(){
-  if (uploading) return;
-  if (infoInFlight){ infoPending = true; return; }
-  infoInFlight = true;
-  const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  infoAbort = ac;
-  const timer = ac ? setTimeout(() => { try { ac.abort(); } catch(e){} }, INFO_TIMEOUT_MS) : null;
-  try{
-    const r = await fetch('/api/info', {cache:'no-store', signal: ac ? ac.signal : undefined});
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    renderInfo(await r.json());
-  }catch(e){
-    $('#sub').textContent = (e && e.name === 'AbortError') ? '응답 없음 (다시 시도 중…)' : '연결 끊김';
-  }finally{
-    if (timer) clearTimeout(timer);
-    if (infoAbort === ac) infoAbort = null;
-    infoInFlight = false;
-    if (infoPending && !uploading){ infoPending = false; refresh(); }
-  }
-}
-function startPoll(){ if(uploading) return; if(!pollTimer) pollTimer = setInterval(refresh, 800); }
-function stopPoll(){ if(pollTimer){ clearInterval(pollTimer); pollTimer = null; } }
-/* v0.9.10: OTA .bin 업로드 중에는 다른 자동 조회(5초·15초·30초 주기)도 멈춘다 */
-function guarded(fn){ return () => { if (!uploading) fn(); }; }
-
-// POST 요청을 보내고 {ok,error}를 확인해 화면에 결과를 남긴다 (디버깅용)
-async function postJson(url, msgEl, okText){
-  try{
-    const r = await fetch(url, {method:'POST', cache:'no-store'});
-    let j = {};
-    try { j = await r.json(); } catch(e) {}
-    if (!r.ok || !j.ok){
-      setText(msgEl, '실패: ' + (j.error || ('HTTP ' + r.status)) + ' — 기기 로그를 확인하세요.');
-      return false;
-    }
-    setText(msgEl, okText);
-    return true;
-  }catch(e){
-    setText(msgEl, '요청 실패: ' + (e && e.message ? e.message : '연결을 확인하세요'));
-    return false;
-  }
-}
-
-document.querySelectorAll('#exprBtns button').forEach(b => {
-  b.onclick = async () => {
-    await postJson('/api/face?expr=' + b.dataset.expr, $('#faceMsg'),
-      '표정 "' + b.textContent + '" 적용 — 기기 화면을 보세요.');
-    refresh();
-  };
-});
-/* v0.9.7: 눈 테마 3종 선택 */
-document.querySelectorAll('#themeBtns button').forEach(b => {
-  b.onclick = async () => {
-    await postJson('/api/eye_theme?theme=' + b.dataset.theme, $('#faceMsg'),
-      '눈 테마를 "' + b.textContent.trim() + '"(으)로 바꿨습니다 — 큰 눈 화면에서 바로 보입니다.');
-    refresh();
-  };
-});
-/* v0.9.7: 자동 야간모드 ON/OFF */
-if ($('#btnNightMode')) {
-  $('#btnNightMode').onclick = async () => {
-    const want = info.night_mode ? 0 : 1;
-    await postJson('/api/night_mode?on=' + want, $('#nightMsg'),
-      '자동 야간모드를 ' + (want ? '켰습니다. (밤 23:00~07:00 자동으로 18% 밝기)' : '껐습니다. (항상 100% 밝기)'));
-    refresh();
-  };
-}
-document.querySelectorAll('.sw').forEach(s => {
-  s.onclick = async () => {
-    document.querySelectorAll('.sw').forEach(x => x.classList.remove('on'));
-    s.classList.add('on');
-    await postJson('/api/face?color=' + s.dataset.color, $('#faceMsg'),
-      '눈 색상을 바꿨습니다.');
-  };
-});
-
-$('#btnClock').onclick = async () => {
-  await postJson('/api/mode?m=clock', $('#modeMsg'), '시계 모드로 바꿨습니다.');
-  refresh();
-};
-$('#btnFace').onclick = async () => {
-  await postJson('/api/mode?m=face', $('#modeMsg'), '큰 눈 모드로 바꿨습니다. 10초 뒤 시계로 돌아옵니다.');
-  refresh();
-};
-$('#btnCheck').onclick = async () => {
-  await postJson('/api/mode?m=check', $('#modeMsg'), '퇴근 전 마감 체크 화면을 열었습니다.');
-  refresh();
-};
-
-$('#btnGh').onclick = async () => {
-  $('#ghMsg').textContent = '요청 보냄…';
-  const r = await fetch('/api/ota/github', {method:'POST'});
-  const j = await r.json().catch(()=>({}));
-  if (!j.ok) $('#ghMsg').textContent = '시작 실패: ' + (j.error || '');
-  startPoll();
-  setTimeout(refresh, 400);
-};
-
-$('#fileInput').onchange = (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  if (!confirm(f.name + ' (' + Math.round(f.size/1024) + 'KB) 파일로 펌웨어를 덮어쓸까요?\n완료되면 자동으로 재부팅됩니다.')) return;
-  /* v0.9.10: 업로드 중에는 /api/info 폴링을 멈추고(uploading), 진행 중인 /api/info 요청도 끊는다 */
-  uploading = true;
-  stopPoll();
-  if (infoAbort){ try { infoAbort.abort(); } catch(e){} }
-  const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/ota');
-  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-  xhr.upload.onprogress = ev => {
-    if (ev.lengthComputable){
-      const pct = Math.round(ev.loaded / ev.total * 100);
-      $('#upBar').style.width = pct + '%';
-      $('#upMsg').textContent = '업로드 ' + pct + '% (플래시에 기록 중)';
-    }
-  };
-  xhr.onload = () => {
-    uploading = false;
-    let j = null;
-    try { j = JSON.parse(xhr.responseText); } catch(e){}
-    if (xhr.status === 200 && (!j || j.ok !== false)){
-      $('#upMsg').textContent = '기록 완료, 재부팅 중… (1~2분 뒤 다시 접속하세요)';
-      $('#upBar').style.width = '100%';
-    } else {
-      /* v0.9.10: 실패 응답의 원인(error)과 상세(detail: 받은 바이트·esp_err_t)를 그대로 보여 준다 */
-      const err = (j && j.error) ? j.error : ('HTTP ' + xhr.status);
-      const detail = (j && j.detail) ? ' — ' + j.detail : '';
-      $('#upMsg').textContent = '실패: ' + err + detail;
-      refresh();
-    }
-  };
-  xhr.onerror = () => { uploading = false; $('#upMsg').textContent = '업로드 실패 (연결 확인)'; refresh(); };
-  xhr.onabort = () => { uploading = false; refresh(); };
-  xhr.send(f);
-};
-
-$('#btnScan').onclick = async () => {
-  $('#wifiMsg').textContent = '주변 Wi-Fi 검색 중…';
-  const r = await fetch('/api/scan', {cache:'no-store'});
-  const j = await r.json().catch(()=>({aps:[]}));
-  const sel = $('#ssidSel');
-  sel.innerHTML = '<option value="">— 공유기를 선택하세요 —</option>';
-  (j.aps || []).forEach(a => {
-    const o = document.createElement('option');
-    o.value = a.ssid;
-    o.textContent = a.ssid + ' (' + a.rssi + 'dBm)';
-    sel.appendChild(o);
-  });
-  $('#wifiMsg').textContent = (j.aps || []).length + '개를 찾았습니다.';
-};
-$('#ssidSel').onchange = e => { if (e.target.value) $('#ssidText').value = e.target.value; };
-
-$('#btnSaveWifi').onclick = async () => {
-  const slot = parseInt($('#slotSel').value, 10) || 0;
-  const ssid = ($('#ssidText').value || $('#ssidSel').value || '').trim();
-  const pass = $('#passText').value;
-  if (!ssid){ $('#wifiMsg').textContent = 'SSID를 선택하거나 입력하세요.'; return; }
-  $('#wifiMsg').textContent = '저장 중…';
-  const r = await fetch('/api/wifi/slot?slot=' + slot, {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ssid, pass})
-  });
-  const j = await r.json().catch(()=>({}));
-  if (j.ok){
-    $('#wifiMsg').textContent = j.reboot
-      ? '저장했습니다. 재부팅 후 연결을 시도합니다…'
-      : '저장했습니다. 위 목록의 [연결]을 누르면 그 슬롯으로 바꿉니다.';
-    $('#passText').value = '';
-    refresh();
-  } else {
-    $('#wifiMsg').textContent = '실패: ' + (j.error || '');
-  }
-};
-
-async function connectSlot(slot){
-  const r = await fetch('/api/wifi/connect?slot=' + slot, {method:'POST'});
-  const j = await r.json().catch(()=>({}));
-  $('#wifiMsg').textContent = j.ok ? (slot + 1) + '번 슬롯으로 연결을 시도합니다…' : '연결 실패';
-  setTimeout(refresh, 1200);
-}
-
-async function deleteSlot(slot, ssid){
-  if (!confirm('"' + ssid + '" 설정을 ' + (slot + 1) + '번 슬롯에서 지울까요?')) return;
-  const r = await fetch('/api/wifi/slot/delete?slot=' + slot, {method:'POST'});
-  const j = await r.json().catch(()=>({}));
-  $('#wifiMsg').textContent = j.ok ? '슬롯을 비웠습니다.' : '실패: ' + (j.error || '');
-  refresh();
-}
-
-/* v0.6.6: SD카드 활용 4종 버튼 */
-function sdReadyMsg(el){
-  if (info.sd && info.sd.ready) return true;
-  setText(el, 'SD카드가 인식되지 않았습니다. (상태: ' + ((info.sd && info.sd.err_name) || '미인식') + ')');
-  return false;
-}
-
-$('#sdAlarmFile').onchange = async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  if (!sdReadyMsg($('#sdAlarmMsg'))) { e.target.value = ''; return; }
-  if (f.size > 2 * 1024 * 1024){ setText($('#sdAlarmMsg'), '파일이 너무 큽니다 (최대 2MB)'); e.target.value = ''; return; }
-  setText($('#sdAlarmMsg'), '알람음 올리는 중… (' + Math.round(f.size / 1024) + 'KB)');
-  try{
-    const r = await fetch('/api/sd/alarm-sound', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:f});
-    const j = await r.json().catch(()=>({}));
-    if (r.ok && j.ok) setText($('#sdAlarmMsg'), '커스텀 알람음 저장 완료 (' + Math.round((j.size || 0) / 1024) + 'KB) — [테스트 재생]으로 확인하세요.');
-    else setText($('#sdAlarmMsg'), '실패: ' + (j.error || ('HTTP ' + r.status)));
-  }catch(err){ setText($('#sdAlarmMsg'), '업로드 실패 (연결 확인)'); }
-  e.target.value = '';
-  refresh();
-};
-$('#btnSdAlarmTest').onclick = async () => {
-  if (!sdReadyMsg($('#sdAlarmMsg'))) return;
-  await postJson('/api/sd/alarm-sound/test', $('#sdAlarmMsg'),
-    (info.sd && info.sd.alarm_sound) ? '커스텀 알람음을 기기 스피커로 재생합니다.' : '커스텀 알람음이 없어 기본 딩동을 재생합니다.');
-};
-$('#btnSdAlarmDel').onclick = async () => {
-  if (!sdReadyMsg($('#sdAlarmMsg'))) return;
-  if (!confirm('커스텀 알람음을 삭제하고 기본 딩동으로 되돌릴까요?')) return;
-  try{
-    const r = await fetch('/api/sd/alarm-sound/delete', {method:'POST'});
-    const j = await r.json().catch(()=>({}));
-    setText($('#sdAlarmMsg'), (r.ok && j.ok) ? (j.existed ? '삭제했습니다. 이제 기본 딩동으로 울립니다.' : '커스텀 알람음이 없습니다.') : ('실패: ' + (j.error || ('HTTP ' + r.status))));
-  }catch(err){ setText($('#sdAlarmMsg'), '요청 실패'); }
-  refresh();
-};
-
-/* 웹 브라우저에서 이미지를 480×480으로 자르고 RGB565(작은 바이트 먼저)로 바꿔 올린다 */
-function imageToRgb565(file){
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
-      try{
-        URL.revokeObjectURL(url);
-        const W = 480, H = 480;
-        const c = document.createElement('canvas'); c.width = W; c.height = H;
-        const ctx = c.getContext('2d');
-        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
-        const sc = Math.max(W / img.width, H / img.height);
-        const w = img.width * sc, h = img.height * sc;
-        ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
-        const d = ctx.getImageData(0, 0, W, H).data;
-        const out = new Uint8Array(W * H * 2);
-        for (let i = 0, j = 0; i < d.length; i += 4){
-          const v = ((d[i] >> 3) << 11) | ((d[i+1] >> 2) << 5) | (d[i+2] >> 3);
-          out[j++] = v & 0xff; out[j++] = (v >> 8) & 0xff;
-        }
-        resolve(out);
-      }catch(err){ reject(err); }
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('이미지를 읽지 못했습니다')); };
-    img.src = url;
-  });
-}
-
-$('#sdBgFile').onchange = async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  if (!sdReadyMsg($('#sdBgMsg'))) { e.target.value = ''; return; }
-  setText($('#sdBgMsg'), '배경 이미지 변환 중…');
-  try{
-    const raw = await imageToRgb565(f);
-    setText($('#sdBgMsg'), '올리는 중… (' + Math.round(raw.length / 1024) + 'KB)');
-    const r = await fetch('/api/sd/bg/upload', {method:'POST', headers:{'Content-Type':'application/octet-stream'}, body: raw});
-    const j = await r.json().catch(()=>({}));
-    if (r.ok && j.ok){ setText($('#sdBgMsg'), '배경 저장 완료 — 탁상시계에 적용했습니다.'); refresh(); }
-    else setText($('#sdBgMsg'), '실패: ' + (j.error || ('HTTP ' + r.status)));
-  }catch(err){ setText($('#sdBgMsg'), '배경 업로드 실패: ' + (err && err.message ? err.message : '연결 확인')); }
-  e.target.value = '';
-};
-$('#btnSdBgToggle').onclick = async () => {
-  if (!sdReadyMsg($('#sdBgMsg'))) return;
-  const on = (info.sd && info.sd.bg_on && info.sd.bg_exists) ? 0 : 1;
-  try{
-    const r = await fetch('/api/sd/bg?on=' + on, {method:'POST'});
-    const j = await r.json().catch(()=>({}));
-    if (r.ok && j.ok){ setText($('#sdBgMsg'), on ? '탁상시계 배경을 적용했습니다.' : '기본 검정 시계 화면으로 되돌렸습니다.'); refresh(); }
-    else setText($('#sdBgMsg'), '실패: ' + (j.error || ('HTTP ' + r.status)));
-  }catch(err){ setText($('#sdBgMsg'), '요청 실패'); }
-};
-$('#btnSdBgDel').onclick = async () => {
-  if (!sdReadyMsg($('#sdBgMsg'))) return;
-  if (!confirm('탁상시계 배경 이미지를 삭제하고 기본 검정 화면으로 되돌릴까요?')) return;
-  try{
-    const r = await fetch('/api/sd/bg/delete', {method:'POST'});
-    const j = await r.json().catch(()=>({}));
-    setText($('#sdBgMsg'), (r.ok && j.ok) ? '배경을 삭제하고 기본 검정 화면으로 되돌렸습니다.' : ('실패: ' + (j.error || ('HTTP ' + r.status))));
-  }catch(err){ setText($('#sdBgMsg'), '요청 실패'); }
-  refresh();
-};
-
-$('#btnSdLogView').onclick = async () => {
-  if (!sdReadyMsg($('#sdLogMsg'))) return;
-  const box = $('#sdLogBox');
-  box.style.display = 'block';
-  box.textContent = '로그를 불러오는 중…';
-  try{
-    const r = await fetch('/api/sd/log?max=32768', {cache:'no-store'});
-    const t = await r.text();
-    box.textContent = t || '(비어 있음)';
-    box.scrollTop = box.scrollHeight;
-    setText($('#sdLogMsg'), r.ok ? '최근 로그를 표시했습니다.' : ('실패: HTTP ' + r.status));
-  }catch(err){ box.textContent = ''; box.style.display = 'none'; setText($('#sdLogMsg'), '로그를 불러오지 못했습니다'); }
-};
-$('#btnSdLogClear').onclick = async () => {
-  if (!sdReadyMsg($('#sdLogMsg'))) return;
-  if (!confirm('SD카드의 오프라인 로그를 비울까요?')) return;
-  await postJson('/api/sd/log/clear', $('#sdLogMsg'), '로그를 비웠습니다.');
-  $('#sdLogBox').style.display = 'none';
-  refresh();
-};
-
-$('#btnReboot').onclick = async () => {
-  if (!confirm('고니봇을 재부팅할까요?')) return;
-  await fetch('/api/reboot', {method:'POST'});
-  $('#sub').textContent = '재부팅 중…';
-};
-
-$('#btnStatusRefresh').onclick = async () => {
-  await refreshStatusNow($('#statusMsg'), '새로고침 완료');
-  await refresh();
-};
-
-$('#btnStatusUrlSave').onclick = async () => {
-  const url = ($('#statusUrl').value || '').trim();
-  try{
-    const r = await fetch('/api/status/url', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url})});
-    const j = await r.json();
-    if (j.ok){ setText($('#statusMsg'), '주소를 저장했습니다. 곧 새 주소에서 받아옵니다.'); refresh(); }
-    else setText($('#statusMsg'), '저장 실패: ' + (j.error || ''));
-  }catch(e){ setText($('#statusMsg'), '요청 실패: ' + (e && e.message ? e.message : '')); }
-};
-$('#btnStatusUrlReset').onclick = async () => {
-  try{
-    const r = await fetch('/api/status/url', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url:''})});
-    const j = await r.json();
-    if (j.ok){ setText($('#statusMsg'), '기본 Gist 주소로 되돌렸습니다.'); refresh(); }
-    else setText($('#statusMsg'), '실패: ' + (j.error || ''));
-  }catch(e){ setText($('#statusMsg'), '요청 실패'); }
-};
-
-$('#btnNtfySave').onclick = async () => {
-  const topic = ($('#ntfyTopic').value || '').trim();
-  if (!topic){ setText($('#ntfyMsg'), '토픽을 입력하세요. (Gist 값으로 되돌리려면 [Gist 값 사용])'); return; }
-  try{
-    const r = await fetch('/api/ntfy_topic', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({topic})});
-    const j = await r.json();
-    if (j.ok){ setText($('#ntfyMsg'), '토픽을 기기에 저장했습니다.' + (j.ntfy_topic ? ' (' + j.ntfy_topic + ')' : '')); refresh(); }
-    else setText($('#ntfyMsg'), '저장 실패: ' + (j.error || ''));
-  }catch(e){ setText($('#ntfyMsg'), '요청 실패: ' + (e && e.message ? e.message : '')); }
-};
-$('#btnNtfyReset').onclick = async () => {
-  try{
-    const r = await fetch('/api/ntfy_topic', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({topic:''})});
-    const j = await r.json();
-    if (j.ok){ setText($('#ntfyMsg'), '기기 저장값을 지웠습니다. 이제 Gist의 ntfy_topic 값을 씁니다.' + (j.ntfy_topic ? ' (' + j.ntfy_topic + ')' : ' (지금은 Gist에도 없음)')); refresh(); }
-    else setText($('#ntfyMsg'), '실패: ' + (j.error || ''));
-  }catch(e){ setText($('#ntfyMsg'), '요청 실패'); }
-};
-
-document.querySelectorAll('#rotBtns button').forEach(b => {
-  b.onclick = async () => {
-    const deg = b.dataset.deg;
-    try{
-      const r = await fetch('/api/rotate?deg=' + deg, {method:'POST'});
-      const j = await r.json();
-      if (j.ok){ setText($('#rotMsg'), '화면 방향을 ' + j.deg + '°로 바꿨습니다.'); refresh(); }
-      else setText($('#rotMsg'), '실패: ' + (j.error || ''));
-    }catch(e){ setText($('#rotMsg'), '요청 실패'); }
-  };
-});
-
-$('#btnAutoRot').onclick = async () => {
-  const want = info.auto_rot ? 0 : 1;
-  try{
-    const r = await fetch('/api/autorot?on=' + want, {method:'POST'});
-    const j = await r.json();
-    if (j.ok){
-      setText($('#rotMsg'), '자동 회전을 ' + (j.auto_rot ? '켰습니다.' : '껐습니다.') +
-        (j.imu ? '' : ' (QMI8658 IMU를 찾지 못해 자동 회전은 동작하지 않습니다)'));
-      refresh();
-    } else setText($('#rotMsg'), '실패: ' + (j.error || ''));
-  }catch(e){ setText($('#rotMsg'), '요청 실패'); }
-};
-
-$('#btnRotSwap').onclick = async () => {
-  const want = info.rot_swap ? 0 : 1;
-  try{
-    const r = await fetch('/api/autorot?swap=' + want, {method:'POST'});
-    const j = await r.json();
-    if (j.ok){
-      setText($('#rotMsg'), '90°/270° 방향을 ' + (j.rot_swap ? '바꿨습니다.' : '기본으로 되돌렸습니다.') +
-        ' 기기를 돌려 확인해 보세요.');
-      refresh();
-    } else setText($('#rotMsg'), '실패: ' + (j.error || ''));
-  }catch(e){ setText($('#rotMsg'), '요청 실패'); }
-};
-
-$('#volRange').oninput = () => { setText($('#volVal'), $('#volRange').value + '%'); };
-$('#btnVolSave').onclick = async () => {
-  const vol = parseInt($('#volRange').value, 10);
-  try{
-    const r = await fetch('/api/volume?vol=' + vol, {method:'POST'});
-    const j = await r.json();
-    if (j.ok){ setText($('#audioMsg'), '볼륨을 ' + j.vol + '%로 저장했습니다.'); refresh(); }
-    else setText($('#audioMsg'), '실패: ' + (j.error || ''));
-  }catch(e){ setText($('#audioMsg'), '요청 실패'); }
-};
-// v0.4.13: Gist를 지금 바로 다시 받아오고 화면을 갱신한다 (알림·브리핑 카드 공용)
-async function refreshStatusNow(msgEl, okPrefix){
-  const before = (info.status && info.status.fetched) || 0;
-  const beforeErr = (info.status && info.status.error) || '';
-  const okPost = await postJson('/api/status/refresh', msgEl, '상태를 새로 불러오는 중…');
-  if (!okPost) return false;
-  // 1~2초 뒤 화면 갱신 — 폴링 태스크가 Gist를 받아올 시간을 준다
-  await new Promise(r => setTimeout(r, 1200));
-  await refresh();
-  // 최대 12초 더 기다리며 결과가 들어오면 멈춘다 (0.6초 간격)
-  let sawFetching = false;
-  for (let i = 0; i < 20; i++) {
-    const s = info.status || {};
-    if (s.fetching) sawFetching = true;
-    const changed = (s.fetched !== before) || (s.error !== beforeErr);
-    if (!s.fetching && (changed || sawFetching)) break;
-    await new Promise(r => setTimeout(r, 600));
-    await refresh();
-  }
-  const s = info.status || {};
-  if (s.last_ok) { setText(msgEl, okPrefix + ' (' + fmtKst(s.fetched) + ')'); return true; }
-  if (s.error) { setText(msgEl, '새로고침 실패: ' + s.error); return false; }
-  setText(msgEl, okPrefix);
-  return true;
-}
-
-$('#btnBriefRefresh').onclick = async () => {
-  await refreshStatusNow($('#audioMsg'), '상태를 새로 불러왔습니다');
-  await refresh();
-};
-$('#btnBriefing').onclick = async () => {
-  $('#audioMsg').textContent = '브리핑 재생 요청 중…';
-  await postJson('/api/voice/briefing', $('#audioMsg'), '브리핑 재생을 요청했습니다. 기기 스피커를 들어 보세요.');
-  setTimeout(refresh, 500);
-};
-$('#btnDing').onclick = async () => {
-  await postJson('/api/voice/dingdong', $('#audioMsg'), '딩동 소리를 재생합니다.');
-};
-
-$('#btnRec').onclick = async () => {
-  $('#voiceErr').textContent = '';
-  await postJson('/api/voice/record', $('#voiceErr'), '');
-  setTimeout(refresh, 300);
-};
-$('#btnRecStop').onclick = async () => {
-  await postJson('/api/voice/stop', $('#voiceErr'), '');
-  setTimeout(refresh, 300);
-};
-$('#btnRecCancel').onclick = async () => {
-  await postJson('/api/voice/cancel', $('#voiceErr'), '');
-  setTimeout(refresh, 300);
-};
-$('#btnHotword').onclick = async () => {
-  const want = info.hotword ? 0 : 1;
-  try{
-    const r = await fetch('/api/voice/hotword?on=' + want, {method:'POST'});
-    const j = await r.json();
-    if (j.ok){ setText($('#hotMsg'), '상시 호출어를 ' + (j.hotword ? '켰습니다. "아리야"라고 말해 보세요.' : '껐습니다.')); refresh(); }
-    else setText($('#hotMsg'), '실패: ' + (j.error || ''));
-  }catch(e){ setText($('#hotMsg'), '요청 실패'); }
-};
-$('#btnKeySave').onclick = async () => {
-  const key = ($('#oaiKey').value || '').trim();
-  if (!key){ setText($('#keyMsg'), '키를 입력하세요. (키를 지우려면 [키 삭제])'); return; }
-  try{
-    const r = await fetch('/api/oai_key', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({key})});
-    const j = await r.json();
-    if (j.ok){ $('#oaiKey').value = ''; setText($('#keyMsg'), '키를 기기에 저장했습니다.'); refresh(); }
-    else setText($('#keyMsg'), '저장 실패: ' + (j.error || ''));
-  }catch(e){ setText($('#keyMsg'), '요청 실패'); }
-};
-$('#btnKeyClear').onclick = async () => {
-  if (!confirm('기기에 저장된 OpenAI API 키를 지울까요? 상시 호출어도 함께 꺼집니다.')) return;
-  try{
-    const r = await fetch('/api/oai_key', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({key:''})});
-    const j = await r.json();
-    if (j.ok){ setText($('#keyMsg'), '키를 삭제했습니다.'); refresh(); }
-    else setText($('#keyMsg'), '실패: ' + (j.error || ''));
-  }catch(e){ setText($('#keyMsg'), '요청 실패'); }
-};
-$('#btnMemoRefresh').onclick = () => { memosSig = ''; loadMemos(); };
-
-/* ================= v0.9.8 스피커 음질 · TTS 모델/성우 ================= */
-let ttsModelSeen = null, ttsVoiceSeen = null;
-async function postAudioCfg(payload, msgEl, okText){
-  try{
-    const r = await fetch('/api/audio_cfg', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-    const j = await r.json().catch(()=>({}));
-    if (r.ok && j.ok){ setText(msgEl, okText); refresh(); return true; }
-    setText(msgEl, '실패: ' + (j.error || ('HTTP ' + r.status)));
-    return false;
-  }catch(e){ setText(msgEl, '요청 실패'); return false; }
-}
-$('#btnSpkEq').onclick = async () => {
-  const want = (info && info.spk_eq) ? false : true;
-  if (await postAudioCfg({spk_eq: want}, $('#audioCfgMsg'),
-    '저음 컷 EQ를 ' + (want ? '켰습니다(ON).' : '껐습니다(OFF).') + ' [테스트 멘트 재생]으로 들어 비교해 보세요.')) refresh();
-};
-$('#btnAudioTest1').onclick = async () => {
-  await postJson('/api/audio/test?phrase=0', $('#audioCfgMsg'), '테스트 멘트를 재생합니다. 기기 스피커를 들어 보세요.');
-  setTimeout(refresh, 400);
-};
-$('#btnAudioTest2').onclick = async () => {
-  await postJson('/api/audio/test?phrase=1', $('#audioCfgMsg'), '다른 테스트 멘트를 재생합니다. 기기 스피커를 들어 보세요.');
-  setTimeout(refresh, 400);
-};
-$('#btnAudioCfgSave').onclick = async () => {
-  const tts_model = $('#ttsModel').value;
-  const tts_voice = $('#ttsVoice').value;
-  if (await postAudioCfg({tts_model, tts_voice}, $('#audioCfgMsg'),
-    '저장했습니다 — ' + tts_model + ' / ' + tts_voice + '. 다음 재생부터 새 목소리로 읽고, 캐시도 새로 받습니다.')) refresh();
-};
-
-/* ================= v0.9.4 AI 엔진 ================= */
-let aiProvSeen = null, aiModelSeen = null; /* renderInfo가 마지막으로 채운 서버 값 */
-async function postAi(payload, msgEl, okText){
-  try{
-    const r = await fetch('/api/ai', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-    const j = await r.json().catch(()=>({}));
-    if (r.ok && j.ok){ setText(msgEl, okText); refresh(); return true; }
-    setText(msgEl, '실패: ' + (j.error || ('HTTP ' + r.status)));
-    return false;
-  }catch(e){ setText(msgEl, '요청 실패'); return false; }
-}
-$('#btnAiProvSave').onclick = async () => {
-  const prov = $('#aiProv').value || '';
-  await postAi({prov}, $('#aiProvMsg'),
-    prov === '' ? '두뇌를 자동으로 두었습니다 (Gemini 키가 있으면 Gemini, 없으면 OpenAI).'
-                : '두뇌를 ' + (prov === 'gemini' ? 'Gemini 무료' : 'OpenAI gpt-5.4-mini') + '로 바꿨습니다.');
-};
-$('#btnAiGemSave').onclick = async () => {
-  const key = ($('#aiGemKey').value || '').trim();
-  if (!key){ setText($('#aiGemMsg'), '키를 입력하세요. (지우려면 [키 삭제])'); return; }
-  if (await postAi({gem_key: key}, $('#aiGemMsg'), 'Gemini 키를 기기에 저장했습니다. 웹에는 다시 보이지 않습니다.')) $('#aiGemKey').value = '';
-};
-$('#btnAiGemClear').onclick = async () => {
-  if (!confirm('기기에 저장된 Gemini API 키를 지울까요?')) return;
-  await postAi({gem_key: ''}, $('#aiGemMsg'), 'Gemini 키를 삭제했습니다.');
-};
-$('#btnAiGroqSave').onclick = async () => {
-  const key = ($('#aiGroqKey').value || '').trim();
-  if (!key){ setText($('#aiGroqMsg'), '키를 입력하세요. (지우려면 [키 삭제])'); return; }
-  if (await postAi({groq_key: key}, $('#aiGroqMsg'), 'Groq 키를 저장했습니다 — 이제 듣기를 whisper-large-v3-turbo로 합니다.')) $('#aiGroqKey').value = '';
-};
-$('#btnAiGroqClear').onclick = async () => {
-  if (!confirm('기기에 저장된 Groq API 키를 지울까요? 듣기가 OpenAI gpt-transcribe로 돌아갑니다.')) return;
-  await postAi({groq_key: ''}, $('#aiGroqMsg'), 'Groq 키를 삭제했습니다.');
-};
-/* v0.9.6: Tavily 검색 키 (무료 월 1,000건, 선택) */
-$('#btnAiTavilySave').onclick = async () => {
-  const key = ($('#aiTavilyKey').value || '').trim();
-  if (!key){ setText($('#aiTavilyMsg'), '키를 입력하세요. (지우려면 [키 삭제])'); return; }
-  if (await postAi({tavily_key: key}, $('#aiTavilyMsg'), 'Tavily 키를 저장했습니다 — 이제 실시간 질문(뉴스·환율·주가·시세 등)에 검색 결과를 붙여 답합니다.')) $('#aiTavilyKey').value = '';
-};
-$('#btnAiTavilyClear').onclick = async () => {
-  if (!confirm('기기에 저장된 Tavily 검색 API 키를 지울까요? 실시간 검색을 쓰지 않습니다.')) return;
-  await postAi({tavily_key: ''}, $('#aiTavilyMsg'), 'Tavily 키를 삭제했습니다.');
-};
-$('#btnAiModelSave').onclick = async () => {
-  const model = ($('#aiModel').value || '').trim();
-  if (!model){ setText($('#aiModelMsg'), '모델 ID를 입력하세요. (기본값은 [기본 모델로])'); return; }
-  await postAi({model}, $('#aiModelMsg'), '모델을 ' + model + '(으)로 지정했습니다.');
-};
-$('#btnAiModelClear').onclick = async () => {
-  await postAi({model: ''}, $('#aiModelMsg'), '기본 모델로 되돌렸습니다.');
-};
-
-/* ================= v0.9.3 ================= */
-function fmtKb(n){
-  if (n == null) return '-';
-  const v = Number(n);
-  if (!isFinite(v)) return '-';
-  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + 'GB';
-  if (v >= 1024) return Math.round(v / 1024) + 'MB';
-  return Math.round(v) + 'KB';
-}
-function fmtBytes(n){
-  const v = Number(n || 0);
-  if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(2) + 'GB';
-  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + 'MB';
-  if (v >= 1024) return Math.round(v / 1024) + 'KB';
-  return v + 'B';
-}
-
-/* ---------- 음성 메모 ---------- */
-let vmSig = '';
-async function loadVmemos(){
-  try{
-    const r = await fetch('/api/vmemos', {cache:'no-store'});
-    if (!r.ok) return;
-    renderVmemos(await r.json());
-  }catch(e){}
-}
-function renderVmemos(j){
-  const rec = !!j.recording;
-  setText($('#vmState'), j.ready
-      ? ('SD카드 · ' + (j.count || 0) + '건 · 여유 ' + fmtKb(j.free_kb))
-      : 'SD카드가 인식되지 않았습니다');
-  setText($('#vmRec'), rec ? ('녹음 중 ' + Math.floor((j.rec_ms || 0) / 1000) + '초') : '대기');
-  $('#btnVmRec').style.display = rec ? 'none' : '';
-  $('#btnVmStop').style.display = rec ? '' : 'none';
-  $('#btnVmCancel').style.display = rec ? '' : 'none';
-  const list = j.items || [];
-  const sig = JSON.stringify(list.map(m => [m.name, m.size, m.ts]));
-  if (sig === vmSig) return;
-  vmSig = sig;
-  const box = $('#vmList');
-  box.innerHTML = '';
-  if (!list.length){
-    box.innerHTML = '<div class="muted">저장된 음성 메모가 없습니다.</div>';
-    return;
-  }
-  list.forEach(m => {
-    const el = document.createElement('div');
-    el.className = 'memo';
-    el.innerHTML =
-      '<div class="memo-head"><b>' + esc(m.name) + '</b> <span class="muted">' +
-        (m.ts ? esc(m.ts) + ' · ' : '') + (m.sec != null ? m.sec.toFixed(1) + '초 · ' : '') +
-        Math.round((m.size || 0) / 1024) + 'KB</span></div>' +
-      '<audio controls preload="none" src="/api/vmemos/file?name=' + encodeURIComponent(m.name) + '"></audio>' +
-      '<div class="btns" style="margin-top:8px">' +
-        '<a class="btnlink" href="/api/vmemos/file?name=' + encodeURIComponent(m.name) + '&dl=1">다운로드</a>' +
-        '<button class="mini danger" data-vmdel="' + esc(m.name) + '">삭제</button>' +
-      '</div>';
-    box.appendChild(el);
-  });
-  box.querySelectorAll('button[data-vmdel]').forEach(b => {
-    b.onclick = async () => {
-      if (!confirm('"' + b.dataset.vmdel + '" 음성 메모를 삭제할까요?')) return;
-      try{
-        const r = await fetch('/api/vmemos/del', {method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({name: b.dataset.vmdel})});
-        const jj = await r.json().catch(()=>({}));
-        setText($('#vmMsg'), (r.ok && jj.ok) ? ('삭제했습니다 (남은 ' + jj.count + '건).') : ('삭제 실패: ' + (jj.error || r.status)));
-        vmSig = ''; loadVmemos();
-      }catch(e){ setText($('#vmMsg'), '요청 실패'); }
-    };
-  });
-}
-$('#btnVmRec').onclick = async () => {
-  const ok = await postJson('/api/vmemos/rec', $('#vmMsg'), '녹음을 시작합니다. 말이 끝나고 3.5초 조용하면 자동 저장합니다.');
-  if (ok) { vmSig = ''; setTimeout(loadVmemos, 600); }
-};
-$('#btnVmStop').onclick = async () => {
-  await postJson('/api/vmemos/rec/stop', $('#vmMsg'), '저장하고 멈춥니다.');
-  setTimeout(loadVmemos, 1200);
-};
-$('#btnVmCancel').onclick = async () => {
-  await postJson('/api/vmemos/rec/cancel', $('#vmMsg'), '저장하지 않고 버립니다.');
-  setTimeout(loadVmemos, 800);
-};
-$('#btnVmRefresh').onclick = () => { vmSig = ''; loadVmemos(); };
-
-/* ---------- TTS 캐시 ---------- */
-let ttsSig = '';
-async function loadTtsCache(){
-  try{
-    const r = await fetch('/api/tts_cache/stats', {cache:'no-store'});
-    if (!r.ok) return;
-    renderTtsCache(await r.json());
-  }catch(e){}
-}
-function renderTtsCache(j){
-  setText($('#ttsFiles'), j.ready ? ((j.files || 0) + ' / ' + j.limit_files + '개') : 'SD카드 없음 (캐시 안 함)');
-  setText($('#ttsSize'), j.ready ? (fmtBytes(j.bytes) + ' / ' + fmtBytes(j.limit_bytes)) : '-');
-  setText($('#ttsHit'), (j.hits || 0) + ' / ' + (j.misses || 0));
-}
-$('#btnTtsClear').onclick = async () => {
-  if (!confirm('SD카드의 TTS 캐시를 모두 비울까요? (다음부터 다시 받습니다)')) return;
-  await postJson('/api/tts_cache/clear', $('#ttsMsg'), 'TTS 캐시를 비웠습니다.');
-  loadTtsCache();
-};
-
-/* ---------- 효과음 팩 ---------- */
-let sndSig = '';
-async function loadSounds(){
-  try{
-    const r = await fetch('/api/sounds', {cache:'no-store'});
-    if (!r.ok) return;
-    renderSounds(await r.json());
-  }catch(e){}
-}
-function selText(sel){
-  const f = v => v ? v : '기본';
-  return '알람 ' + f(sel.alarm) + ' · 딩동 ' + f(sel.chime) + ' · 호출 ' + f(sel.wake);
-}
-function renderSounds(j){
-  setText($('#sndSel'), j.selected ? selText(j.selected) : '-');
-  const sig = JSON.stringify([j.items, j.selected, j.ready]);
-  if (sig === sndSig) return;
-  sndSig = sig;
-  const box = $('#sndList');
-  box.innerHTML = '';
-  if (!j.ready){
-    box.innerHTML = '<div class="muted">SD카드가 인식되지 않아 효과음 팩을 쓸 수 없습니다. (내장 기본음 사용)</div>';
-    return;
-  }
-  const items = j.items || [];
-  if (!items.length){
-    box.innerHTML = '<div class="muted">올린 효과음이 없습니다. (내장 기본음—차임·딩-동—을 씁니다)</div>';
-    return;
-  }
-  items.forEach(it => {
-    const el = document.createElement('div');
-    el.className = 'memo';
-    el.innerHTML =
-      '<div class="memo-head"><b>' + esc(it.name) + '</b> <span class="muted">' + Math.round((it.size || 0) / 1024) + 'KB' +
-        (it.alarm ? ' · 알람' : '') + (it.chime ? ' · 딩동' : '') + (it.wake ? ' · 호출' : '') + '</span></div>' +
-      '<audio controls preload="none" src="/api/sounds/file?name=' + encodeURIComponent(it.name) + '"></audio>' +
-      '<div class="btns" style="margin-top:8px">' +
-        '<button class="mini' + (it.alarm ? ' primary' : '') + '" data-sndslot="alarm" data-sndname="' + esc(it.name) + '">알람</button>' +
-        '<button class="mini' + (it.chime ? ' primary' : '') + '" data-sndslot="chime" data-sndname="' + esc(it.name) + '">딩동</button>' +
-        '<button class="mini' + (it.wake ? ' primary' : '') + '" data-sndslot="wake" data-sndname="' + esc(it.name) + '">호출</button>' +
-        '<button class="mini danger" data-snddel="' + esc(it.name) + '">삭제</button>' +
-      '</div>';
-    box.appendChild(el);
-  });
-  box.querySelectorAll('button[data-sndslot]').forEach(b => {
-    b.onclick = () => selectSound(b.dataset.sndslot, b.dataset.sndname);
-  });
-  box.querySelectorAll('button[data-snddel]').forEach(b => {
-    b.onclick = async () => {
-      if (!confirm('"' + b.dataset.snddel + '" 효과음을 삭제할까요?')) return;
-      try{
-        const r = await fetch('/api/sounds/del', {method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({name: b.dataset.snddel})});
-        const jj = await r.json().catch(()=>({}));
-        setText($('#sndMsg'), (r.ok && jj.ok) ? '삭제했습니다.' : ('삭제 실패: ' + (jj.error || r.status)));
-        sndSig = ''; loadSounds(); refresh();
-      }catch(e){ setText($('#sndMsg'), '요청 실패'); }
-    };
-  });
-}
-async function selectSound(slot, name){
-  try{
-    const r = await fetch('/api/sounds/select', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({slot, name})});
-    const j = await r.json().catch(()=>({}));
-    setText($('#sndMsg'), (r.ok && j.ok) ? ('선택을 저장했습니다 — ' + selText(j.selected || {})) : ('실패: ' + (j.error || r.status)));
-    sndSig = ''; loadSounds(); refresh();
-  }catch(e){ setText($('#sndMsg'), '요청 실패'); }
-}
-document.querySelectorAll('button[data-snd-default]').forEach(b => {
-  b.onclick = () => selectSound(b.dataset.sndDefault, 'default');
-});
-$('#sndFile').onchange = async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  if (f.size > 2 * 1024 * 1024){ setText($('#sndMsg'), '파일이 너무 큽니다 (최대 2MB)'); e.target.value=''; return; }
-  setText($('#sndMsg'), '올리는 중… (' + Math.round(f.size / 1024) + 'KB)');
-  try{
-    const r = await fetch('/api/sounds/upload', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:f});
-    const j = await r.json().catch(()=>({}));
-    if (r.ok && j.ok) setText($('#sndMsg'), '저장 완료: ' + j.name + ' — 아래에서 [알람]·[딩동]·[호출]을 눌러 고르세요.');
-    else setText($('#sndMsg'), '실패: ' + (j.error || ('HTTP ' + r.status)));
-  }catch(err){ setText($('#sndMsg'), '업로드 실패 (연결 확인)'); }
-  e.target.value = '';
-  sndSig = ''; loadSounds();
-};
-
-/* ---------- 블랙박스 아카이브 ---------- */
-let arcSel = '';
-async function loadArchiveDates(){
-  try{
-    const r = await fetch('/api/archive/dates', {cache:'no-store'});
-    if (!r.ok) return;
-    renderArcDates(await r.json());
-  }catch(e){}
-}
-function renderArcDates(j){
-  const box = $('#arcDates');
-  box.innerHTML = '';
-  if (!j.ready){
-    box.innerHTML = '<div class="muted">SD카드가 인식되지 않아 아카이브가 꺼져 있습니다.</div>';
-    return;
-  }
-  const ds = j.dates || [];
-  if (!ds.length){
-    box.innerHTML = '<div class="muted">아직 쌓인 기록이 없습니다. 대화·시세 수신부터 쌓입니다.</div>';
-    return;
-  }
-  if (!arcSel || ds.indexOf(arcSel) < 0) arcSel = ds[0];
-  ds.forEach(d => {
-    const b = document.createElement('button');
-    b.className = 'mini' + (d === arcSel ? ' primary' : '');
-    b.textContent = d;
-    b.onclick = () => { arcSel = d; renderArcDates(j); arcOpen('chat'); };
-    box.appendChild(b);
-  });
-}
-async function arcOpen(kind){
-  if (!arcSel){ setText($('#arcMsg'), '날짜를 먼저 고르세요.'); return; }
-  const box = $('#arcBox');
-  box.style.display = 'block';
-  box.textContent = '불러오는 중…';
-  const url = '/api/archive/' + kind + '?date=' + encodeURIComponent(arcSel);
-  $('#arcDl').href = url + '&dl=1';
-  $('#arcDl').textContent = (kind === 'chat' ? '대화' : '단가') + ' 다운로드';
-  try{
-    const r = await fetch(url, {cache:'no-store'});
-    const t = await r.text();
-    if (!r.ok){
-      try { const j = JSON.parse(t); box.textContent = '없음: ' + (j.error || ('HTTP ' + r.status)); }
-      catch(e){ box.textContent = '실패: HTTP ' + r.status; }
-    } else {
-      box.textContent = t || '(비어 있음)';
-    }
-    $('#btnArcClose').style.display = '';
-  }catch(e){ box.textContent = '불러오지 못했습니다 (연결 확인)'; }
-}
-$('#btnArcChat').onclick = () => arcOpen('chat');
-$('#btnArcPrices').onclick = () => arcOpen('prices');
-$('#btnArcClose').onclick = () => { $('#arcBox').style.display = 'none'; $('#btnArcClose').style.display = 'none'; };
-
-
-/* ---------- PIN 암호화 백업 (Wi-Fi·API 키) ---------- */
-function pinOk(p){ return /^[A-Za-z0-9]{4,6}$/.test(p || ''); }
-function fmtWhen(epoch){
-  if (!epoch) return '';
-  const d = new Date((epoch + 9 * 3600) * 1000);
-  const p = n => String(n).padStart(2, '0');
-  return (d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' +
-          p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()));
-}
-async function loadSecretsState(){
-  try{
-    const r = await fetch('/api/secrets/status', {cache:'no-store'});
-    if (!r.ok) return;
-    const j = await r.json();
-    if (!j.on_sd){ setText($('#secState'), 'SD카드 없음'); return; }
-    setText($('#secState'), j.exists
-        ? ('백업 있음 · ' + fmtBytes(j.size) + ' · ' + fmtWhen(j.mtime))
-        : '백업 없음');
-    if (j.lock_sec > 0) setText($('#secMsg'), 'PIN을 여러 번 틀려 ' + j.lock_sec + '초 동안 잠겨 있습니다.');
-  }catch(e){}
-}
-async function secretsPost(url, okText){
-  const inp = $('#secPin');
-  const pin = (inp.value || '').trim();
-  if (!pinOk(pin)){ setText($('#secMsg'), 'PIN은 공백 없는 4~6자리 영문·숫자입니다.'); inp.focus(); return; }
-  const msg = $('#secMsg');
-  setText(msg, '처리 중…');
-  try{
-    const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({pin})});
-    const j = await r.json().catch(()=>({}));
-    inp.value = '';
-    if (r.ok && j.ok){
-      setText(msg, okText + (j.note ? ' ' + j.note : ''));
-    } else {
-      setText(msg, (j.error || ('실패: HTTP ' + r.status)) + (j.note ? ' — ' + j.note : ''));
-    }
-  }catch(e){
-    inp.value = '';
-    setText(msg, '요청 실패 (연결 확인)');
-  }
-  loadSecretsState();
-}
-$('#btnSecBackup').onclick = () => secretsPost('/api/secrets/backup', '암호화 백업을 저장했습니다.');
-$('#btnSecRestore').onclick = async () => {
-  if (!confirm('SD카드의 암호화 백업을 이 보드에 복원할까요? (Wi-Fi·API 키가 덮어써집니다)')) return;
-  await secretsPost('/api/secrets/restore', '복원했습니다.');
-};
-
-/* ---------- SD 이사 프로필 ---------- */
-async function loadProfileState(){
-  try{
-    const r = await fetch('/api/profile', {cache:'no-store'});
-    if (!r.ok) return;
-    const j = await r.json();
-    setText($('#profState'), j.exists ? '있음 (/sdcard/gonibot_profile.json)' : (j.on_sd ? '없음 (저장하면 생깁니다)' : 'SD카드 없음'));
-  }catch(e){}
-}
-$('#btnProfSave').onclick = async () => {
-  const ok = await postJson('/api/profile/save', $('#profOut'), 'SD카드에 현재 설정을 저장했습니다.');
-  if (ok){ loadProfileState();
-loadSecretsState(); refresh(); }
-};
-$('#btnProfLoad').onclick = async () => {
-  if (!confirm('SD카드의 설정을 이 보드에 적용할까요? (볼륨·자동 회전·화면 방향·효과음 선택)')) return;
-  const ok = await postJson('/api/profile/load', $('#profOut'), 'SD 설정을 적용했습니다.');
-  if (ok){ refresh(); }
-};
-
-$('#btnAlarmClearAll').onclick = async () => {
-  if (!confirm('설정된 알람·타이머를 모두 삭제할까요?')) return;
-  await alarmDelete({all:true}, '알람·타이머를 모두 삭제했습니다.');
-};
-
-refresh();
-loadMemos();
-loadMemories();
-loadVmemos();
-loadTtsCache();
-loadSounds();
-loadArchiveDates();
-loadProfileState();
-setInterval(() => { if (!uploading && !pollTimer) refresh(); }, 3000);
-setInterval(guarded(loadMemos), 5000);
-setInterval(guarded(loadMemories), 5000);
-setInterval(guarded(loadVmemos), 5000);
-setInterval(guarded(loadTtsCache), 15000);
-setInterval(guarded(loadSounds), 30000);
-setInterval(guarded(loadArchiveDates), 60000);
-setInterval(guarded(loadSecretsState), 30000);
+initBar();
+refresh().then(loadLogs);
+setInterval(poll,1000);
+setInterval(refresh,15000);
 </script>
 </body>
 </html>

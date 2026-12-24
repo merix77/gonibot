@@ -4,60 +4,56 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "esp_err.h"
+
 /*
- * v0.6.6 — 128GB SD카드 활용의 SD카드 쪽 보관/도우미
- *  - 모든 기능은 SD카드(/sdcard)가 마운트된 경우에만 동작한다.
- *    SD카드가 없거나 SPIFFS 폴백이면 sd_store_ready()가 false를 돌려주고,
- *    부르는 쪽(알람음·배경·로그)은 조용히 기존 동작을 그대로 쓴다.
- *  - 폴더: /sdcard/sounds (알람음·효과음 — v0.9.3 sound_pack) ·
- *          /sdcard/bg (wallpaper.bin 480x480 RGB565) · /sdcard/logs (gonibot.log)
- *  - v0.9.3: TTS 캐시는 main/tts_cache.c 로 옮겼다(/sdcard/tts).
+ * v2.0.0 — 128GB SD카드(FAT32, /sdcard) 저장소
+ *  - main.c가 부팅 때 sd_store_init()을 직접 부른다. (예전엔 voice_init()이 마운트했다)
+ *    Waveshare BSP bsp_sdcard_mount() 그대로 사용, CONFIG_BSP_SD_FORMAT_ON_MOUNT_FAIL=n 유지(자동 포맷 금지).
+ *  - 폴더: /sdcard/ambient (백색소음 *.wav) · /sdcard/sleep (YYYY-MM.csv) ·
+ *          /sdcard/briefing (today.wav + today.date) · /sdcard/config (settings.json) ·
+ *          /sdcard/logs (YYYY-MM-DD.log, 30일 자동 정리)
+ *  - 모든 큰 버퍼는 PSRAM(heap_caps_malloc), sd_log()는 뮤텍스로 한 줄씩 열고 바로 닫는다.
  */
 
-#define SD_SOUNDS_DIR  "/sdcard/sounds"
-#define SD_BG_DIR      "/sdcard/bg"
-#define SD_LOGS_DIR    "/sdcard/logs"
-#define SD_ALARM_WAV   SD_SOUNDS_DIR "/alarm.wav"
-#define SD_ALARM_TMP   SD_SOUNDS_DIR "/alarm.tmp"
-#define SD_BG_FILE     SD_BG_DIR "/wallpaper.bin"
-#define SD_BG_TMP      SD_BG_DIR "/wallpaper.tmp"
-#define SD_LOG_FILE    SD_LOGS_DIR "/gonibot.log"
-#define SD_LOG_OLD     SD_LOGS_DIR "/gonibot.log.1"
-
-#define SD_ALARM_MAX_BYTES (2 * 1024 * 1024) /* 커스텀 알람음 업로드 상한 2MB */
-#define SD_LOG_MAX_BYTES   (1024 * 1024)     /* 로그 파일 1MB 넘으면 .1로 로테이션 */
-#define SD_BG_W            480
-#define SD_BG_H            480
-#define SD_BG_BYTES        (SD_BG_W * SD_BG_H * 2) /* 460,800바이트 RGB565 */
-
-/* SD 마운트 뒤 한 번 부른다 (memo_store_init에서 SD 성공 시 호출). 폴더를 만들고 준비되면 true */
 void sd_store_init(void);
 bool sd_store_ready(void);
+const char *sd_store_error_name(void); /* 마운트 실패 esp_err_t 이름 ("" = 정상) */
+const char *sd_store_last_error(void);
+bool sd_store_usage(uint64_t *total_bytes, uint64_t *free_bytes, bool fresh);
 
-/* ---------- 4. 오프라인 자동 로그 (/sdcard/logs/gonibot.log) ---------- */
-/* 타임스탬프와 함께 한 줄을 이어 쓴다. 뮤텍스로 보호. SD 준비 전이면 아무것도 하지 않는다.
- * v0.9.7: 인자 순서는 sd_log("AI", "형식", ...) — 첫 인자 cat(분류)을 [AI] 처럼 붙인다.
- *  (v0.6.6~v0.9.6 구현은 cat을 형식 문자열로 먹어 분류만 찍고 내용을 잃었다) */
+/* 재귀 삭제 (아리 구데이터 정리용). 없으면 false */
+bool sd_path_exists(const char *path);
+bool sd_remove_tree(const char *path);
+
+/* ---------- 진단 로그: /sdcard/logs/YYYY-MM-DD.log ---------- */
+/* 태그: [BOOT] [WIFI] [CSI] [SLEEP] [BRIEF] [SD] [NTFY] */
 void sd_log(const char *cat, const char *fmt, ...);
+bool sd_log_today_path(char *out, size_t len);
 size_t sd_log_size(void);
-/* 파일 뒷부분 max_bytes만 PSRAM 버퍼로 읽어 돌려준다. 없으면 NULL. *out_len에 길이.
+/* 오늘 로그 뒷부분 max_bytes만 PSRAM 버퍼로 읽어 돌려준다 (NUL 종료). 없으면 NULL.
  * 반환 포인터는 heap_caps_free()로 해제한다. */
-char *sd_log_read_tail(size_t max_bytes, size_t *out_len);
-bool sd_log_clear(void);
+char *sd_log_read_tail_lines(int max_lines, size_t *out_len);
+bool sd_log_clear_today(void);
+int sd_log_cleanup_old(void); /* 30일 지난 *.log / *.log.1 삭제, 지운 개수 */
 
-/* ---------- 2. 커스텀 알람음 (/sdcard/sounds/alarm.wav) ---------- */
-bool sd_alarm_sound_exists(void);
-size_t sd_alarm_sound_size(void);
-const char *sd_alarm_sound_path(void);
-void sd_alarm_sound_remove(void);
-/* 업로드 받은 임시 파일(SD_ALARM_TMP)의 WAV 머리말을 검사하고 알람음으로 설치한다 */
-bool sd_wav_validate_file(const char *path, char *err, size_t errlen);
-bool sd_alarm_sound_install(void);
+/* ---------- 수면 기록 CSV: /sdcard/sleep/YYYY-MM.csv ---------- */
+bool sd_sleep_csv_append(const char *ym, const char *header_if_new, const char *line);
+bool sd_sleep_csv_clear_all(void);
+bool sd_sleep_csv_path(const char *ym, char *out, size_t len);
+bool sd_sleep_csv_exists(const char *ym);
 
-/* ---------- 3. 대기화면 배경 (/sdcard/bg/wallpaper.bin, NVS "bg_on") ---------- */
-bool sd_bg_exists(void);
-size_t sd_bg_size(void);
-bool sd_bg_on_get(void);
-bool sd_bg_on_set(bool on);
-bool sd_bg_install(void); /* wallpaper.tmp → wallpaper.bin */
-void sd_bg_remove(void);
+/* ---------- 아침 브리핑 로컬 캐시: /sdcard/briefing/today.wav ---------- */
+bool sd_brief_cache_save(const char *date, const uint8_t *data, size_t len);
+/* date가 NULL/""이거나 today.date와 같으면 today.wav를 PSRAM에 읽어 온다 */
+uint8_t *sd_brief_cache_load(const char *date, size_t *out_len);
+void sd_brief_cache_clear(void);
+
+/* ---------- 백색소음: /sdcard/ambient 폴더의 wav ---------- */
+int sd_ambient_list(char names[][48], int max);
+bool sd_ambient_valid_name(const char *name);
+bool sd_ambient_path(const char *name, char *out, size_t len);
+
+/* ---------- 설정 백업: /sdcard/config/settings.json ---------- */
+bool sd_settings_save(const char *json, size_t len);
+char *sd_settings_load(size_t *out_len);

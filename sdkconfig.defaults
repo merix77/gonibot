@@ -43,6 +43,8 @@ CONFIG_LV_USE_PERF_MONITOR=n
 
 # --- 앱 (Wi-Fi / 웹 / OTA) ---
 CONFIG_ESP_WIFI_ENABLED=y
+# v2.0.0: Wi-Fi CSI 모션·수면 감지 (esp_wifi_set_csi) — 이 옵션이 없으면 CSI API가 NOT_SUPPORTED
+CONFIG_ESP_WIFI_CSI_ENABLED=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 # v0.4.1: LVGL + ES8311/ES7210 + Wi-Fi + 상태·날씨 HTTPS 폴링이 동시에 뜨면 내부 RAM이 줄어
 # mbedTLS 핸드셰이크가 실패(날씨가 계속 "--")할 수 있다. mbedTLS 버퍼를 PSRAM에서 잡는다.
@@ -62,6 +64,8 @@ CONFIG_SPIFFS_MAX_PARTITIONS=3
 # 긴 파일 이름(LFN)을 켠다(choice FATFS_LONG_FILENAMES 에서 LFN_HEAP 선택 → FF_USE_LFN=3).
 # 기본값(FATFS_LFN_NONE)이면 이름이 8.3으로 잘려 파일을 찾지 못한다.
 CONFIG_FATFS_LFN_HEAP=y
+# SD카드 마운트 실패 시 자동 포맷 금지 (기존 카드 데이터 보호)
+CONFIG_BSP_SD_FORMAT_ON_MOUNT_FAIL=n
 
 # --- v0.4.6: 내부 SRAM·내부 DMA RAM 확보 (화면 전송 ESP_ERR_NO_MEM 257 대원) ---
 # 2KB가 넘는 일반 malloc은 PSRAM으로 보내 내부 SRAM을 비워 둔다.

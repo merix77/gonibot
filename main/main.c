@@ -1,20 +1,16 @@
 /*
- * 고니봇 v0.4.0 펌웨어 메인
- *  - 탁상시계 모드(184px 초대형 시계 + 날짜 + 공릉동 날씨 + 알림 배지, v0.4.12 작은 눈 제거)
- *    ↔ 큰 눈 모드 ↔ 알림 상세 화면
- *  - 마감·납품 알림: 비공개 Gist JSON을 5분마다 폴링(Wi-Fi 연결 직후 1회)
- *  - 화면 방향 0° / 90° / 180° / 270° (소프트웨어 회전 + 터치 좌표 변환, NVS 저장)
- *    + QMI8658 6축 가속도 자동 회전(기본 ON, NVS "auto_rot")
- *  - KST 시각(SNTP + NVS에 마지막 시각 저장)
- *  - 멀티 Wi-Fi 3슬롯(집·가게·핫스팟) / SoftAP 설정 모드
- *  - ES8311 스피커 + ES7210 마이크: 아침 브리핑 낭독, 음성메모(KEY3/화면/웹), "아리야" 호출어
- *  - 로컬 웹(표정·모드 테스트, 알림 상태·새로고침, 화면 방향·자동 회전, 볼륨·브리핑·음성메모,
- *    OpenAI 키 설정, .bin 업로드 OTA, GitHub 원클릭 OTA)
+ * 고니봇 v2.0.0 — 내 방 전용 클린 리빌드 펌웨어 메인
+ *  - 탁상시계(184px 초대형 시계 + 날짜 + 공릉동 날씨 + 모션 반응 바) 한 화면
+ *  - Wi-Fi CSI 모션·수면·기상 감지(csi_motion) + 아침 브리핑 1회 자동 낭독 + ntfy 알림(brief_player·ntfy_rx)
+ *  - 자동 회전(QMI8658), 집 Wi-Fi 3슬롯(NVS 보존), GitHub OTA, 고속 2탭 웹(gzip·ETag·/api/state)
+ *  - 아리(음성·LLM·STT·TTS·알람·타이머)와 부가 모듈은 제거됐다.
  */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "driver/gpio.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -26,31 +22,23 @@
 #include "bsp/esp-bsp.h"
 
 #include "app_config.h"
-#include "alarm.h"
 #include "autorot.h"
+#include "brief_player.h"
+#include "csi_motion.h"
 #include "deskclock.h"
-#include "eye.h"
-#include "memory_store.h"
+#include "ntfy_rx.h"
 #include "power.h"
-#include "profile_store.h"
-#include "archive_store.h"
 #include "sd_store.h"
 #include "screen_rot.h"
-#include "sound_pack.h"
-#include "tts_cache.h"
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
-#include "voice.h"
-#include "voice_memo.h"
 #include "weather.h"
 #include "web_server.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "gonibot";
 
-/* v0.9.5: 재부팅 원인 이름 — 부팅 직후 esp_reset_reason()을 시리얼 로그·SD 로그·/api/info에 남긴다.
- *  PANIC·TASK_WDT·INT_WDT·BROWNOUT 등이 보이면 크래시·워치독·전원인지 바로 구분된다. */
 const char *boot_reset_reason_name(esp_reset_reason_t r)
 {
     switch (r) {
@@ -84,44 +72,8 @@ const char *boot_reset_reason_name(esp_reset_reason_t r)
 }
 
 static bool s_was_connected = false;
-static uint32_t s_brief_hash = 0;
 
-/* 아침 브리핑(briefing_text/briefing_audio_url)이 새로 도착했는지 판별하는 FNV-1a 해시 */
-static uint32_t fnv1a_str(const char *str, uint32_t h)
-{
-    if (str == NULL) {
-        return h;
-    }
-    for (const unsigned char *p = (const unsigned char *)str; *p != '\0'; p++) {
-        h ^= (uint32_t)*p;
-        h *= 16777619u;
-    }
-    return h;
-}
-
-static void brief_hash_load(void)
-{
-    nvs_handle_t h;
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_u32(h, NVS_KEY_BRIEF_HASH, &s_brief_hash) != ESP_OK) {
-            s_brief_hash = 0;
-        }
-        nvs_close(h);
-    }
-}
-
-static void brief_hash_save(uint32_t v)
-{
-    s_brief_hash = v;
-    nvs_handle_t h;
-    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
-        if (nvs_set_u32(h, NVS_KEY_BRIEF_HASH, v) == ESP_OK) {
-            nvs_commit(h);
-        }
-        nvs_close(h);
-    }
-}
-
+/* ---------- 1초 타이머 (LVGL 태스크) ---------- */
 static void status_timer_cb(lv_timer_t *t)
 {
     (void)t;
@@ -136,14 +88,10 @@ static void status_timer_cb(lv_timer_t *t)
     ui_set_link(state);
     ui_set_ip(wifi_mgr_ip());
 
-    /* v0.4.2: Wi-Fi가 붙는 순간 SNTP를 다시 요청하고, 아직 시각을 못 맞췄으면 5초에 한 번씩
-       재시도한다. (예전에는 Wi-Fi 연결 전 첫 시도가 실패하면 lwIP 기본 간격인 1시간 뒤에나
-       다시 시도해서 시계가 `--:--`로 오래 남았다) */
     if (state == 2) {
         if (!s_was_connected) {
             s_was_connected = true;
             ESP_LOGI(TAG, "Wi-Fi 연결됨 → SNTP 시각 재요청");
-            /* v0.6.6: 오프라인 로그에 Wi-Fi 연결·IP를 남긴다 (상태가 바뀔 때만 — 매초 루프 아님) */
             sd_log("WIFI", "연결됨 SSID=%s IP=%s RSSI=%d", wifi_mgr_ssid(), wifi_mgr_ip(), wifi_mgr_rssi());
         }
         if (!timesync_valid()) {
@@ -154,43 +102,161 @@ static void status_timer_cb(lv_timer_t *t)
     }
 
     deskclock_tick();
+    ui_night_mode_tick(); /* 자동 야간(23~07시)·수면 밝기·부스트 만료 반영 */
+    timesync_save_throttled();
+}
 
-    /* v0.4.14: 아침 브리핑 낭독·음성 처리 중에는 KITT 스캐너를 더 밝고 빠르게 */
-    deskclock_set_lively(voice_is_active());
+/* ---------- 물리 버튼: +/KEY(GPIO18) · BOOT/-(GPIO0) 볼륨, PWR(GPIO16) 재생 중단 ---------- */
+typedef struct {
+    gpio_num_t pin;
+    const char *name;
+    int pressed_level;
+    bool is_pwr;
+    int stable;
+    int last;
+    TickType_t last_change;
+    TickType_t pressed_at;
+    bool long_fired;
+} btn_t;
 
-    /* 마감·납품 알림 스냅샷 → 시계 배지·알림 상세 갱신 (1초마다, 바뀐 것만 그림) */
-    static status_snapshot_t st; /* v0.4.4: 1.4KB 구조체를 LVGL 타이머 태스크 스택(8KB)에 올리지 않는다 */
-    status_client_get(&st);
-    ui_set_status(&st);
+static bool playback_active_now(void)
+{
+    const bp_state_t st = brief_player_state();
+    return ui_popup_active() || brief_player_is_busy() || st == BP_ALERT || st == BP_BRIEF || st == BP_DING;
+}
 
-    /* v0.4.0: 새 아침 브리핑이 도착하면 한 번만 자동으로 읽어 준다 (해시는 NVS에 저장)
-     * v0.4.15: 사용자 요청("자동으로읽지마 잠깨니까")으로 새 브리핑이 와도 스스로 소리 내지 않는다.
-     *          해시만 기록해 두고, 웹 [브리핑 듣기](voice_play_briefing)로 들을 때 읽는다. */
-    if (st.valid && (st.briefing_text[0] != '\0' || st.briefing_audio_url[0] != '\0')) {
-        uint32_t h = 2166136261u;
-        h = fnv1a_str(st.briefing_audio_url, h);
-        h = fnv1a_str(st.briefing_text, h);
-        if (h != s_brief_hash) {
-            ESP_LOGI(TAG, "새 아침 브리핑 도착 → 해시 기록%s", BRIEF_AUTOPLAY ? " 후 낭독" : " (자동 낭독 없음)");
-            brief_hash_save(h);
-#if BRIEF_AUTOPLAY
-            voice_play_briefing();
-#endif
+static void stop_playback_from_button(const char *src)
+{
+    if (!playback_active_now()) {
+        return; /* 재생 중인 알림·브리핑이 없으면 아무것도 안 한다 (백색소음은 유지) */
+    }
+    brief_player_abort();
+    ui_popup_dismiss();
+    sd_log("BOOT", "버튼 %s → 재생 중단·시계 복귀", src);
+    ESP_LOGI(TAG, "버튼 %s → 재생 중단·시계 복귀", src);
+}
+
+static void volume_step(int delta)
+{
+    if (playback_active_now()) {
+        stop_playback_from_button((delta > 0) ? "+/KEY" : "BOOT/-");
+        return;
+    }
+    int v = brief_player_volume_get() + delta;
+    if (v < 0) {
+        v = 0;
+    }
+    if (v > 100) {
+        v = 100;
+    }
+    brief_player_volume_set(v);
+    ui_show_volume_osd(v);
+    ESP_LOGI(TAG, "볼륨 %d%%", v);
+}
+
+static void key_task(void *arg)
+{
+    (void)arg;
+    btn_t btns[3] = {
+        {.pin = (gpio_num_t)BTN_VOL_PLUS_GPIO, .name = "+/KEY(GPIO18)", .pressed_level = 0, .is_pwr = false},
+        {.pin = (gpio_num_t)BTN_VOL_MINUS_GPIO, .name = "BOOT/-(GPIO0)", .pressed_level = 0, .is_pwr = false},
+        {.pin = (gpio_num_t)BTN_PWR_GPIO, .name = "PWR(GPIO16)", .pressed_level = 1, .is_pwr = true},
+    };
+    gpio_config_t io;
+    memset(&io, 0, sizeof(io));
+    io.pin_bit_mask = (1ULL << BTN_VOL_PLUS_GPIO) | (1ULL << BTN_VOL_MINUS_GPIO);
+    io.mode = GPIO_MODE_INPUT;
+    io.pull_up_en = GPIO_PULLUP_ENABLE;
+    io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    io.intr_type = GPIO_INTR_DISABLE;
+    if (gpio_config(&io) != ESP_OK) {
+        ESP_LOGW(TAG, "물리 볼륨 버튼 설정 실패");
+        vTaskDelete(NULL);
+        return;
+    }
+    gpio_config_t io_pwr;
+    memset(&io_pwr, 0, sizeof(io_pwr));
+    io_pwr.pin_bit_mask = (1ULL << BTN_PWR_GPIO);
+    io_pwr.mode = GPIO_MODE_INPUT;
+    io_pwr.pull_up_en = GPIO_PULLUP_DISABLE;
+    io_pwr.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    io_pwr.intr_type = GPIO_INTR_DISABLE;
+    if (gpio_config(&io_pwr) != ESP_OK) {
+        ESP_LOGW(TAG, "PWR 버튼 설정 실패 — AXP2101 PKEY 비트만 사용");
+        btns[2].pin = GPIO_NUM_NC;
+    }
+    power_pwr_short_press_clear();
+
+    TickType_t now = xTaskGetTickCount();
+    for (int i = 0; i < 3; i++) {
+        if (btns[i].pin == GPIO_NUM_NC) {
+            btns[i].stable = 0;
+            btns[i].last = 0;
+        } else {
+            btns[i].last = gpio_get_level(btns[i].pin) ? 1 : 0;
+            btns[i].stable = btns[i].last;
+        }
+        btns[i].last_change = now;
+        btns[i].pressed_at = now;
+    }
+    TickType_t pwr_last_action = 0;
+    uint32_t pwr_poll_cnt = 0;
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(BTN_POLL_MS));
+        now = xTaskGetTickCount();
+        for (int i = 0; i < 3; i++) {
+            btn_t *b = &btns[i];
+            if (b->pin == GPIO_NUM_NC) {
+                continue;
+            }
+            const int lvl = gpio_get_level(b->pin) ? 1 : 0;
+            if (lvl != b->last) {
+                b->last = lvl;
+                b->last_change = now;
+            } else if (lvl != b->stable && (now - b->last_change) >= pdMS_TO_TICKS(BTN_DEBOUNCE_MS)) {
+                b->stable = lvl;
+                if (b->stable == b->pressed_level) {
+                    b->pressed_at = now;
+                    b->long_fired = false;
+                } else if (b->is_pwr) {
+                    const TickType_t held = now - b->pressed_at;
+                    if (!b->long_fired && held < pdMS_TO_TICKS(BTN_PWR_SHORT_MAX_MS)) {
+                        if (pwr_last_action == 0 || (now - pwr_last_action) >= pdMS_TO_TICKS(PWR_DEDUPE_MS)) {
+                            pwr_last_action = now;
+                            stop_playback_from_button("PWR");
+                        }
+                    }
+                } else if (!b->long_fired && (now - b->pressed_at) < pdMS_TO_TICKS(1000)) {
+                    volume_step((i == 0) ? BTN_VOL_STEP : -BTN_VOL_STEP);
+                }
+            }
+            /* +/KEY 길게(1초): 재생 중단 */
+            if (i == 0 && b->stable == b->pressed_level && !b->long_fired &&
+                (now - b->pressed_at) >= pdMS_TO_TICKS(1000)) {
+                b->long_fired = true;
+                stop_playback_from_button("+/KEY long");
+            }
+        }
+        if (++pwr_poll_cnt >= 15) { /* 약 300ms마다 AXP2101 PKEY short IRQ 확인 */
+            pwr_poll_cnt = 0;
+            if (power_pwr_short_press_take()) {
+                if (pwr_last_action == 0 || (now - pwr_last_action) >= pdMS_TO_TICKS(PWR_DEDUPE_MS)) {
+                    pwr_last_action = now;
+                    stop_playback_from_button("AXP2101 PKEY short");
+                }
+            }
         }
     }
-
-    timesync_save_throttled();
-    ui_night_mode_tick(); /* v0.9.7: 자동 야간 밝기 낮춤 — 23:00~07:00(시각 동기화 시에만) 18%, 아침 7시에 100% 복귀 */
 }
 
 void app_main(void)
 {
     const esp_reset_reason_t rr = esp_reset_reason();
     ESP_LOGI(TAG, "================================");
-    ESP_LOGI(TAG, " 고니봇 펌웨어 v%s", FW_VERSION);
+    ESP_LOGI(TAG, " 고니봇 펌웨어 v%s (v2.0.0 내 방 전용 클린 리빌드)", FW_VERSION);
     ESP_LOGI(TAG, " 보드: Waveshare ESP32-S3-Touch-AMOLED-2.16 (480x480)");
-    ESP_LOGI(TAG, " 모드: 탁상시계+큰 눈+알림 상세, 자동 회전, 스피커/마이크, 음성메모, Wi-Fi 3슬롯");
-    ESP_LOGI(TAG, " 리셋 원인: %s (%d) — 직전이 PANIC/WDT이면 크래시 재부팅", boot_reset_reason_name(rr), (int)rr);
+    ESP_LOGI(TAG, " 기능: 탁상시계 · Wi-Fi CSI 모션/수면/기상 · 아침 브리핑 · ntfy 알림 · 2탭 고속 웹");
+    ESP_LOGI(TAG, " 리셋 원인: %s (%d)", boot_reset_reason_name(rr), (int)rr);
     ESP_LOGI(TAG, "================================");
 
     esp_err_t ret = nvs_flash_init();
@@ -202,17 +268,10 @@ void app_main(void)
 
     /* 전원을 뽑았다 꽂아도 대략 맞는 시각에서 시작 (이후 SNTP가 정확히 맞춤) */
     timesync_restore();
-    brief_hash_load();
-    /* v0.6.5: 보드 자체 알람·타이머 저장분(NVS "alarms") 불러오기 */
-    alarm_init();
-
     power_init();
 
     lv_display_t *disp = bsp_display_start();
-    /* BSP의 bsp_display_lock()은 esp_err_t(0=성공)를 bool로 선언해 성공이 false로 보인다.
-       ui_lock()은 0=성공으로 판정한다. (portMAX_DELAY라 실패하지 않는다) */
-    if (ui_lock(UINT32_MAX)) {
-        /* 화면 방향(저장값) 복원 + flush/터치 래퍼 설치 → 그 다음 UI 생성 */
+    if (disp != NULL && ui_lock(UINT32_MAX)) {
         screen_rot_init(disp);
         ui_init();
         lv_timer_create(status_timer_cb, 1000, NULL);
@@ -221,32 +280,25 @@ void app_main(void)
         ESP_LOGE(TAG, "LVGL 락 획득 실패 — 화면 초기화를 건너뜁니다");
     }
 
+    /* v2.0.0: 예전엔 voice_init()이 마운트한 SD카드를 main.c가 직접 마운트한다.
+     *  wifi_mgr·csi·brief 가 부팅 직후부터 [WIFI]/[BOOT] 로그를 SD에 남길 수 있게 먼저 준비한다. */
+    sd_store_init();
+    sd_log("BOOT", "v%s 부팅 reset=%s(%d) free_int=%uKB psram=%uKB sd=%s", FW_VERSION, boot_reset_reason_name(rr),
+           (int)rr, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), sd_store_ready() ? "ok" : "없음");
+
     wifi_mgr_start();
     timesync_start();
     weather_start();
     status_client_start();
     web_server_start();
 
-    /* v0.4.0: 음성(스피커/마이크·음성메모·호출어)과 QMI8658 자동 회전 */
-    voice_init();
-    /* v0.9.2: 아리 장기 기억 — voice_init()이 마운트한 SD카드(/sdcard) 우선, 없으면 SPIFFS 폴백에서 불러온다 */
-    mem_store_init();
-    ESP_LOGI(TAG, "아리 장기 기억 %d건 (%s)", mem_store_count(), mem_store_backend_name());
-    /* v0.9.3: SD 확장 모듈 폴더 준비 — 음성 메모·TTS 캐시·블랙박스·효과음 (SD 없으면 각자 조용히 비활성) */
-    vm_init();
-    tts_cache_init();
-    archive_init();
-    snd_init();
-    ESP_LOGI(TAG, "SD 확장: 음성메모 %s · TTS캐시 %s · 아카이브 %s · 효과음 %d개", vm_ready() ? "준비" : "없음",
-             tts_cache_ready() ? "준비" : "없음", archive_ready() ? "준비" : "없음", snd_count());
-    /* v0.9.3: SD 이사 프로필 — 프로필이 없으면 지금 설정으로 만들고, 새 보드면 SD 설정을 적용한다.
-     *  (기억·음성메모·블랙박스·효과음·TTS 캐시는 파일이라 SD를 옮기면 그대로 복원된다) */
-    profile_boot_sync();
+    csi_motion_init();
+    brief_player_init();
+    ntfy_rx_init();
     autorot_start();
+    xTaskCreate(key_task, "keys", 4096, NULL, 2, NULL);
 
-    /* v0.6.6: SD카드에 저장된 탁상시계 배경 이미지가 있으면 적용 (없거나 꺼져 있으면 기존 검은 화면 그대로) */
-    ui_wallpaper_refresh();
     sd_log("BOOT", "준비 완료 v%s · 리셋 원인 %s(%d)", FW_VERSION, boot_reset_reason_name(rr), (int)rr);
-
     ESP_LOGI(TAG, "준비 완료 (v%s)", FW_VERSION);
 }

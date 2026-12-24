@@ -1,0 +1,79 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/*
+ * v2.0.0 — Wi-Fi CSI 모션·수면·기상 감지 (내 방 전용)
+ *  - ESP-IDF 기본 Wi-Fi CSI API(esp_wifi_set_csi_rx_cb / set_csi_config / set_csi)만 사용.
+ *  - 부캐리어 진폭이 기준선(느린 EMA)에서 얼마나 흔들리는지로 0~100 모션 점수를 만든다.
+ *  - 5분 단위 288칸(24시간) 타임라인, 밤 연속 저움직임 → sleep_at, 아침 3분 연속 움직임 → wake_at.
+ *  - 수면 점수(0~100) = 시간(40) + 뒤척임(30) + 중간 각성(20) + 규칙성(10).
+ *  - 옵션: #2 야간 화장실 무드등, #7 귀가 환영, #8 큰 움직임 부스트, 수면 요약 표시, 기상 브리핑.
+ *  - 내부 SRAM 스택(xTaskCreate) 태스크 — SD/NVS 쓰기를 이 태스크가 직접 하므로 PSRAM 스택 금지.
+ */
+
+typedef struct {
+    bool en;
+    int sens;          /* 민감도 10~100 */
+    bool active;       /* 지금 움직임 있음 (히스테리시스) */
+    int score;         /* 0~100 실시간 모션 점수 */
+    int peak;          /* 최근 피크 점수 (감쇠) */
+    uint32_t pps;      /* 초당 CSI 패킷 수 */
+    uint32_t pkts;     /* 누적 CSI 패킷 수 */
+    float base;        /* 기준선 (raw diff) */
+    float thr;         /* 임계값 (raw diff) */
+    int state;         /* 0 = 깨어 있음, 1 = 수면 중 */
+} csi_motion_info_t;
+
+typedef struct {
+    bool mood;         /* #2 야간 화장실 케어 주황빛 무드등 10% */
+    bool home;         /* #7 귀가 환영 모드 */
+    bool wake_boost;   /* #8 큰 움직임 피크 시 5초 30% */
+    bool show_summary; /* 기상 후 시계에 수면 요약 표시 */
+    bool brief_wake;   /* 기상 시 오늘 브리핑 1회 자동 낭독 */
+} csi_opts_t;
+
+typedef struct {
+    bool valid;
+    bool live;            /* true = 수면 중 실시간 추정 */
+    char date[12];        /* 기상 날짜 YYYY-MM-DD */
+    char sleep_at[8];     /* "HH:MM" */
+    char wake_at[8];      /* "HH:MM" */
+    int sleep_min;
+    int toss_cnt;
+    int awake_cnt;
+    char awake_times[3][8]; /* 중간 각성 시각 최대 3개 */
+    int score;
+    int p_time;
+    int p_toss;
+    int p_awake;
+    int p_reg;
+} sleep_report_t;
+
+typedef struct {
+    char date[12];
+    char sleep_at[8];
+    char wake_at[8];
+    int sleep_min;
+    int toss_cnt;
+    int awake_cnt;
+    int score;
+} sleep_day_t;
+
+void csi_motion_init(void);
+void csi_motion_get(csi_motion_info_t *out);
+/* LVGL 타이머에서 100~200ms마다 읽어 모션 바에 표시 */
+void csi_motion_peek(int *score, bool *active);
+
+bool csi_motion_set_enabled(bool en);
+bool csi_motion_set_sens(int sens);
+csi_opts_t csi_motion_get_opts(void);
+bool csi_motion_set_opt(unsigned bit, bool on);
+
+/* 오늘 5분 단위 타임라인 288칸 (0~100 평균 점수) */
+void csi_motion_timeline(uint8_t out[288]);
+void csi_motion_sleep_report(sleep_report_t *out);
+int csi_motion_week(sleep_day_t *out, int max);
+void csi_motion_sleep_clear(void);
+bool csi_motion_sleeping(void);

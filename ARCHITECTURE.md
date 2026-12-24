@@ -1,5 +1,27 @@
 # 고니봇 (GoniBot) 아키텍처 & 모듈 지도
 
+## v2.0.0 현재 구조 (내 방 전용 클린 리빌드 — 2026-12-24)
+
+| 모듈 | 역할 |
+|---|---|
+| `main.c` | 부팅 순서: NVS → `timesync_restore` → `power_init` → LVGL/`ui_init` → `sd_store_init`(SD 마운트·[BOOT] 로그) → `wifi_mgr`/`timesync`/`weather`/`status_client`/`web_server` → `csi_motion`/`brief_player`/`ntfy_rx` → `autorot` → `key_task`(물리 버튼). 1초 LVGL 타이머(`status_timer_cb`: 배터리·Wi-Fi·IP·시계·야간/수면 밝기). |
+| `ui.c/.h` | 탁상시계 한 화면 + 오버레이(알림 팝업 30초·주황빛 무드등·볼륨 OSD). 밝기: 평소 `br_day`(100%) · 자동 야간 23~07시 18%(`night_mode`) · 수면 중 `br_sleep`(5%) · 무드등 10% · 부스트·팝업 최소 30%. 다른 태스크 요청은 뮤텍스·플래그 → 100ms LVGL 타이머가 반영. 터치 → `brief_player_abort()`(알림·브리핑 재생 중일 때만). |
+| `deskclock.c/.h` | 184px 시계(`clock184`)·날짜(`date24`)·공릉동 날씨(`weather22`)·하단 IP(`hint16`)·**14칸 모션 반응 바**(y 80, x 33, 414×10, 예전 KITT 자리). `deskclock_set_motion(score, active)`. |
+| `csi_motion.c/.h` | Wi-Fi CSI 모션·수면·기상. 내부 SRAM 스택 태스크 `csi`(6144B). 콜백은 부캐리어 진폭 |z|+|i| 기준선 EMA와의 차이만 누적. 200ms 틱: 점수 0~100·히스테리시스 active(35/24)·pps. UDP 핑(게이트웨이:55055, 50ms)으로 CSI 유도. 5분×288 타임라인, 밤 15분 조용 → sleep_at, 아침 3분 움직임 → wake_at, 점수=시간40+뒤척임30+각성20+규칙성10, CSV `/sdcard/sleep/YYYY-MM.csv`, 옵션 `v2opt`(무드등·귀가 환영·부스트·요약·기상 브리핑). NVS `csi_en`·`csi_sens`·`v2opt`. |
+| `brief_player.c/.h` | ES8311 스피커·볼륨(`vol`)·EQ(`spk_eq`)·소프트 게인·딩동·WAV 재생·HTTPS PSRAM 다운로드(2.5MB)·SD 스트리밍. 내부 SRAM 스택 태스크 `bpaudio`(16384B). 우선순위 딩동 > 알림(3회) > 브리핑 > 백색소음(`/sdcard/ambient/*.wav` 반복·30초 페이드아웃). 기상 브리핑: `briefing_date`==오늘 일 때만, 하루 1회(NVS `brief_play`), `/sdcard/briefing/today.wav` 캐시. |
+| `ntfy_rx.c/.h` | `https://ntfy.sh/<topic>/json?since=latest` SSE 스트림 수신, 내부 SRAM 스택 태스크 `ntfy`(10240B). `message` JSON `{title,text,audio_url}` 또는 최상위 `audio_url` → PSRAM 1회 다운로드 → `brief_player_play_alert`. `since=latest`+`last_id`+연결 시각 필터. |
+| `sd_store.c/.h` | `bsp_sdcard_mount()` 마운트, `/sdcard/{ambient,sleep,briefing,config,logs}`. 일별 로그 `YYYY-MM-DD.log` 30일 정리·2MB 로테이션, 수면 CSV, 브리핑 캐시, 설정 백업, 재귀 삭제. |
+| `status_client.c/.h` | Gist `gonibot-status.json` 5분 폴링: `sales_missing`·`deliveries`·`briefing_text`·`briefing_audio_url`·`briefing_date`·`ntfy_topic`. PSRAM 요청 버퍼·PSRAM 스택 태스크 `status`(12288B). |
+| `web_server.c` | 정적 `index.html`(+`.gz`) gzip·ETag·304. GET `/api/state`(전체, `?mv=1` 경량), `/api/logs`(최근 100줄·`?dl=1`), `/api/sleep/csv`(`?dl=1`), `/api/scan`. POST `/api/cfg` `/api/briefing/play` `/api/ambient/toggle` `/api/alert/stop` `/api/sleep/clear` `/api/settings/backup` `/api/ari/cleanup` `/api/wifi/slot`(+delete/connect) `/api/ota` `/api/ota/github` `/api/reboot` `/api/status/refresh`. 핸들러 26개, `max_uri_handlers 32`, keep-alive·lru_purge. |
+| 유지 모듈 | `wifi_mgr`(3슬롯·`WIFI_PS_NONE`), `autorot`·`qmi8658`·`screen_rot`(48KB DMA), `ota_github`, `timesync`, `weather`, `power`, 폰트 5종. |
+| 삭제 (v2.0.0) | `ai_engine` `alarm` `alerts` `archive_store` `audio` `closing` `eye` `memo_store` `memory_store` `mic_gauge` `oai_key` `profile_store` `secrets_store` `sound_pack` `tts_cache` `voice` `voice_memo`. |
+
+**NVS(`"gonibot"`)**: 보존 `ssid` `pass` `s0~s2_ssid/pass` `epoch` `st_url` `rot` `rot_swap` `auto_rot2` `vol` `spk_eq` `brief_hash` `night_mode` `ntfy_topic` · v2 `csi_en` `csi_sens` `v2opt` `br_day` `br_sleep` `brief_play` · 아리 정리 삭제 15개 `oai_key` `hotword` `alarms` `bg_on` `eye_theme` `tts_model` `tts_voice` `llm_prov` `gem_key` `groq_key` `tavily_key` `llm_model` `chk_date` `chk_bits` `prof_ok`. `nvs_erase_all()` 호출 금지.
+
+> 아래는 v0.1.0~v0.9.14 이력입니다 (삭제된 모듈 설명 포함).
+
+---
+
 > **하드웨어**: Waveshare `ESP32-S3-Touch-AMOLED-2.16` (480×480 CO5300 QSPI AMOLED · CST9220 터치 · QMI8658 IMU · ES8311 스피커 · ES7210 듀얼 마이크 · AXP2101 PMU)
 > **목적**: 수정·보완할 부분이 생겼을 때 코드 전체를 훑지 않고 **해당 모듈 1~2개만 바로 열어 수정**하기 위한 지도입니다.
 
