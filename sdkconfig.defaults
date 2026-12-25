@@ -60,6 +60,9 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # v2.0.1: 자동 롤백 — OTA 후 새 펌웨어가 부트루프에 빠지면 부트로더가 이전 정상 버전으로 되돌린다.
 #          앱은 main.c status_timer_cb 에서 15초 안정 구동 후 esp_ota_mark_app_valid_cancel_rollback() 1회 호출.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# v2.0.2: 이벤트 루프(sys_evt) 태스크 스택 — 기본 2304B. Wi-Fi IP_EVENT_STA_GOT_IP 쪽 event_handler 가
+#          도는 곳이라 여유를 둔다 (sd_log 는 event_handler 에서 금지 — wifi_mgr.c wifi_ps_off(log_sd=false) → wifi_mgr_task).
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 CONFIG_LWIP_MAX_SOCKETS=16
 # SNTP 서버 3개(pool.ntp.org / time.google.com / kr.pool.ntp.org)
 CONFIG_LWIP_SNTP_MAX_SERVERS=3

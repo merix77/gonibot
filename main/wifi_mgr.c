@@ -62,18 +62,55 @@ static bool s_mdns_started = false; /* v0.6.3: http://gonibot.local mDNS */
  *  ESP-IDF 기본값 WIFI_PS_MIN_MODEM 은 DTIM 주기마다 모뎀을 재워 그사이 도착한 TCP 패킷과
  *  mDNS 질의를 놓친다 → gonibot.local ERR_CONNECTION_ABORTED · 안드로이드 크롬 흰 화면 멈춤 ·
  *  .bin OTA 업로드 끊김. esp_wifi_start() 직후 · APSTA 모드 전환 직후 · IP 획득 때마다 다시
- *  걸고 반환값을 ESP_LOG와 SD 로그 [WIFI]에 남긴다(실패해도 부팅을 막지 않는다). */
-static esp_err_t wifi_ps_off(const char *when)
+ *  걸고 반환값을 ESP_LOG와 SD 로그 [WIFI]에 남긴다(실패해도 부팅을 막지 않는다).
+ *
+ * v2.0.2: IP_EVENT_STA_GOT_IP 도착은 event_handler = 이벤트 루프(sys_evt) 태스크 안에서 돈다.
+ *  sys_evt 스택은 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE(기본 2304B)뿐인데 sd_log() 는
+ *  msg[200]+ts[32]+line[288]+path[64]+path_old[72]+struct stat(~750B) 에 fopen/fwrite/fclose →
+ *  VFS·FATFS·SDMMC 까지 타므로 순식간에 스택을 넘쳐 GOT_IP 순간 PANIC(4) (v2.0.1 집 Wi-Fi
+ *  연결 시 부트루프의 직접 원인). 그래서 log_sd=false 로 부름 받은 쪽은 sd_log 를 부르지 않고
+ *  결과만 남깨 두고, wifi_mgr_task 가 깨어나면 wifi_ps_log_flush() 가 SD 로그를 대신 남긴다. */
+static volatile bool s_ps_log_pending = false;
+static volatile int s_ps_log_err = 0; /* esp_err_t */
+static char s_ps_log_when[16] = "";
+
+static esp_err_t wifi_ps_off(const char *when, bool log_sd)
 {
     const esp_err_t err = esp_wifi_set_ps(WIFI_PS_NONE);
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "Wi-Fi 절전 해제 WIFI_PS_NONE (%s)", when);
-        sd_log("WIFI", "절전 해제 WIFI_PS_NONE (%s)", when);
     } else {
         ESP_LOGW(TAG, "Wi-Fi 절전 해제 실패: %s (%s)", esp_err_to_name(err), when);
-        sd_log("WIFI", "절전 해제 실패 %s (%d) (%s)", esp_err_to_name(err), (int)err, when);
+    }
+    if (log_sd) {
+        if (err == ESP_OK) {
+            sd_log("WIFI", "절전 해제 WIFI_PS_NONE (%s)", when);
+        } else {
+            sd_log("WIFI", "절전 해제 실패 %s (%d) (%s)", esp_err_to_name(err), (int)err, when);
+        }
+    } else {
+        snprintf(s_ps_log_when, sizeof(s_ps_log_when), "%s", (when != NULL) ? when : "");
+        s_ps_log_err = (int)err;
+        s_ps_log_pending = true;
     }
     return err;
+}
+
+/* wifi_mgr_task(6144B 스택) 컨텍스트에서만 부른다 — sys_evt 에서 미뤄 둔 SD 로그를 대신 남긴다 */
+static void wifi_ps_log_flush(void)
+{
+    if (!s_ps_log_pending) {
+        return;
+    }
+    s_ps_log_pending = false;
+    const int err = s_ps_log_err;
+    char when[16];
+    snprintf(when, sizeof(when), "%s", s_ps_log_when);
+    if (err == 0) {
+        sd_log("WIFI", "절전 해제 WIFI_PS_NONE (%s)", when);
+    } else {
+        sd_log("WIFI", "절전 해제 실패 %s (%d) (%s)", esp_err_to_name((esp_err_t)err), err, when);
+    }
 }
 /* ==== WIFI_PS_PURE_END ==== */
 
@@ -341,7 +378,7 @@ static void start_setup_ap(void)
         ESP_LOGE(TAG, "설정 모드 AP 시작 실패: %s", esp_err_to_name(err));
         return;
     }
-    wifi_ps_off("APSTA"); /* v0.9.10: STA→APSTA 모드 전환 뒤에도 절전 해제 유지 */
+    wifi_ps_off("APSTA", true); /* v0.9.10: STA→APSTA 모드 전환 뒤에도 절전 해제 유지 (wifi_mgr_task 컨텍스트라 SD 로그 가능) */
     s_ap_started = true;
     s_state = WIFI_MGR_SETUP;
     ESP_LOGW(TAG, "설정 모드: AP '%s' (비밀번호 %s) → http://%s", AP_SSID, AP_PASSWORD, AP_IP);
@@ -376,7 +413,9 @@ static void event_handler(void *arg, esp_event_base_t base, int32_t id, void *da
             s_rssi = ap.rssi;
         }
         ESP_LOGI(TAG, "Wi-Fi 연결됨: %s (%s, %d dBm)", wifi_mgr_ssid(), s_ip, s_rssi);
-        wifi_ps_off("GOT_IP"); /* v0.9.10: 끊겼다 다시 붙을 때도 절전 해제 유지 (mDNS 광고는 mdns 컴포넌트가 이 이벤트로 다시 한다) */
+        /* v2.0.2: 여기는 sys_evt 태스크(기본 2304B 스택)다. sd_log() 를 부르면 스택 오버플로 PANIC(4).
+         *  log_sd=false 로 두면 wifi_mgr_task 가 깨워질 때 wifi_ps_log_flush() 가 SD 로그를 남긴다. */
+        wifi_ps_off("GOT_IP", false); /* v0.9.10: 끊겼다 다시 붙을 때도 절전 해제 유지 (mDNS 광고는 mdns 컴포넌트가 이 이벤트로 다시 한다) */
         if (s_result_sem != NULL) {
             xSemaphoreGive(s_result_sem);
         }
@@ -464,8 +503,11 @@ static void wifi_mgr_task(void *arg)
     vTaskDelay(pdMS_TO_TICKS(300));
 
     while (true) {
+        /* v2.0.2: sys_evt 에서 미뤄 둔 Wi-Fi 절전 해제 SD 로그를 이 태스크(6144B 스택)에서 남긴다 */
+        wifi_ps_log_flush();
         if (s_state == WIFI_MGR_CONNECTED) {
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            wifi_ps_log_flush();
             if (s_state == WIFI_MGR_CONNECTED) {
                 continue;
             }
@@ -517,7 +559,7 @@ void wifi_mgr_start(void)
     ESP_ERROR_CHECK(esp_wifi_start());
     s_wifi_started = true;
     s_state = WIFI_MGR_CONNECTING;
-    wifi_ps_off("start"); /* v0.9.10: esp_wifi_start() 직후 모뎀 절전 해제 */
+    wifi_ps_off("start", true); /* v0.9.10: esp_wifi_start() 직후 모뎀 절전 해제 (main 태스크 컨텍스트) */
 
     if (xTaskCreate(wifi_mgr_task, "wifi_mgr", 6144, NULL, 4, &s_mgr_task) != pdPASS) {
         ESP_LOGE(TAG, "Wi-Fi 관리 태스크 생성 실패");
