@@ -603,11 +603,23 @@ void status_client_start(void)
     memset(&s_snap, 0, sizeof(s_snap));
     ESP_LOGI(TAG, "상태 폴링 시작 (5분마다): %.80s", s_url);
 
-    /* v2.0.1: 내부 SRAM 스택 — ESP-IDF 에서 PSRAM 스택 태스크가 플래시 쓰기(NVS 등)를 하면 캐시 정지로
-     * 즉시 assert 패닉이다. 이 태스크는 지금 NVS 를 직접 쓰지 않지만(설정 저장은 웹 핸들러가 한다)
-     * WiFi 상태·시각·HTTP 경로가 늘어나도 안전하도록 PSRAM 스택(WithCaps)을 없애고 내부 SRAM 에 둔다. */
-    BaseType_t tr = xTaskCreate(status_task, "status", 12288, NULL, 3, &s_task);
+    /* v2.0.2: PSRAM 스택 — 내부 SRAM 12,288B 확보.
+     *  - 이 태스크는 Gist HTTPS GET + cJSON 파싱만 하며 NVS·SPI 플래시·SD 쓰기가 전혀 없다 (요청 버퍼 s_fbuf 도 PSRAM).
+     *    NVS 를 쓰는 status_client_set_ntfy_topic()·status_client_set_url() 은 웹 핸들러(httpd, 내부 SRAM 스택)가
+     *    호출하고, 이 태스크는 그 결과(s_snap·s_url)만 읽는다.
+     *  - ESP-IDF 에서 PSRAM 스택 태스크가 NVS/OTA 같은 SPI 플래시 연산을 직접 부르면 캐시 정지 assert 로 즉시
+     *    패닉이므로, 이 태스크 안에는 앞으로도 NVS·플래시 쓰기 호출을 넣지 않는다.
+     *  - ESP-IDF 는 다른 태스크가 플래시를 쓰는 동안 PSRAM 스택 태스크가 도는 다른 코어를 IPC 로 세우므로
+     *    평소의 NVS 저장(key_task·httpd)과는 공존할 수 있다 (weather 태스크와 같은 방식).
+     *  - PSRAM 할당 실패 시 내부 SRAM 스택으로 폴백한다. */
+    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(status_task, "status", 12288, NULL, 3, &s_task, tskNO_AFFINITY,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (tr != pdPASS) {
+        tr = xTaskCreate(status_task, "status", 12288, NULL, 3, &s_task);
+    }
     if (tr != pdPASS) {
         ESP_LOGE(TAG, "status 태스크 생성 실패");
+    } else {
+        ESP_LOGI(TAG, "status 태스크 시작 (스택 12288, PSRAM 우선 · 실패 시 내부 SRAM)");
     }
 }

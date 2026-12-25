@@ -1,4 +1,5 @@
-/* v2.0.1 — Wi-Fi CSI 모션·수면·기상 감지 (ESP-IDF 기본 CSI API, espectre 방식)
+/* v2.0.2 — Wi-Fi CSI 모션·수면·기상 감지 (ESP-IDF 기본 CSI API, espectre 방식)
+ *  - v2.0.2: CSI 태스크 스택을 PSRAM 으로 (NVS·플래시 쓰기 없음 확인; 실패 시 내부 SRAM 폴백).
  *  - v2.0.1: csi_rx_cb() 안의 float/fabsf 를 전부 걷어 내고 순수 int32 고정소수점(Q8, ×256)만 쓴다.
  *            Wi-Fi 드라이버 콜백에서 FPU 를 쓰면 Coprocessor/FPU 패닉으로 즉시 재부팅(부트루프)이 난다.
  *            float 변환은 CSI 태스크의 process_tick() 에서만 한다.
@@ -16,6 +17,7 @@
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_system.h"
@@ -1004,12 +1006,23 @@ void csi_motion_init(void)
     memset(&s_report, 0, sizeof(s_report));
     s_last_motion = (timesync_valid()) ? (int64_t)time(NULL) : 0;
     week_load_from_sd();
-    /* 내부 SRAM 스택 — SD 로그·NVS 쓰기를 이 태스크가 직접 한다 */
-    const BaseType_t tr = xTaskCreate(csi_task, "csi", 8192, NULL, 4, NULL);
+    /* v2.0.2: PSRAM 스택 — 내부 SRAM 8,192B 확보.
+     *  - csi_task 는 모션·수면 판정, SD 로그(sd_log)·수면 CSV 읽기/쓰기, UDP 유도 패킷, CSI 하드웨어 on/off 만 한다.
+     *    NVS 저장(csi_en·csi_sens·v2opt)은 웹 핸들러(httpd)가 부르는 csi_motion_set_enabled/sens/opt() 에서만
+     *    일어나고 이 태스크 안에서는 NVS·SPI 플래시 연산을 하지 않는다.
+     *    (SD 카드 FATFS 쓰기는 SDMMC 드라이버가 내부 DMA 버퍼로 처리하고 SPI 플래시 캐시를 건드리지 않는다)
+     *  - ESP-IDF 에서 PSRAM 스택 태스크가 NVS/OTA 같은 SPI 플래시 연산을 부르면 캐시 정지 assert 로 죽으므로
+     *    이 태스크 안에는 앞으로도 NVS·OTA·플래시 파일시스템 호출을 넣지 않는다.
+     *  - PSRAM 할당 실패 시 내부 SRAM 스택으로 폴백한다. */
+    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(csi_task, "csi", 8192, NULL, 4, NULL, tskNO_AFFINITY,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (tr != pdPASS) {
+        tr = xTaskCreate(csi_task, "csi", 8192, NULL, 4, NULL);
+    }
     if (tr != pdPASS) {
         ESP_LOGE(TAG, "CSI 태스크 생성 실패");
     } else {
-        ESP_LOGI(TAG, "CSI 모션 태스크 시작 (en=%d sens=%d opt=0x%lx) — CSI 하드웨어는 부팅 %d초 뒤 시작",
+        ESP_LOGI(TAG, "CSI 모션 태스크 시작 (en=%d sens=%d opt=0x%lx) — PSRAM 스택, CSI 하드웨어는 부팅 %d초 뒤 시작",
                  s_en ? 1 : 0, (int)s_sens, (unsigned long)s_opt, (int)(CSI_BOOT_DELAY_MS / 1000));
     }
 }

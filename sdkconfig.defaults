@@ -48,6 +48,9 @@ CONFIG_ESP_WIFI_CSI_ENABLED=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 # v0.4.1: LVGL + ES8311/ES7210 + Wi-Fi + 상태·날씨 HTTPS 폴링이 동시에 뜨면 내부 RAM이 줄어
 # mbedTLS 핸드셰이크가 실패(날씨가 계속 "--")할 수 있다. mbedTLS 버퍼를 PSRAM에서 잡는다.
+# v2.0.2 확인: MBEDTLS_MEM_ALLOC_MODE 선택지(INTERNAL/EXTERNAL/DEFAULT/CUSTOM) 중 EXTERNAL 하나만 켠다(충돌 없음).
+#   의존 조건 SPIRAM_USE_CAPS_ALLOC || SPIRAM_USE_MALLOC 은 아래 CONFIG_SPIRAM_USE_MALLOC=y 로 충족되며,
+#   ESP-IDF 5.5 esp_mem.c 의 esp_mbedtls_mem_calloc() 이 heap_caps_calloc(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT) 를 쓴다.
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
@@ -79,8 +82,12 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048
 # MALLOC_CAP_DMA|MALLOC_CAP_INTERNAL 전용 풀을 64KB 떼어 둔다.
 # 이 안에서 화면 내부 DMA 전송 버퍼 48,000B와 I2S DMA 버퍼 등이 나온다.
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
-# 날씨·알림 별링·자동 회전·KEY3·DNS 등 플래시(NVS/SPIFFS)를 쓰지 않는 태스크의
+# 날씨·자동 회전·v2.0.2 status·ntfy·csi 태스크처럼 SPI 플래시(NVS/OTA/SPIFFS) 쓰기를 하지 않는 태스크의
 # 스택을 PSRAM에 둘 수 있게 한다 (xTaskCreatePinnedToCoreWithCaps).
+#  - PSRAM 스택 태스크가 NVS/OTA 같은 플래시 연산을 직접 열면 spi_flash assert(캐시 정지)로 즉시 패닉이다.
+#  - 그래서 brief audio_task(16KB, brief_play NVS·SD 캐시), key_task(볼륨 NVS), wifi_mgr(슬롯 NVS),
+#    httpd(설정 NVS·/api/ota 플래시 쓰기), gh_ota(esp_https_ota) 는 내부 SRAM 스택을 유지한다.
+#  - SD 카드(FATFS·SDMMC) 읽기/쓰기는 SPI 플래시 캐시를 건드리지 않으므로 PSRAM 스택에서 써도 된다.
 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 # Wi-Fi 내부 버퍼 수 절약 (기본 10/32/32/6/32 → 6/16/16/6/16).
 # 대기 HTTPS 3개(날씨·알림·음성) + 웹서버 + 8KB 웹페이지 정도에는 충분하다.

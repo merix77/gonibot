@@ -1,7 +1,7 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.1 — 내 방 전용 클린 리빌드 부트루프 핫픽스 설정
+ * 고니봇 v2.0.2 — 내 방 전용 클린 리빌드 안정화 설정
  *  - 집(내 방)에서만 쓰는 탁상시계 + Wi-Fi CSI 모션·수면·기상 감지 + 아침 브리핑 1회 낭독 + ntfy 알림
  *  - 아리(음성비서·LLM·STT·TTS·알람·타이머)와 부가 모듈은 모두 제거했다.
  *
@@ -17,7 +17,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.1"
+#define FW_VERSION "2.0.2"
 #endif
 
 #define FW_NAME "고니봇"
@@ -146,7 +146,7 @@
 #define NTFY_SOURCE_NAME    "gonibot"
 #define NTFY_ALERT_REPEATS  3         /* 딩동 → WAV 기본 3회 반복 */
 #define NTFY_POPUP_MS       30000     /* 알림 팝업 30초 뒤 시계 자동 복귀 */
-#define NTFY_RX_STACK       10240     /* 내부 SRAM 스택 (TLS 여유) */
+#define NTFY_RX_STACK       10240     /* v2.0.2: PSRAM 스택 우선(TLS·SD 로그만, NVS/플래시 쓰기 없음) · 실패 시 내부 SRAM 폴백 */
 
 /* ---------- SD카드 경로 (128GB FAT32, /sdcard) ---------- */
 #define SD_ROOT             "/sdcard"

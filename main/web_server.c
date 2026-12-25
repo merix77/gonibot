@@ -335,6 +335,8 @@ static esp_err_t api_state_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "reset", boot_reset_reason_name(esp_reset_reason()));
     cJSON *heap = cJSON_AddObjectToObject(o, "heap");
     cJSON_AddNumberToObject(heap, "int_kb", heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+    /* v2.0.2: 내부 SRAM 최대 연속 블록 — TLS·HTTP 클라이언트 할당 여유를 함께 본다 */
+    cJSON_AddNumberToObject(heap, "int_max_kb", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024);
     cJSON_AddNumberToObject(heap, "psram_kb", heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
 
     /* 시각 */

@@ -1,8 +1,10 @@
 /*
- * 고니봇 v2.0.1 — 내 방 전용 클린 리빌드 펌웨어 메인 (v2.0.0 부트루프 핫픽스)
+ * 고니봇 v2.0.2 — 내 방 전용 클린 리빌드 펌웨어 메인 (안정화 빌드)
  *  - 탁상시계(184px 초대형 시계 + 날짜 + 공릉동 날씨 + 모션 반응 바) 한 화면
  *  - Wi-Fi CSI 모션·수면·기상 감지(csi_motion) + 아침 브리핑 1회 자동 낭독 + ntfy 알림(brief_player·ntfy_rx)
  *  - 자동 회전(QMI8658), 집 Wi-Fi 3슬롯(NVS 보존), GitHub OTA, 고속 2탭 웹(gzip·ETag·/api/state)
+ *  - v2.0.2: status·ntfy·csi 태스크 스택을 PSRAM 으로 (NVS/플래시 쓰기 없음 확인, 실패 시 내부 SRAM 폴백) — 내부 SRAM ~30KB 확보.
+ *            부팅·15초 유효 처리·지연 시작 로그에 내부 SRAM 여유/최대 연속 블록(free_int·int_max)을 남긴다.
  *  - v2.0.1: 자동 롤백(15초 안정 구동 후 esp_ota_mark_app_valid_cancel_rollback 1회) · CSI 15초 지연 시작 ·
  *            brief_player·ntfy_rx 는 Wi-Fi 연결 후 5초 뒤 지연 시작(부팅 피크 메모리 경합 완화)
  *  - 아리(음성·LLM·STT·TTS·알람·타이머)와 부가 모듈은 제거됐다.
@@ -91,10 +93,12 @@ static void status_timer_cb(lv_timer_t *t)
             s_app_valid_marked = true;
             const esp_err_t oe = esp_ota_mark_app_valid_cancel_rollback();
             const unsigned int_kb = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+            const unsigned int_max_kb = (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024);
             const unsigned ps_kb = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
-            ESP_LOGI(TAG, "OTA 앱 유효 처리 (자동 롤백 해제) %s · 내부 SRAM 여유 %uKB / PSRAM %uKB",
-                     esp_err_to_name(oe), int_kb, ps_kb);
-            sd_log("BOOT", "OTA 앱 유효 처리 %s (15초 안정) free_int=%uKB psram=%uKB", esp_err_to_name(oe), int_kb, ps_kb);
+            ESP_LOGI(TAG, "OTA 앱 유효 처리 (자동 롤백 해제) %s · 내부 SRAM 여유 %uKB (최대 블록 %uKB) / PSRAM %uKB",
+                     esp_err_to_name(oe), int_kb, int_max_kb, ps_kb);
+            sd_log("BOOT", "OTA 앱 유효 처리 %s (15초 안정) free_int=%uKB int_max=%uKB psram=%uKB", esp_err_to_name(oe), int_kb,
+                   int_max_kb, ps_kb);
         }
     }
 
@@ -271,7 +275,7 @@ static void key_task(void *arg)
 }
 
 /* ---------- Wi-Fi 연결 후 5초 지연 시작 (부팅 피크 메모리 경합 완화) ----------
- * v2.0.1: brief_player(16KB)·ntfy(10KB) 내부 SRAM 스택을 부팅 직후 한꺼번에 잡지 않는다.
+ * v2.0.1: brief_player(16KB 내부 SRAM)·ntfy(10KB, v2.0.2 PSRAM) 를 부팅 직후 한꺼번에 잡지 않는다.
  * Wi-Fi 가 붙고 5초 뒤(연결이 없으면 최대 20초 + 5초 뒤)에 시작한다. 그동안에도 웹 UI/
  * GoniBot-Setup AP(192.168.4.1) 는 httpd 가 app_main 에서 이미 띄웠으므로 바로 살아 있다. */
 static void deferred_start_task(void *arg)
@@ -283,14 +287,24 @@ static void deferred_start_task(void *arg)
         waited_ms += 500;
     }
     vTaskDelay(pdMS_TO_TICKS(5000));
-    ESP_LOGI(TAG, "지연 시작: brief_player·ntfy_rx (대기 %dms, 내부 SRAM 여유 %uKB / PSRAM %uKB)", waited_ms + 5000,
+    ESP_LOGI(TAG, "지연 시작: brief_player·ntfy_rx (대기 %dms, 내부 SRAM 여유 %uKB 최대 %uKB / PSRAM %uKB)", waited_ms + 5000,
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
-    sd_log("BOOT", "지연 시작 brief/ntfy (Wi-Fi %d · %dms 뒤) free_int=%uKB",
+    sd_log("BOOT", "지연 시작 brief/ntfy (Wi-Fi %d · %dms 뒤) free_int=%uKB int_max=%uKB",
            (wifi_mgr_state() == WIFI_MGR_CONNECTED) ? 1 : 0, waited_ms + 5000,
-           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+           (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     brief_player_init();
     ntfy_rx_init();
+    ESP_LOGI(TAG, "지연 시작 완료 — 내부 SRAM 여유 %uKB (최대 블록 %uKB) / PSRAM %uKB",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    sd_log("BOOT", "지연 시작 완료 free_int=%uKB int_max=%uKB psram=%uKB",
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+           (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024),
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
     vTaskDelete(NULL);
 }
 
@@ -298,7 +312,7 @@ void app_main(void)
 {
     const esp_reset_reason_t rr = esp_reset_reason();
     ESP_LOGI(TAG, "================================");
-    ESP_LOGI(TAG, " 고니봇 펌웨어 v%s (v2.0.1 부트루프 핫픽스)", FW_VERSION);
+    ESP_LOGI(TAG, " 고니봇 펌웨어 v%s (v2.0.2 안정화 — 내부 SRAM 확보 · 직접 .bin 업로드 · 상단 여백)", FW_VERSION);
     ESP_LOGI(TAG, " 보드: Waveshare ESP32-S3-Touch-AMOLED-2.16 (480x480)");
     ESP_LOGI(TAG, " 기능: 탁상시계 · Wi-Fi CSI 모션/수면/기상 · 아침 브리핑 · ntfy 알림 · 2탭 고속 웹");
     ESP_LOGI(TAG, " 리셋 원인: %s (%d)", boot_reset_reason_name(rr), (int)rr);
@@ -328,8 +342,9 @@ void app_main(void)
     /* v2.0.0: 예전엔 voice_init()이 마운트한 SD카드를 main.c가 직접 마운트한다.
      *  wifi_mgr·csi·brief 가 부팅 직후부터 [WIFI]/[BOOT] 로그를 SD에 남길 수 있게 먼저 준비한다. */
     sd_store_init();
-    sd_log("BOOT", "v%s 부팅 reset=%s(%d) free_int=%uKB psram=%uKB sd=%s", FW_VERSION, boot_reset_reason_name(rr),
+    sd_log("BOOT", "v%s 부팅 reset=%s(%d) free_int=%uKB int_max=%uKB psram=%uKB sd=%s", FW_VERSION, boot_reset_reason_name(rr),
            (int)rr, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+           (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024),
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), sd_store_ready() ? "ok" : "없음");
 
     wifi_mgr_start();
@@ -338,6 +353,8 @@ void app_main(void)
     status_client_start();
     web_server_start();
 
+    /* v2.0.2: status·ntfy·csi 태스크는 PSRAM 스택(실패 시 내부 SRAM 폴백) — 내부 SRAM 여유 확보.
+     *  brief audio_task(16KB)는 NVS 쓰기를 하므로 내부 SRAM 그대로. */
     csi_motion_init();
     /* v2.0.1: brief_player·ntfy_rx 는 Wi-Fi 연결 + 5초 뒤에 시작 (부팅 피크 SRAM 경합 완화) */
     if (xTaskCreate(deferred_start_task, "deferred", 4096, NULL, 2, NULL) != pdPASS) {
@@ -348,6 +365,7 @@ void app_main(void)
     autorot_start();
     xTaskCreate(key_task, "keys", 4096, NULL, 2, NULL);
 
-    sd_log("BOOT", "준비 완료 v%s · 리셋 원인 %s(%d) · main 스택 8192", FW_VERSION, boot_reset_reason_name(rr), (int)rr);
+    sd_log("BOOT", "준비 완료 v%s · 리셋 원인 %s(%d) · main 스택 8192 · free_int=%uKB", FW_VERSION, boot_reset_reason_name(rr), (int)rr,
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
     ESP_LOGI(TAG, "준비 완료 (v%s)", FW_VERSION);
 }

@@ -371,11 +371,21 @@ static void ntfy_task(void *arg)
 
 void ntfy_rx_init(void)
 {
-    const BaseType_t tr = xTaskCreate(ntfy_task, "ntfy", NTFY_RX_STACK, NULL, 4, NULL);
+    /* v2.0.2: PSRAM 스택 — 내부 SRAM 10,240B 확보.
+     *  - 이 태스크는 ntfy.sh HTTPS 구독·WAV 다운로드(PSRAM)·SD 로그(sd_log)만 한다. NVS·SPI 플래시 쓰기는 없다.
+     *    (SD 카드 FATFS 쓰기는 SDMMC 드라이버가 내부 DMA 버퍼로 처리하고 SPI 플래시 캐시를 건드리지 않는다)
+     *  - ESP-IDF 에서 PSRAM 스택 태스크가 NVS/OTA 같은 SPI 플래시 연산을 부르면 캐시 정지 assert 로 죽으므로,
+     *    이 태스크 안에는 앞으로도 NVS·OTA·플래시 파일시스템 호출을 넣지 않는다.
+     *  - PSRAM 할당 실패 시 내부 SRAM 스택으로 폴백한다. */
+    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(ntfy_task, "ntfy", NTFY_RX_STACK, NULL, 4, NULL, tskNO_AFFINITY,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (tr != pdPASS) {
+        tr = xTaskCreate(ntfy_task, "ntfy", NTFY_RX_STACK, NULL, 4, NULL);
+    }
     if (tr != pdPASS) {
         ESP_LOGE(TAG, "ntfy 태스크 생성 실패");
     } else {
-        ESP_LOGI(TAG, "ntfy 수신 태스크 시작 (스택 %d, since=latest)", NTFY_RX_STACK);
+        ESP_LOGI(TAG, "ntfy 수신 태스크 시작 (스택 %d, PSRAM 우선 · 실패 시 내부 SRAM, since=latest)", NTFY_RX_STACK);
     }
 }
 

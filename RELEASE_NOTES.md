@@ -1,3 +1,18 @@
+## 고니봇 v2.0.2 — 안정화 빌드 (내부 SRAM 확보 · .bin 직접 업로드 복원 · 상단 라벨 여백)
+
+- **내부 SRAM 부족 위험 해소**: v2.0.0 실기기에서 `내부RAM 33KB`가 관측됐고 v2.0.1은 `status` 태스크를 내부 SRAM(12,288B)으로 되돌려 지연 시작 후 여유가 ~21KB까지 줄 것으로 추정됐다(HTTPS/TLS `no memory` 위험). v2.0.2는 SPI 플래시 쓰기(NVS·OTA·SPIFFS)를 전혀 하지 않는 세 태스크의 스택을 PSRAM으로 옮겨 내부 SRAM 약 30KB를 확보한다 — PSRAM 할당 실패 시 기존 내부 SRAM 스택으로 폴백한다.
+  - `status`(12,288B, Gist HTTPS GET + cJSON 파싱만, 요청 버퍼도 PSRAM): v2.0.1에서 내부 SRAM으로 바꾼 것을 되돌려 PSRAM 스택(`xTaskCreatePinnedToCoreWithCaps MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT`).
+  - `ntfy`(10,240B, ntfy.sh HTTPS 구독·WAV 다운로드·SD 로그): PSRAM 스택. NVS·플래시 쓰기 없음(SD FATFS·SDMMC 쓰기는 SPI 플래시 캐시를 건드리지 않는다).
+  - `csi`(8,192B, CSI 모션·수면 판정·SD 로그/CSV): PSRAM 스택. NVS 저장(`csi_en`·`csi_sens`·`v2opt`)은 웹 핸들러(httpd)가 부르는 setter 에서만 일어난다.
+  - 내부 SRAM 유지: `brief` audio_task 16,384B(NVS `brief_play` 저장·브리핑 캐시 SD 쓰기), `key_task` 4,096B(볼륨 NVS), `wifi_mgr` 6,144B(슬롯 NVS), `httpd` 8,192B/`reboot` 2,048B(NVS·`/api/ota` 플래시 쓰기), `gh_ota` 10,240B(`esp_https_ota` 플래시 쓰기), `deferred` 4,096B(시작 후 삭제), `main` 8,192B(init 후 삭제). `weather` 8,192B·`autorot` 4,096B는 기존처럼 PSRAM.
+  - `sdkconfig.defaults` 확인: `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`(SPIRAM_USE_MALLOC 의존 충족, INTERNAL/DEFAULT/CUSTOM 선택 없음 → sdkconfig 충돌 없음) → mbedTLS calloc 이 `heap_caps_calloc(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)` 를 쓴다. `CONFIG_SPIRAM_USE_MALLOC=y`·`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048`·`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536`·`CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y` 그대로.
+  - 로그: 부팅·15초 유효 처리·지연 시작(전/후)에 `free_int`·`int_max`(내부 SRAM 최대 연속 블록)·`psram` 을 남긴다. `/api/state` `heap.int_max_kb` 추가(웹 기기 상태에 `(최대 …KB)` 표시).
+- **웹 `.bin` 직접 업로드 복원 (`main/web/index.html`)**: `화면 · 설정` 탭 「GitHub OTA 업데이트」 아래에 **`.bin 파일 골라서 직접 올리기 (gonibot-app.bin)`** 파일 선택 + **선택한 .bin 업로드** 버튼을 복원했다. 고른 파일은 업로드 전에 이름(`merged` 금지)·크기(100KB~7MB)·앱 서명(오프셋 0x20 `0xABCD5432`)을 검사해 `gonibot-merged.bin` 이나 다른 파일을 막고, `XMLHttpRequest POST /api/ota`(Content-Type: application/octet-stream)로 진행률 %·오류·완료 문구를 표시한다. 업로드 중에는 `/api/state` 폴링을 멈춘다(`uploading`). 외부 CDN 없음, 다크 OLED 2탭 디자인 유지. `index.html.gz` 재생성(raw 33,296B → 38,532B, gzip 10,400B → **12,199B**).
+- **상단 왼쪽 `SETUP`/`SD` 여백 보정 (`main/ui.c`)**: 480×480 둥근 AMOLED 모서리(반지름 ~80px)에 `SETUP` 첫 글자가 베젤에 잘리고 `SD` 와 바짝 붙던 것을 `s_lbl_link` (16,10)→**(40,24)**, `s_lbl_sd` (72,12)→**(104,26)** 으로 이동. `SETUP`(약 54px) 잉크 끝 ~94px → `SD` 시작 105px(간격 ~10px), 모서리 안 여유 ~13px. `OK`·`Wi-Fi ..` 모두 같은 자리라 안 겹친다.
+- **그대로 유지 (v2.0.1)**: 184px 시계, 자동 회전, NVS 3슬롯 보존, `csi_rx_cb()` 완전 Q8 정수화, `CSI_BOOT_DELAY_MS 15000`, `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` + 15초 안정 후 유효 처리, RTC 페일세이프, `CONNECTING` 문구, `nvs_erase_all()` 금지, 5분 Gist 폴링·기상 브리핑 1회·ntfy 알림·SD 5종.
+- **검증**: `scratch/gonibot-check/check.sh`(zig cc + LVGL 9.6.1 + IDF 스텁, 17소스 경고 0) + `v202_test.py` — PSRAM 스택 3태스크·폴백·내부 유지 태스크 계약, sdkconfig 확인, `/api/ota` 업로드 UI·merged 차단·gzip 무결성·핸들러/API 경로·NVS 키·상단 라벨 좌표·버전/문서.
+- **변경 파일**: `VERSION`, `sdkconfig.defaults`, `main/app_config.h`, `main/main.c`, `main/status_client.c`, `main/ntfy_rx.c`, `main/csi_motion.c`, `main/ui.c`, `main/web_server.c`, `main/web/index.html`(+`.gz`), `RELEASE_NOTES.md`, `docs/index.html`.
+
 ## 고니봇 v2.0.1 — 부트루프 긴급 핫픽스 (정수 CSI 콜백 · 자동 롤백 · 부팅 15초 안전창 · 태스크 스택 정리)
 
 - **원인**: v2.0.0(`251a89b`)은 Wi-Fi CSI 콜백 `csi_rx_cb()` 안에서 `float`·`fabsf()`·`0.004f`를 썼습니다. Wi-Fi가 붙고 첫 CSI 패킷이 들어오는 순간 Wi-Fi 드라이버 컨텍스트에서 FPU 패닉으로 즉시 재부팅(부트루프)하는 것이 최우선 원인입니다. 게다가 자동 롤백(`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`)이 꺼져 있어 이전 정상 버전으로 되돌아가지 못했습니다.

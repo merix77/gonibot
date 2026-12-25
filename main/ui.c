@@ -1,4 +1,5 @@
-/* v2.0.0 화면 UI — 탁상시계 한 화면 + 오버레이(알림 팝업 / 무드등 / 볼륨 OSD) */
+/* v2.0.0 화면 UI — 탁상시계 한 화면 + 오버레이(알림 팝업 / 무드등 / 볼륨 OSD)
+ *  - v2.0.2: 상단 왼쪽 link·SD 라벨을 둥근 AMOLED 모서리 안쪽(40,24)/(104,26)으로 이동. */
 #include "ui.h"
 
 #include <stdio.h>
@@ -589,18 +590,22 @@ void ui_init(void)
     lv_obj_set_pos(s_mood, 0, 0);
     lv_obj_set_hidden(s_mood, true);
 
-    /* 상단 상태줄: Wi-Fi / SD / 버전 / 배터리 */
+    /* 상단 상태줄: Wi-Fi / SD / 버전 / 배터리
+     * v2.0.2: 480×480 둥근 AMOLED 모서리(반지름 ~80px)에 왼쪽 위 글자가 안 잘리도록 안쪽·아래로 보정.
+     *  - link: (16,10) → (40,24). 잉크 왼쪽 위가 (40,27) 이라 모서리 원(80,80,r80) 안쪽 여유 ~13px.
+     *  - SD:   (72,12) → (104,26). SETUP(montserrat_16, 약 54px) 잉크 끝 ~94px → 간격 ~10px.
+     *  - OK(25px)·WIFI ..(32px) 도 같은 자리라 모든 state 에서 안 겹치고 안 잘린다. */
     s_lbl_link = lv_label_create(scr);
     lv_obj_set_style_text_font(s_lbl_link, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(s_lbl_link, lv_color_hex(0x8A8A8A), 0);
     lv_label_set_text(s_lbl_link, "...");
-    lv_obj_set_pos(s_lbl_link, 16, 10);
+    lv_obj_set_pos(s_lbl_link, 40, 24);
 
     s_lbl_sd = lv_label_create(scr);
     lv_obj_set_style_text_font(s_lbl_sd, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_sd, lv_color_hex(sd_store_ready() ? 0x4A9EFF : 0xFF4D4F), 0);
     lv_label_set_text(s_lbl_sd, "SD");
-    lv_obj_set_pos(s_lbl_sd, 72, 12);
+    lv_obj_set_pos(s_lbl_sd, 104, 26);
 
     s_lbl_ver = lv_label_create(scr);
     lv_obj_set_style_text_font(s_lbl_ver, &lv_font_montserrat_14, 0);

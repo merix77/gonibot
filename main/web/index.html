@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>고니봇 v2.0</title>
+<title>고니봇 v2.0.2</title>
 <style>
   :root{
     --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
@@ -87,6 +87,15 @@
   .btn-row.tri{grid-template-columns:1fr 1fr 1fr}
   .btn{border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:13px;font-weight:600;padding:10px 10px;border-radius:11px;cursor:pointer;text-align:center}
   .btn:active{opacity:.7}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .bar{height:8px;background:#1c2029;border:1px solid var(--line);border-radius:999px;overflow:hidden;margin:10px 0 6px}
+  .bar>i{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--amber),var(--ok));transition:width .2s}
+  .file{display:block;border:1px dashed #3a4150;border-radius:12px;padding:13px;text-align:center;color:var(--muted);font-size:13px;font-weight:600;cursor:pointer;margin-top:8px}
+  .file:hover{border-color:var(--ok);color:var(--text)}
+  #fwFile{display:none}
+  .hint.ok{color:var(--ok)}
+  .hint.bad{color:#ff7b7f}
+  .hint.amber{color:var(--amber)}
   .btn.pri{background:#12332f;border-color:#226158;color:var(--ok)}
   .btn.amber{background:#2d210b;border-color:#5e4212;color:var(--amber)}
   .btn.red{background:#2b1214;border-color:#632226;color:#ff7b7f}
@@ -108,7 +117,7 @@
     <div class="brand">
       <div class="dot" id="dot"></div>
       <div class="title">고니봇</div>
-      <div class="ver" id="ver">v2.0.0</div>
+      <div class="ver" id="ver">v2.0.2</div>
     </div>
     <div class="pill">
       <span>Wi-Fi <b id="hdrRssi">-</b></span>
@@ -307,7 +316,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t">아리 구데이터 정리 · 업데이트</div>
-        <div class="badge blue" id="otaBadge">최신 v2.0.0</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.2</div>
       </div>
       <div class="row">
         <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
@@ -321,6 +330,15 @@
         <button class="btn" onclick="reboot()">재부팅</button>
       </div>
       <div class="hint" id="otaMsg" style="text-align:left;padding-top:8px">-</div>
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid #1c2029">
+        <div class="row-l"><b>.bin 파일 직접 올리기 (Wi-Fi OTA)</b><span>gonibot-app.bin 전용 — gonibot-merged.bin은 USB 플래시용이라 올릴 수 없어요</span></div>
+        <label class="file" for="fwFile">.bin 파일 골라서 직접 올리기 (gonibot-app.bin)</label>
+        <input type="file" id="fwFile" accept=".bin">
+        <div class="hint" id="fwName" style="text-align:left;padding-top:6px">아직 고른 파일이 없습니다.</div>
+        <div class="bar"><i id="upBar"></i></div>
+        <button class="btn pri" id="btnFwUpload" style="width:100%" onclick="otaUploadFile()" disabled>선택한 .bin 업로드</button>
+        <div class="hint" id="upMsg" style="text-align:left;padding-top:6px">gonibot-merged.bin 이 아닌 gonibot-app.bin 을 고르세요. 업로드가 끝나면 자동 재부팅됩니다.</div>
+      </div>
     </div>
 
     <div class="card">
@@ -329,12 +347,12 @@
     </div>
   </div>
 
-  <div class="hint">고니봇 v2.0.0 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
+  <div class="hint">고니봇 v2.0.2 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
 <div class="toast" id="toast"></div>
 
 <script>
-let S=null, toastT=0;
+let S=null, toastT=0, uploading=false, fwSel=null;
 const $=id=>document.getElementById(id);
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2200)}
 async function api(path,opt){const r=await fetch(path,Object.assign({cache:'no-store'},opt||{}));return r.json()}
@@ -501,16 +519,16 @@ function renderFull(s){
   $('otaBadge').textContent='최신 v'+s.ver;
   const ot=s.ota||{};
   $('otaMsg').textContent='OTA: '+(ot.msg||'대기')+(ot.latest?(' · 최신 '+ot.latest):'');
-  $('sysInfo').textContent='리셋 '+(s.reset||'-')+' · 가동 '+fmtUptime(s.uptime_s)+' · 내부RAM '+s.heap.int_kb+'KB · PSRAM '+Math.round(s.heap.psram_kb/1024)+'MB'
+  $('sysInfo').textContent='리셋 '+(s.reset||'-')+' · 가동 '+fmtUptime(s.uptime_s)+' · 내부RAM '+s.heap.int_kb+'KB'+(s.heap.int_max_kb!=null?' (최대 '+s.heap.int_max_kb+'KB)':'')+' · PSRAM '+Math.round(s.heap.psram_kb/1024)+'MB'
     +' · 상태 Gist '+(s.status.valid?(s.status.updated||'OK'):'없음')+' · 미입력 '+(s.status.missing_total||0)+'건';
 }
 function esc(x){return String(x==null?'':x).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]))}
 function fmtUptime(s){s=s|0;const h=(s/3600)|0,m=((s%3600)/60)|0;return h>0?(h+'시간 '+m+'분'):(m+'분')}
 
-async function refresh(){try{const s=await api('/api/state');renderFull(s)}catch(e){}}
+async function refresh(){if(uploading)return;try{const s=await api('/api/state');renderFull(s)}catch(e){}}
 let mvBusy=false;
 async function poll(){
-  if(mvBusy||document.hidden)return;
+  if(uploading||mvBusy||document.hidden)return;
   mvBusy=true;
   try{
     const s=await api('/api/state?mv=1');
@@ -576,6 +594,49 @@ async function otaGithub(){
   const r=await post('/api/ota/github',{});toast(r.ok?'OTA 확인 시작':'OTA 시작 실패');setTimeout(refresh,2000);
 }
 async function reboot(){if(!confirm('고니봇을 재부팅할까요?'))return;await post('/api/reboot',{});toast('재부팅 중...')}
+
+/* ---- .bin 직접 업로드 (v2.0.2 복원) ----
+ * POST /api/ota (raw binary, Content-Length 필수) — web_server.c api_ota_post 와 맞물림.
+ * gonibot-merged.bin(0x0 부트로더~앱)이나 다른 파일을 올리면 안 되므로 이름·크기·앱 서명(오프셋 0x20, 0xABCD5432)을
+ * 고른 직후에 검사하고, 업로드 중에는 /api/state 폴링을 멈춘다. */
+function fmtSize(b){return b>=1048576?(b/1048576).toFixed(2)+'MB':Math.max(1,Math.round(b/1024))+'KB'}
+function setFwMsg(t,cls){const m=$('upMsg');m.textContent=t;m.className='hint'+(cls?' '+cls:'')}
+function otaPickReset(){fwSel=null;$('btnFwUpload').disabled=true;$('upBar').style.width='0%'}
+async function otaOnPick(e){
+  const f=e.target.files&&e.target.files[0];
+  if(!f){otaPickReset();$('fwName').textContent='아직 고른 파일이 없습니다.';return}
+  $('fwName').textContent='선택: '+f.name+' ('+fmtSize(f.size)+')';
+  otaPickReset();
+  if(f.name.toLowerCase().indexOf('merged')>=0){setFwMsg('불가: gonibot-merged.bin은 USB 전체 플래시용입니다. Wi-Fi 업로드는 gonibot-app.bin만 쓸 수 있어요.','bad');return}
+  if(f.size<100000||f.size>0x700000){setFwMsg('불가: 파일 크기 '+fmtSize(f.size)+' — gonibot-app.bin(약 3.8MB)이 맞는지 확인하세요.','bad');return}
+  let ok=false;
+  try{const h=new Uint8Array(await f.slice(0,36).arrayBuffer());const mg=(h[32]|(h[33]<<8)|(h[34]<<16)|(h[35]<<24))>>>0;ok=(mg===0xABCD5432)}catch(err){}
+  if(!ok){setFwMsg('불가: gonibot 앱 이미지(서명 0xABCD5432)가 아닙니다 — gonibot-app.bin을 고르세요 (merged.bin 금지).','bad');return}
+  fwSel=f;$('btnFwUpload').disabled=false;
+  setFwMsg('파일 확인됨 — 아래 업로드 버튼을 누르면 덮어씁니다. ('+fmtSize(f.size)+')','ok');
+}
+function otaUploadFile(){
+  const f=fwSel;
+  if(!f){toast('먼저 .bin 파일을 고르세요');return}
+  if(!confirm(f.name+' ('+fmtSize(f.size)+') 파일로 펌웨어를 덮어쓸까요?\n완료되면 자동으로 재부팅됩니다.'))return;
+  uploading=true;
+  $('btnFwUpload').disabled=true;$('fwFile').disabled=true;
+  $('upBar').style.width='2%';setFwMsg('업로드 시작…','');
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/ota');
+  xhr.setRequestHeader('Content-Type','application/octet-stream');
+  xhr.timeout=300000;
+  xhr.upload.onprogress=ev=>{if(ev.lengthComputable&&ev.total>0){const pct=Math.max(1,Math.round(ev.loaded/ev.total*100));$('upBar').style.width=pct+'%';setFwMsg('업로드 '+pct+'% (플래시에 기록 중)…','')}};
+  xhr.onload=()=>{let j=null;try{j=JSON.parse(xhr.responseText)}catch(err){}
+    if(xhr.status===200&&(!j||j.ok!==false)){$('upBar').style.width='100%';setFwMsg('기록 완료, 재부팅 중… (1~2분 뒤 다시 접속하세요)','ok')}
+    else{uploading=false;$('btnFwUpload').disabled=false;$('fwFile').disabled=false;const err=(j&&j.error)?j.error:('HTTP '+xhr.status);const detail=(j&&j.detail)?' — '+j.detail:'';setFwMsg('실패: '+err+detail,'bad');refresh()}
+  };
+  xhr.onerror=()=>{uploading=false;$('btnFwUpload').disabled=false;$('fwFile').disabled=false;setFwMsg('업로드 실패 (연결 확인)','bad');refresh()};
+  xhr.ontimeout=()=>{uploading=false;$('btnFwUpload').disabled=false;$('fwFile').disabled=false;setFwMsg('업로드 시간 초과 — 다시 시도하세요','bad');refresh()};
+  xhr.onabort=()=>{uploading=false;$('btnFwUpload').disabled=false;$('fwFile').disabled=false;refresh()};
+  xhr.send(f);
+}
+$('fwFile').onchange=otaOnPick;
 
 initBar();
 refresh().then(loadLogs);

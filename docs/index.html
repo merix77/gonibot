@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.1</div>
+    <div class="tag" id="ver">v2.0.2</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,16 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.2 — 안정화 빌드 (내부 SRAM 확보 · .bin 직접 업로드 복원 · 상단 라벨 여백)</h2>
+    <ul>
+      <li><b>내부 SRAM 확보</b>: SPI 플래시 쓰기(NVS·OTA·SPIFFS)를 하지 않는 <code>status</code>(12,288B)·<code>ntfy</code>(10,240B)·<code>csi</code>(8,192B) 태스크 스택을 PSRAM으로 옮겨 내부 SRAM 약 30KB를 확보(실패 시 내부 SRAM 폴백). <code>brief</code> audio_task 16,384B(NVS 저장)·<code>key_task</code>·<code>wifi_mgr</code>·<code>httpd</code>·<code>gh_ota</code>는 내부 SRAM 유지. <code>CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y</code> 확인(mbedTLS 버퍼는 PSRAM). 부팅·15초 유효 처리·지연 시작 로그에 <code>free_int</code>·<code>int_max</code> 출력, <code>/api/state</code> <code>heap.int_max_kb</code> 추가.</li>
+      <li><b>웹 .bin 직접 업로드 복원</b>(<code>main/web/index.html</code>): <code>화면 · 설정</code> 탭 「GitHub OTA 업데이트」 아래 <b>.bin 파일 골라서 직접 올리기 (gonibot-app.bin)</b> → 파일 선택 + <b>선택한 .bin 업로드</b>. 이름(<code>merged</code> 금지)·크기·앱 서명(<code>0x20</code>의 <code>0xABCD5432</code>) 검사로 <code>gonibot-merged.bin</code> 차단, <code>POST /api/ota</code> 진행률 %·오류·완료 문구, 업로드 중 폴링 중지. gzip 10,400B → 12,199B, 외부 CDN 없음.</li>
+      <li><b>상단 라벨 여백</b>(<code>main/ui.c</code>): 둥근 AMOLED 모서리에 잘리던 <code>SETUP</code>과 바짝 붙던 <code>SD</code>를 <code>(16,10)→(40,24)</code> · <code>(72,12)→(104,26)</code>으로 이동(간격 ~10px, 모서리 안 여유 ~13px).</li>
+      <li><b>그대로 유지</b>: 184px 시계·자동 회전·NVS 3슬롯·<code>csi_rx_cb</code> Q8 정수화·<code>CSI_BOOT_DELAY_MS 15000</code>·자동 롤백+15초 유효 처리·RTC 페이세이프·<code>CONNECTING</code> 문구·<code>nvs_erase_all()</code> 금지.</li>
     </ul>
   </div>
 
@@ -488,7 +498,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v0.9.14 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.2 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 
