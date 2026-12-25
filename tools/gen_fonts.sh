@@ -52,3 +52,15 @@ python3 tools/gen_font.py --ttf "$TTF" --size 22 --name gonibot_font_alert22 \
     --chars "$KO_CHARS" --out "$OUT/gonibot_font_alert22.c"
 
 ls -l "$OUT"
+
+# 6) v2.0.9 아날로그 시계 3시 날짜창 숫자 (0~9) — 29px, FreeSans Regular (GPL+FE 오픈소스 폰트)
+#    날짜창에 어울리는 균일한 획 굵기의 레귤러 숫자. (온도 라벨 TEMP26 도 같은 폰트 26px)
+FREE="/usr/share/fonts/truetype/freefont/FreeSans.ttf"
+if [ -f "$FREE" ]; then
+    python3 tools/gen_font.py --ttf "$FREE" --size 29 --name gonibot_font_date29 \
+        --chars "0123456789" --out "$OUT/gonibot_font_date29.c"
+    python3 tools/gen_font.py --ttf "$FREE" --size 26 --name gonibot_font_temp26 \
+        --chars "0123456789-°" --out "$OUT/gonibot_font_temp26.c"
+else
+    echo "건너뜀: $FREE 없음 (gonibot_font_date29.c · gonibot_font_temp26.c 는 저장소에 커밋되어 있음)" >&2
+fi

@@ -8,7 +8,10 @@
  *  - v2.0.7: 백색소음(/api/ambient/toggle·upload·delete) 완전 제거 · 잠꼬대 녹음 API 추가
  *    GET /api/sleep_rec/list (오늘 날짜·상태·클립 배열), GET /api/sleep_rec/file?f=YYYY-MM-DD/HHMMSS.wav (경로 검증 후 WAV 스트리밍),
  *    POST /api/sleep_rec/delete {"f":"..."} 또는 {"all":true} · /api/cfg 에 rec_en·rec_thr · /api/state 에 sleep_rec 상태
- *  - max_uri_handlers 86 → 32, keep-alive·lru_purge 유지
+ *  - v2.0.9: 아날로그 36mm 스윕 시계 — POST /api/clock/dial (raw 466×466 RGB565 LE 정확히 434,312 B →
+ *    /sdcard/clock/dial.rgb565 · tmp→rename 교체 · 즉시 리로드), POST /api/clock/dial_clear (기본 다이얼 복귀),
+ *    /api/cfg 에 clk_mode·clk_dx·clk_dy, /api/state display 에 clk_mode·clk_dx·clk_dy·has_dial.
+ *  - max_uri_handlers 32, keep-alive·lru_purge 유지 (v2.0.9 핸들러 31개).
  */
 #include "web_server.h"
 
@@ -40,6 +43,7 @@
 #include "esp_http_server.h"
 
 #include "app_config.h"
+#include "analog_clock.h"
 #include "autorot.h"
 #include "brief_player.h"
 #include "csi_motion.h"
@@ -232,6 +236,10 @@ static cJSON *build_cfg_json(void)
     sleep_rec_get_info(&ri);
     cJSON_AddBoolToObject(o, "rec_en", ri.en);
     cJSON_AddNumberToObject(o, "rec_thr", ri.sens);
+    /* v2.0.9 아날로그 36mm 시계 — clk_mode(0 디지털 / 1 아날로그) · clk_dx·clk_dy(날짜 위치 ±30px) */
+    cJSON_AddNumberToObject(o, "clk_mode", analog_clock_mode());
+    cJSON_AddNumberToObject(o, "clk_dx", analog_clock_dx());
+    cJSON_AddNumberToObject(o, "clk_dy", analog_clock_dy());
     return o;
 }
 
@@ -283,6 +291,32 @@ static void apply_cfg_json(const cJSON *root)
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(root, "rec_thr")) != NULL && cJSON_IsNumber(j)) {
         sleep_rec_set_sens(j->valueint);
+    }
+    /* v2.0.9 아날로그 36mm 시계 (NVS clk_mode · clk_dx · clk_dy) */
+    if ((j = cJSON_GetObjectItemCaseSensitive(root, "clk_mode")) != NULL) {
+        if (cJSON_IsNumber(j)) {
+            analog_clock_set_mode(j->valueint);
+        } else if (cJSON_IsBool(j)) {
+            analog_clock_set_mode(cJSON_IsTrue(j) ? 1 : 0);
+        }
+    }
+    {
+        const cJSON *jx = cJSON_GetObjectItemCaseSensitive(root, "clk_dx");
+        const cJSON *jy = cJSON_GetObjectItemCaseSensitive(root, "clk_dy");
+        int dx = analog_clock_dx();
+        int dy = analog_clock_dy();
+        bool any = false;
+        if (cJSON_IsNumber(jx)) {
+            dx = jx->valueint;
+            any = true;
+        }
+        if (cJSON_IsNumber(jy)) {
+            dy = jy->valueint;
+            any = true;
+        }
+        if (any) {
+            analog_clock_set_date_offset(dx, dy);
+        }
     }
 }
 
@@ -389,6 +423,11 @@ static esp_err_t api_state_get(httpd_req_t *req)
         cJSON_AddNumberToObject(d, "rot", screen_rot_get());
         cJSON_AddBoolToObject(d, "auto_rot", screen_rot_auto_get());
         cJSON_AddBoolToObject(d, "rot_swap", screen_rot_swap_get());
+        /* v2.0.9 아날로그 시계 상태 (?mv=1 경량 응답에도 포함) */
+        cJSON_AddNumberToObject(d, "clk_mode", analog_clock_mode());
+        cJSON_AddNumberToObject(d, "clk_dx", analog_clock_dx());
+        cJSON_AddNumberToObject(d, "clk_dy", analog_clock_dy());
+        cJSON_AddBoolToObject(d, "has_dial", analog_clock_has_dial());
         add_imu_json(d);
         cJSON *pl = cJSON_AddObjectToObject(o, "play");
         cJSON_AddStringToObject(pl, "state", brief_player_state_name());
@@ -612,6 +651,11 @@ static esp_err_t api_state_get(httpd_req_t *req)
         cJSON_AddBoolToObject(d, "spk_eq", brief_player_spk_eq_get());
         cJSON_AddBoolToObject(d, "sleeping", ui_sleeping());
         cJSON_AddBoolToObject(d, "popup", ui_popup_active());
+        /* v2.0.9 아날로그 시계 상태 — clk_mode(0 디지털 / 1 아날로그) · clk_dx·clk_dy · has_dial(SD dial.rgb565) */
+        cJSON_AddNumberToObject(d, "clk_mode", analog_clock_mode());
+        cJSON_AddNumberToObject(d, "clk_dx", analog_clock_dx());
+        cJSON_AddNumberToObject(d, "clk_dy", analog_clock_dy());
+        cJSON_AddBoolToObject(d, "has_dial", analog_clock_has_dial());
     }
 
     /* 재생 상태 */
@@ -824,6 +868,92 @@ static esp_err_t api_sleep_rec_delete_post(httpd_req_t *req)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddNumberToObject(o, "deleted", deleted);
+    const esp_err_t e = send_json(req, o);
+    cJSON_Delete(o);
+    return e;
+}
+
+/* ---------- v2.0.9 아날로그 36mm 시계 다이얼 업로드 ----------
+ *  POST /api/clock/dial        raw 바이너리 바디가 정확히 434,312 B (466×466 RGB565 LE)일 때만 저장.
+ *                              /sdcard/clock/dial.tmp 로 받은 뒤 rename 으로 /sdcard/clock/dial.rgb565 교체.
+ *                              완료 시 analog_clock_request_dial_reload() → 다음 타이머 틱에 즉시 반영.
+ *  POST /api/clock/dial_clear  dial.rgb565 삭제 → 기본 무로고 다이얼 복귀. */
+static esp_err_t api_clock_dial_post(httpd_req_t *req)
+{
+    const int total = (int)req->content_len;
+    if (total != CLOCK_DIAL_SIZE) {
+        return send_err(req, "dial must be exactly 434312 bytes (466x466 RGB565 LE)");
+    }
+    if (!sd_store_ready()) {
+        return send_err(req, "sd not ready");
+    }
+    if (!sd_clock_dir_ensure()) {
+        return send_err(req, "sd mkdir failed");
+    }
+    FILE *fp = fopen(SD_CLOCK_DIAL_TMP, "wb");
+    if (fp == NULL) {
+        return send_err(req, "sd open failed");
+    }
+    char buf[2048];
+    int got = 0;
+    int consec = 0;
+    bool ok = true;
+    while (got < total) {
+        const int want = (total - got < (int)sizeof(buf)) ? (total - got) : (int)sizeof(buf);
+        const int r = httpd_req_recv(req, buf, (size_t)want);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++consec >= 30) {
+                ok = false;
+                break;
+            }
+            continue;
+        }
+        if (r <= 0) {
+            ok = false;
+            break;
+        }
+        consec = 0;
+        if (fwrite(buf, 1, (size_t)r, fp) != (size_t)r) {
+            ok = false;
+            break;
+        }
+        got += r;
+    }
+    fclose(fp);
+    if (!ok || got != total) {
+        (void)remove(SD_CLOCK_DIAL_TMP);
+        sd_log("CLOCK", "웹 다이얼 업로드 실패 (%d/%d B)", got, total);
+        return send_err(req, "upload incomplete");
+    }
+    if (!sd_clock_dial_commit_tmp() || !sd_clock_dial_exists()) {
+        (void)remove(SD_CLOCK_DIAL_TMP);
+        sd_log("CLOCK", "웹 다이얼 저장 실패 (rename)");
+        return send_err(req, "sd save failed");
+    }
+    analog_clock_request_dial_reload(); /* 즉시 시계 화면 리로드 */
+    sd_log("CLOCK", "웹 다이얼 업로드 완료 %dB → /sdcard/clock/dial.rgb565", total);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "bytes", total);
+    cJSON_AddBoolToObject(o, "has_dial", true);
+    const esp_err_t e = send_json(req, o);
+    cJSON_Delete(o);
+    return e;
+}
+
+static esp_err_t api_clock_dial_clear_post(httpd_req_t *req)
+{
+    if (!sd_store_ready()) {
+        return send_err(req, "sd not ready");
+    }
+    if (!sd_clock_dial_clear()) {
+        return send_err(req, "delete failed");
+    }
+    analog_clock_request_dial_reload(); /* 기본 무로고 다이얼로 복귀 */
+    sd_log("CLOCK", "웹 다이얼 삭제 → 기본 무로고 다이얼 복귀");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "has_dial", false);
     const esp_err_t e = send_json(req, o);
     cJSON_Delete(o);
     return e;
@@ -1251,7 +1381,7 @@ static esp_err_t api_status_refresh_post(httpd_req_t *req)
 
 static void web_httpd_tune(httpd_config_t *cfg)
 {
-    cfg->max_uri_handlers = 32; /* 86 → 32: 고니봇 v2.0.7 실제 핸들러 29개 (백색소음 3개 제거 · 잠꼬대 3개 추가) */
+    cfg->max_uri_handlers = 32; /* v2.0.9 실제 핸들러 31개 (v2.0.7 잠꼬대 3개 + v2.0.9 시계 다이얼 2개 · 백색소음 3개 제거) */
     cfg->stack_size = 8192;
     cfg->max_open_sockets = WEB_HTTPD_MAX_OPEN_SOCKETS;
     cfg->lru_purge_enable = true;
@@ -1286,6 +1416,8 @@ void web_server_start(void)
         {.uri = "/api/sleep_rec/list", .method = HTTP_GET, .handler = api_sleep_rec_list_get},
         {.uri = "/api/sleep_rec/file", .method = HTTP_GET, .handler = api_sleep_rec_file_get},
         {.uri = "/api/sleep_rec/delete", .method = HTTP_POST, .handler = api_sleep_rec_delete_post},
+        {.uri = "/api/clock/dial", .method = HTTP_POST, .handler = api_clock_dial_post},
+        {.uri = "/api/clock/dial_clear", .method = HTTP_POST, .handler = api_clock_dial_clear_post},
         {.uri = "/api/alert/stop", .method = HTTP_POST, .handler = api_alert_stop_post},
         {.uri = "/api/sleep/csv", .method = HTTP_GET, .handler = api_sleep_csv_get},
         {.uri = "/api/sleep/clear", .method = HTTP_POST, .handler = api_sleep_clear_post},

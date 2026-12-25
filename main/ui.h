@@ -24,6 +24,10 @@ bool ui_lock(uint32_t timeout_ms);
 void ui_unlock(void);
 bool ui_redraw_all(void);
 
+/* v2.0.9: 상단 상태줄(연결·SD·버전·배터리) 표시 여부 — 아날로그 시계 모드에서는 숨긴다(4코너 아이콘이 대신).
+ * LVGL 락을 잡은 상태에서 부른다. */
+void ui_status_bar_visible(bool vis);
+
 /* 소리 크기 바(OSD) 2초 */
 bool ui_show_volume_osd(int vol);
 

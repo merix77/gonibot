@@ -1,10 +1,11 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.7 — 내 방 전용 클린 리빌드 안정화 설정 (백색소음 제거 · 잠꼬대 자동 녹음 sleep_rec)
+ * 고니봇 v2.0.9 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 웹 다이얼 업로드)
  *  - 집(내 방)에서만 쓰는 탁상시계 + Wi-Fi CSI 모션·수면·기상 감지 + 아침 브리핑 1회 낭독 + ntfy 알림
- *  - v2.0.7: 백색소음(ambient) 기능을 걷어 내고, 잠듬 감지(enter_sleep) → 잠꼬대 소리 감지 클립 녹음
- *            (sleep_rec.c, 16kHz 16-bit mono WAV, SD /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav, 하루치 보관)
+ *  - v2.0.9: 실물 36mm(377px) 아날로그 스윕 시계 모드(clk_mode=1) — 25fps 소수초 연속 보간 바늘,
+ *            3시 사이클로프스 실시간 날짜(342,237 · clk_dx/clk_dy ±30px), SD /sdcard/clock/dial.rgb565
+ *            (466×466 RGB565 LE · 434,312 B) 웹 업로드 다이얼, 없으면 코드로 그린 무로고 기본 다이얼.
  *  - 아리(음성비서·LLM·STT·TTS·알람·타이머)와 부가 모듈은 모두 제거됐다.
  *
  * NVS 단일 네임스페이스("gonibot") 규칙
@@ -12,6 +13,7 @@
  *  - 보존 키: ssid, pass, s0~s2_ssid/pass, epoch, st_url, rot, rot_swap, auto_rot2,
  *            vol, spk_eq, brief_hash, night_mode, ntfy_topic
  *  - v2 새 키: csi_en, csi_sens, v2opt, br_day, br_sleep, brief_play, rec_en, rec_thr
+ *  - v2.0.9 시계 키 (아리 정리 대상 아님): clk_mode(0 디지털 / 1 아날로그 36mm), clk_dx, clk_dy(날짜 위치 ±30px)
  *  - 아리 구데이터 정리(/api/ari/cleanup)가 개별 nvs_erase_key()로 지우는 키 15개:
  *      oai_key, hotword, alarms, bg_on, eye_theme, tts_model, tts_voice, llm_prov, gem_key,
  *      groq_key, tavily_key, llm_model, chk_date, chk_bits, prof_ok
@@ -19,7 +21,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.8"
+#define FW_VERSION "2.0.9"
 #endif
 
 #define FW_NAME "고니봇"
@@ -68,6 +70,9 @@
 #define NVS_KEY_BRIEF_PLAY  "brief_play" /* 마지막으로 기상 브리핑을 읽은 날짜 "YYYY-MM-DD" */
 #define NVS_KEY_REC_EN      "rec_en"     /* v2.0.7: 잠꼬대 녹음 ON/OFF (u8, 기본 1) — 아리 정리 대상 아님 */
 #define NVS_KEY_REC_THR     "rec_thr"    /* v2.0.7: 잠꼬대 녹음 소리 감지 민감도 10~100 (u8, 기본 70) */
+#define NVS_KEY_CLK_MODE    "clk_mode"   /* v2.0.9: 시계 모드 u8 — 0 디지털(기본) · 1 아날로그 36mm 스윕 */
+#define NVS_KEY_CLK_DX      "clk_dx"     /* v2.0.9: 날짜창 위치 미세조정 X (i8, -30~+30 px, 기본 0) */
+#define NVS_KEY_CLK_DY      "clk_dy"     /* v2.0.9: 날짜창 위치 미세조정 Y (i8, -30~+30 px, 기본 0) */
 
 /* v2opt 비트 */
 #define V2OPT_MOOD          (1u << 0) /* #2 야간 화장실 케어 주황빛 무드등 10% */
@@ -184,6 +189,14 @@
 #define SD_LOGS_DIR         "/sdcard/logs"
 #define SD_LOG_KEEP_DAYS    30
 #define SD_LOG_MAX_BYTES    (2 * 1024 * 1024) /* 하루 로그 2MB 넘으면 .1로 로테이션 */
+
+/* ---------- v2.0.9 아날로그 시계 다이얼 (SD 업로드) ----------
+ *  /sdcard/clock/dial.rgb565 — 466×466 RGB565 LE · 정확히 434,312 B (실물 36mm 다이얼 377px 을 466 캔버스 정중앙에).
+ *  웹 업로드(POST /api/clock/dial)는 dial.tmp 로 받은 뒤 rename 으로 교체한다. */
+#define SD_CLOCK_DIR        "/sdcard/clock"
+#define SD_CLOCK_DIAL       "/sdcard/clock/dial.rgb565"
+#define SD_CLOCK_DIAL_TMP   "/sdcard/clock/dial.tmp"
+#define CLOCK_DIAL_SIZE     (466 * 466 * 2) /* 434,312 B — 466×466×2 (RGB565 LE) */
 
 /* 표시 문자열 */
 #define TEXT_WIFI_OK    "Wi-Fi"

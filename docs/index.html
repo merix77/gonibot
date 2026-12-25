@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.8</div>
+    <div class="tag" id="ver">v2.0.9</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,19 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.9 — 아날로그 36mm 스윕 시계 모드 · 4코너 HUD · 18K 금색 그라데이션 CSI 움직임 선 · 웹 다이얼 업로드(.rgb565)</h2>
+    <ul>
+      <li><b>아날로그 36mm 스윕 시계 모드</b>(<code>NVS clk_mode</code>, 기본 0 = 디지털): 466×466 모서리 둥근 정사각형을 원형 마스크 없이 그대로 그리고, 466×466 캔버스를 화면 정중앙(7,7)에 올립니다. 웹 <code>화면 · 설정 → 시계 화면</code> 카드의 <b>디지털 시계 / 아날로그 36mm</b> 버튼으로 바로 전환합니다.</li>
+      <li><b>바늘</b>(<code>clock_render.c</code> · <code>analog_clock.c</code>): 40ms(25fps) 타이머가 <code>gettimeofday()</code> 소수초로 각도를 연속 계산(프레임당 0.24°)하는 오토매틱 스윕. 회전 중심 <b>(233, 233)</b> · 시침 94/17/8.5 · 분침 133/20/6.5 · 초침 148/37/2.4 (샴페인 골드 3면 베벨 바톤) · 캡 <code>#CAAC70</code>/<code>#F2E2BC</code>/<code>#A88A56</code>. 수면·팝업 중에는 1fps 절전.</li>
+      <li><b>3시 사이클로프스 날짜창</b>: 중심 <b>(330, 226)</b> · <b>FreeSans 29px Regular 숫자 0~9</b> 전용 내장 폰트(검정) · 자정 즉시 갱신 · 웹에서 <code>clk_dx</code>/<code>clk_dy</code> ±30px 미세조정. 바늘은 날짜 라벨 <b>위</b>에 그려집니다.</li>
+      <li><b>양옆 18K 금색 그라데이션 움직임 선</b>: 왼쪽 <code>x=9..11</code> · 오른쪽 <code>x=455..457</code> · <code>y=233</code> 대칭 · <code>half = 6 + 132×score/100</code> · <code>#FFF0B8 → #D4A84E → #5C4118 → #000000</code>.</li>
+      <li><b>4코너 샴페인 골드 아이콘</b>(<code>clock_hud.c</code>): 좌상 Wi-Fi · 우상 SD · 좌하 온도(<code>-14°</code>, FreeSans 26px) · 우하 날씨 그림(맑음/흐림/비/눈 자동). 아날로그 모드에서는 상단 상태줄을 숨깁니다.</li>
+      <li><b>다이얼 업로드</b>: <code>POST /api/clock/dial</code>(정확히 434,312 B = 466×466 RGB565 LE · tmp→rename 교체 · 즉시 리로드) · <code>POST /api/clock/dial_clear</code>. 공개 저장소에는 상표 이미지를 넣지 않고, SD에 다이얼이 없으면 코드로 그린 무로고 블랙·골드 다이얼을 씁니다. 핸들러 31개(<code>max_uri_handlers 32</code> 이내).</li>
+      <li><b>검증</b>: <code>check.sh</code>(21소스 경고 0) + <code>v209_test.py</code> 신규(C 단위 시험 · 좌표·치수·색 · 핸들러 31개 · esprima · gzip 일치 · 상표 이미지 없음) + v202~v208 회귀.</li>
     </ul>
   </div>
 
@@ -563,7 +576,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.8 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.9 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

@@ -203,6 +203,19 @@ void deskclock_init(lv_obj_t *parent)
     ESP_LOGI(TAG, "탁상시계 화면 준비 완료 (184px 시계 + 모션 반응 바)");
 }
 
+/* v2.0.9: 아날로그 36mm 시계 모드에서는 디지털 시계 위젯을 모두 숨긴다 (analog_clock 이 호출). */
+void deskclock_set_visible(bool vis)
+{
+    if (s_lbl_clock == NULL) {
+        return;
+    }
+    lv_obj_set_hidden(s_lbl_clock, !vis);
+    lv_obj_set_hidden(s_lbl_date, !vis);
+    lv_obj_set_hidden(s_lbl_weather, !vis);
+    lv_obj_set_hidden(s_lbl_hint, !vis);
+    lv_obj_set_hidden(s_mot_bar, !vis);
+}
+
 void deskclock_set_note(const char *note)
 {
     const char *n = (note == NULL) ? "" : note;

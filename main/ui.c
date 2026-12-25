@@ -16,6 +16,7 @@
 #include "nvs.h"
 
 #include "app_config.h"
+#include "analog_clock.h"
 #include "brief_player.h"
 #include "csi_motion.h"
 #include "deskclock.h"
@@ -374,6 +375,24 @@ bool ui_redraw_all(void)
     return r == LV_RESULT_OK;
 }
 
+/* ---------- v2.0.9 상단 상태줄 표시 여부 (아날로그 시계 모드에서는 숨김) ---------- */
+void ui_status_bar_visible(bool vis)
+{
+    if (s_lbl_link == NULL) {
+        return;
+    }
+    lv_obj_set_hidden(s_lbl_link, !vis);
+    if (s_lbl_sd != NULL) {
+        lv_obj_set_hidden(s_lbl_sd, !vis);
+    }
+    if (s_lbl_ver != NULL) {
+        lv_obj_set_hidden(s_lbl_ver, !vis);
+    }
+    if (s_lbl_bat != NULL) {
+        lv_obj_set_hidden(s_lbl_bat, !vis);
+    }
+}
+
 /* ---------- 소리 크기 바 (OSD) ---------- */
 static void osd_apply(int vol)
 {
@@ -577,6 +596,7 @@ void ui_init(void)
     /* 시계 레이어 */
     s_clock = make_layer(scr, false);
     deskclock_init(s_clock);
+    analog_clock_init(s_clock); /* v2.0.9: 아날로그 36mm 스윕 시계 레이어 (clk_mode=1 일 때 표시) */
 
     /* 주황빛 무드등 오버레이 (수면 중 움직임 때만) */
     s_mood = lv_obj_create(scr);
@@ -696,6 +716,8 @@ void ui_init(void)
 
     s_last_link[0] = '\0';
     s_last_bat[0] = '\0';
+
+    ui_status_bar_visible(analog_clock_mode() == 0); /* v2.0.9: 부팅 시 아날로그 모드면 상태줄 숨김 */
 
     lv_timer_create(ui_timer_cb, UI_TICK_MS, NULL);
     lv_obj_invalidate(scr);

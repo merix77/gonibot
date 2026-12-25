@@ -20,3 +20,6 @@ void deskclock_set_link(const char *ip, bool setup);
 
 /* v2.0.0: Wi-Fi CSI 실시간 모션 반응 바 (0~100). LVGL 타이머에서 100~200ms마다 부른다. */
 void deskclock_set_motion(int score, bool active);
+
+/* v2.0.9: 아날로그 36mm 시계 모드일 때는 디지털 시계 글자·날짜·날씨·안내줄·모션 바를 숨긴다. */
+void deskclock_set_visible(bool vis);

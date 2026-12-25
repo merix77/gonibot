@@ -876,3 +876,91 @@ char *sd_settings_load(size_t *out_len)
     }
     return buf;
 }
+
+/* ---------- v2.0.9 아날로그 시계 다이얼: /sdcard/clock/dial.rgb565 (466×466 RGB565 LE · 434,312 B) ---------- */
+
+bool sd_clock_dir_ensure(void)
+{
+    if (!s_ready) {
+        return false;
+    }
+    if (!dir_exists(SD_CLOCK_DIR)) {
+        (void)mkdir(SD_CLOCK_DIR, 0777);
+    }
+    return dir_exists(SD_CLOCK_DIR);
+}
+
+bool sd_clock_dial_exists(void)
+{
+    if (!s_ready) {
+        return false;
+    }
+    struct stat st;
+    if (stat(SD_CLOCK_DIAL, &st) != 0 || !S_ISREG(st.st_mode)) {
+        return false;
+    }
+    return st.st_size == (off_t)CLOCK_DIAL_SIZE;
+}
+
+int sd_clock_dial_load(void *buf, size_t cap)
+{
+    if (!s_ready || buf == NULL || cap < (size_t)CLOCK_DIAL_SIZE) {
+        return -1;
+    }
+    sd_lock();
+    FILE *fp = fopen(SD_CLOCK_DIAL, "rb");
+    if (fp == NULL) {
+        sd_unlock();
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0 || st.st_size != (off_t)CLOCK_DIAL_SIZE) {
+        fclose(fp);
+        sd_unlock();
+        return -1;
+    }
+    const size_t r = fread(buf, 1, (size_t)CLOCK_DIAL_SIZE, fp);
+    fclose(fp);
+    sd_unlock();
+    return (r == (size_t)CLOCK_DIAL_SIZE) ? (int)r : -1;
+}
+
+bool sd_clock_dial_commit_tmp(void)
+{
+    if (!s_ready) {
+        return false;
+    }
+    sd_lock();
+    if (!file_exists(SD_CLOCK_DIAL_TMP)) {
+        sd_unlock();
+        return false;
+    }
+    /* FAT rename 은 기존 대상이 있으면 실패하므로 먼저 지운다 (실패 시 다음 부팅은 기본 다이얼로 안전하게) */
+    if (file_exists(SD_CLOCK_DIAL)) {
+        (void)remove(SD_CLOCK_DIAL);
+    }
+    const int rc = rename(SD_CLOCK_DIAL_TMP, SD_CLOCK_DIAL);
+    const int saved_errno = errno;
+    sd_unlock();
+    if (rc != 0) {
+        ESP_LOGW(TAG, "시계 다이얼 교체 실패 errno %d", saved_errno);
+        return false;
+    }
+    return true;
+}
+
+bool sd_clock_dial_clear(void)
+{
+    if (!s_ready) {
+        return false;
+    }
+    sd_lock();
+    if (file_exists(SD_CLOCK_DIAL)) {
+        (void)remove(SD_CLOCK_DIAL);
+    }
+    if (file_exists(SD_CLOCK_DIAL_TMP)) {
+        (void)remove(SD_CLOCK_DIAL_TMP);
+    }
+    sd_unlock();
+    return true;
+}

@@ -69,3 +69,10 @@ int sd_sleep_rec_cleanup_old(const char *keep_date); /* keep_date(오늘)가 아
 /* ---------- 설정 백업: /sdcard/config/settings.json ---------- */
 bool sd_settings_save(const char *json, size_t len);
 char *sd_settings_load(size_t *out_len);
+
+/* ---------- v2.0.9 아날로그 시계 다이얼: /sdcard/clock/dial.rgb565 (466×466 RGB565 LE · 434,312 B) ---------- */
+bool sd_clock_dir_ensure(void);                /* /sdcard/clock 폴더 준비 */
+bool sd_clock_dial_exists(void);               /* dial.rgb565 가 있고 정확히 434,312 B 인지 */
+int sd_clock_dial_load(void *buf, size_t cap); /* 파일 → buf (정확히 434,312 B 읽었으면 바이트 수, 아니면 -1) */
+bool sd_clock_dial_commit_tmp(void);           /* dial.tmp → dial.rgb565 교체 (기존 파일 삭제 후 rename) */
+bool sd_clock_dial_clear(void);                /* dial.rgb565 · dial.tmp 삭제 (기본 다이얼 복귀) */

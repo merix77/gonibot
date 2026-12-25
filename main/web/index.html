@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>고니봇 v2.0.8</title>
+<title>고니봇 v2.0.9</title>
 <style>
   :root{
     --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
@@ -93,6 +93,7 @@
   .file{display:block;border:1px dashed #3a4150;border-radius:12px;padding:13px;text-align:center;color:var(--muted);font-size:13px;font-weight:600;cursor:pointer;margin-top:8px}
   .file:hover{border-color:var(--ok);color:var(--text)}
   #fwFile{display:none}
+  #clkDialFile{display:none}
   .clip{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card2);border:1px solid #202531;border-radius:11px;padding:9px 11px;margin-top:7px;flex-wrap:wrap}
   .clip-meta b{font-size:13px}
   .clip-meta span{font-size:11px;color:var(--muted);margin-left:6px}
@@ -143,7 +144,7 @@
     <div class="brand">
       <div class="dot" id="dot"></div>
       <div class="title">고니봇</div>
-      <div class="ver" id="ver">v2.0.8</div>
+      <div class="ver" id="ver">v2.0.9</div>
     </div>
     <div class="pill">
       <span>Wi-Fi <b id="hdrRssi">-</b></span>
@@ -347,6 +348,37 @@
 
     <div class="card">
       <div class="card-hd">
+        <div class="card-t">시계 화면</div>
+        <div class="badge" id="clkBadge">디지털</div>
+      </div>
+      <div class="btn-row" style="margin-top:0">
+        <button class="btn" id="clkBtnDig" onclick="clkMode(0)">디지털 시계</button>
+        <button class="btn" id="clkBtnAna" onclick="clkMode(1)">아날로그 36mm</button>
+      </div>
+      <div class="hint" id="clkInfo" style="text-align:left;padding-top:8px">-</div>
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid #1c2029">
+        <div class="row-l"><b>다이얼 이미지 (.rgb565)</b><span>466×466 RGB565 LE · 정확히 434,312 바이트 · 실물 36mm(377px) 다이얼이 정중앙인 파일</span></div>
+        <label class="file" for="clkDialFile">다이얼 .rgb565 파일 고르기</label>
+        <input type="file" id="clkDialFile" accept=".rgb565">
+        <div class="hint" id="clkDialName" style="text-align:left;padding-top:6px">아직 고른 파일이 없습니다.</div>
+        <div class="bar"><i id="clkUpBar"></i></div>
+        <div class="btn-row">
+          <button class="btn pri" id="btnClkDialUpload" onclick="clkDialUpload()" disabled>선택한 다이얼 올리기</button>
+          <button class="btn red" onclick="clkDialClear()">기본 다이얼로 복귀</button>
+        </div>
+        <div class="hint" id="clkDialMsg" style="text-align:left;padding-top:6px">기본 다이얼은 고니봇에 내장된 무로고 블랙·골드 다이얼입니다. 다이얼 위에는 좌상 Wi-Fi · 우상 SD · 좌하 온도 · 우하 날씨 아이콘과 양옆 금색 움직임 선이 겹쳐 그려집니다.</div>
+      </div>
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid #1c2029">
+        <div class="range-hd" style="margin-bottom:2px"><span>날짜 위치 미세조정 X</span><b id="clkDxLbl">0 px</b></div>
+        <input type="range" id="clkDx" min="-30" max="30" step="1" value="0" oninput="clkOffLbl()" onchange="clkSetOffset()">
+        <div class="range-hd" style="margin:10px 0 2px"><span>날짜 위치 미세조정 Y</span><b id="clkDyLbl">0 px</b></div>
+        <input type="range" id="clkDy" min="-30" max="30" step="1" value="0" oninput="clkOffLbl()" onchange="clkSetOffset()">
+        <div class="hint" id="clkOffMsg" style="text-align:left;padding-top:6px">3시 날짜창 위치를 좌우(X)·상하(Y)로 ±30px 옮깁니다. (기본 330, 226 · FreeSans 29px)</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
         <div class="card-t">집 Wi-Fi 슬롯 (NVS 보존)</div>
         <div class="badge">절전 해제 (PS_NONE)</div>
       </div>
@@ -383,7 +415,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t">아리 구데이터 정리 · 업데이트</div>
-        <div class="badge blue" id="otaBadge">최신 v2.0.8</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.9</div>
       </div>
       <div class="row">
         <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
@@ -414,7 +446,7 @@
     </div>
   </div>
 
-  <div class="hint">고니봇 v2.0.8 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
+  <div class="hint">고니봇 v2.0.9 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -576,6 +608,7 @@ function renderFull(s){
   $('vol').value=s.display.vol;$('volLbl').textContent=s.display.vol+'%';
   $('opAutorot').checked=!!s.display.auto_rot;
   renderImu(s.display);
+  renderClock(s.display);
   $('opNight').checked=!!s.display.night_mode;
   $('opEq').checked=!!s.display.spk_eq;
 
@@ -640,6 +673,76 @@ async function setRange(k,v,lbl,unit){
 async function briefPlay(){const r=await post('/api/briefing/play',{});toast(r.ok?'브리핑 재생 요청':'요청 실패')}
 async function welcomePlay(){const r=await post('/api/welcome/test',{});toast(r.ok?(r.ready?'귀가 안내 재생 요청':'오늘 귀가 안내 없음 — 기본 환영 재생'):'요청 실패')}
 async function stopAll(){await post('/api/alert/stop',{});toast('재생을 중지했어요')}
+
+/* ---- v2.0.9 아날로그 36mm 스윕 시계 — 시계 화면 카드 ----
+ * 상태는 /api/state 의 display.clk_mode(0 디지털 / 1 아날로그) · clk_dx · clk_dy · has_dial,
+ * 전환·미세조정은 POST /api/cfg, 다이얼은 POST /api/clock/dial (raw 434,312 B) · /api/clock/dial_clear. */
+let clkDialSel=null, clkUp=false;
+const CLK_DIAL_BYTES=434312, CLK_DATE_X=330, CLK_DATE_Y=226;
+function renderClock(d){
+  if(!d||!$('clkBadge'))return;
+  const on=(+d.clk_mode===1);
+  $('clkBadge').textContent=on?'아날로그 36mm':'디지털';
+  $('clkBadge').className=on?'badge amber':'badge';
+  $('clkBtnDig').className='btn'+(on?'':' pri');
+  $('clkBtnAna').className='btn'+(on?' pri':'');
+  const dx=+d.clk_dx||0,dy=+d.clk_dy||0;
+  $('clkDx').value=dx;$('clkDy').value=dy;
+  clkOffLbl();
+  $('clkInfo').textContent='다이얼: '+(d.has_dial?'SD 업로드본':'기본 무로고')+' · 실물 36mm(377px) · 날짜창 '+(CLK_DATE_X+dx)+', '+(CLK_DATE_Y+dy)+(on?'':' · 지금은 디지털 시계 모드');
+}
+function clkOffLbl(){
+  $('clkDxLbl').textContent=(+$('clkDx').value)+' px';
+  $('clkDyLbl').textContent=(+$('clkDy').value)+' px';
+}
+async function clkMode(m){
+  const r=await post('/api/cfg',{clk_mode:+m});
+  toast(r&&r.ok?(+m===1?'아날로그 36mm 시계로 전환':'디지털 시계로 전환'):'전환 실패');
+  refresh();
+}
+async function clkSetOffset(){
+  const dx=+$('clkDx').value, dy=+$('clkDy').value;
+  clkOffLbl();
+  const r=await post('/api/cfg',{clk_dx:dx,clk_dy:dy});
+  toast(r&&r.ok?'날짜 위치 ('+(CLK_DATE_X+dx)+', '+(CLK_DATE_Y+dy)+') 저장':'저장 실패');
+  if(r&&r.ok&&S&&S.display){S.display.clk_dx=dx;S.display.clk_dy=dy;renderClock(S.display)}
+}
+function clkDialPick(e){
+  const f=e.target.files&&e.target.files[0];
+  clkDialSel=null;$('btnClkDialUpload').disabled=true;$('clkUpBar').style.width='0%';
+  const msg=$('clkDialMsg');
+  if(!f){$('clkDialName').textContent='아직 고른 파일이 없습니다.';msg.textContent='';msg.className='hint';return}
+  $('clkDialName').textContent='선택: '+f.name+' ('+f.size.toLocaleString()+' B)';
+  if(f.size!==CLK_DIAL_BYTES){msg.textContent='불가: 466×466 RGB565 LE 파일(정확히 434,312 바이트)이어야 합니다. 지금 파일은 '+f.size.toLocaleString()+' 바이트입니다.';msg.className='hint bad';return}
+  clkDialSel=f;$('btnClkDialUpload').disabled=false;
+  msg.textContent='파일 확인됨 — 아래 버튼을 누르면 SD /sdcard/clock/dial.rgb565 로 올리고 바로 시계에 적용합니다.';msg.className='hint ok';
+}
+function clkDialUpload(){
+  const f=clkDialSel;if(!f){toast('먼저 .rgb565 파일을 고르세요');return}
+  if(!confirm(f.name+' 파일을 다이얼로 올릴까요?\nSD /sdcard/clock/dial.rgb565 에 저장되고 바로 적용됩니다.'))return;
+  clkUp=true;$('btnClkDialUpload').disabled=true;$('clkDialFile').disabled=true;
+  $('clkUpBar').style.width='2%';$('clkDialMsg').textContent='업로드 시작…';$('clkDialMsg').className='hint';
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/clock/dial');
+  xhr.setRequestHeader('Content-Type','application/octet-stream');
+  xhr.timeout=120000;
+  xhr.upload.onprogress=ev=>{if(ev.lengthComputable&&ev.total>0){const pct=Math.max(1,Math.round(ev.loaded/ev.total*100));$('clkUpBar').style.width=pct+'%';$('clkDialMsg').textContent='업로드 '+pct+'%…'}};
+  xhr.onload=()=>{clkUp=false;$('btnClkDialUpload').disabled=false;$('clkDialFile').disabled=false;
+    let j=null;try{j=JSON.parse(xhr.responseText)}catch(err){}
+    if(xhr.status===200&&(!j||j.ok!==false)){$('clkUpBar').style.width='100%';$('clkDialMsg').textContent='다이얼 적용 완료 ('+((j&&j.bytes)?j.bytes.toLocaleString():CLK_DIAL_BYTES.toLocaleString())+' B)';$('clkDialMsg').className='hint ok';toast('다이얼 업로드 완료');refresh()}
+    else{$('clkDialMsg').textContent='실패: '+((j&&j.error)?j.error:('HTTP '+xhr.status));$('clkDialMsg').className='hint bad';refresh()}
+  };
+  xhr.onerror=()=>{clkUp=false;$('btnClkDialUpload').disabled=false;$('clkDialFile').disabled=false;$('clkDialMsg').textContent='업로드 실패 (연결 확인)';$('clkDialMsg').className='hint bad'};
+  xhr.ontimeout=()=>{clkUp=false;$('btnClkDialUpload').disabled=false;$('clkDialFile').disabled=false;$('clkDialMsg').textContent='업로드 시간 초과 — 다시 시도하세요';$('clkDialMsg').className='hint bad'};
+  xhr.send(f);
+}
+async function clkDialClear(){
+  if(!confirm('SD에 올린 다이얼을 지우고 기본 무로고 다이얼로 돌아갈까요?'))return;
+  const r=await post('/api/clock/dial_clear',{});
+  toast(r&&r.ok?'기본 다이얼로 복귀':'삭제 실패');
+  refresh();
+}
+$('clkDialFile').onchange=clkDialPick;
 
 /* ---- v2.0.7 잠꼬대 녹음 (백색소음 자리) · v2.0.8 삼성 녹음기 스타일 파형 플레이어 ----
  * 상태는 /api/state(sleep_rec·?mv=1 sleep_rec_live), 클립 목록은 GET /api/sleep_rec/list,

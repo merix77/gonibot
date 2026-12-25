@@ -10,6 +10,9 @@ idf_component_register(
         "web_server.c"
         "ota_github.c"
         "deskclock.c"
+        "analog_clock.c"
+        "clock_render.c"
+        "clock_hud.c"
         "timesync.c"
         "weather.c"
         "status_client.c"
@@ -26,6 +29,8 @@ idf_component_register(
         "fonts/gonibot_font_weather22.c"
         "fonts/gonibot_font_hint16.c"
         "fonts/gonibot_font_alert22.c"
+        "fonts/gonibot_font_date29.c"
+        "fonts/gonibot_font_temp26.c"
     INCLUDE_DIRS "."
     EMBED_FILES "web/index.html" "web/index.html.gz"
     REQUIRES
