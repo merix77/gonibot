@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.6</div>
+    <div class="tag" id="ver">v2.0.7</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.7 — 잠꼬대 자동 녹음 (SD 하루치 보관) · 백색소음 제거</h2>
+    <ul>
+      <li><b>백색소음 제거</b>: <code>brief_player</code>의 백색소음 반복 재생·페이드아웃·상태 코드와 <code>/api/ambient/toggle·upload·delete</code> 핸들러, 웹의 수면 사운드·WAV 업로드 UI를 모두 걷어 냈습니다(우선순위 딩동 &gt; 알림 &gt; 귀가 환영 &gt; 아침 브리핑).</li>
+      <li><b>잠꼬대 자동 녹음</b>(<code>main/sleep_rec.c/.h</code>): 잠듬 감지(<code>enter_sleep</code>) 때 자동 녹음 무장, 기상 판정(<code>finalize_report_at_wake</code>) 때 정지(<code>진행 중 클립 정상 마감</code>). 보드 내장 ES7210 마이크 16kHz 16-bit mono, 앞 2초 프리롤(PSRAM 링) + 2초 조용하면 마감 + 최대 60초 · 1초 미만 버림. <code>/sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav</code>로 SD에 저장하고 <b>하루치(오늘)만</b> 보관합니다. 스피커 재생 중에는 마이크를 닫아 에코를 막고, 녹음 태스크 스택은 PSRAM 우선입니다.</li>
+      <li><b>웹 · API</b>: <code>모션 · 수면</code> 탭의 <b>잠꼬대 녹음</b> 카드(켜기/끄기 NVS <code>rec_en</code> · 민감도 NVS <code>rec_thr</code> · 상태 배지 · 클립 목록 바로 재생·삭제), <code>GET /api/sleep_rec/list</code> · <code>GET /api/sleep_rec/file?f=...</code>(경로 검증) · <code>POST /api/sleep_rec/delete</code>. 핸들러 29개(<code>max_uri_handlers 32</code> 이내). <code>index.html.gz</code> 14,681B.</li>
+      <li><b>그대로 유지</b>: v2.0.6 부팅 완료 딩동 1회·귀가 환영, v2.0.5 자동 회전, v2.0.4 QMI8658·CSI DNS 유도, v2.0.2 안정화. Wi-Fi SSID/비밀번호 커밋 없음.</li>
+      <li><b>검증</b>: <code>check.sh</code>(18소스 경고 0) + <code>v207_test.py</code> 신규 + v202~v206 회귀.</li>
     </ul>
   </div>
 
@@ -541,7 +552,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.6 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.7 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

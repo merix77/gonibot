@@ -433,7 +433,7 @@ bool ui_show_volume_osd(int vol)
 }
 
 /* ---------- 터치: 재생 중단 + 팝업 닫기 ---------- */
-/* 알림·브리핑 재생 중이거나 팝업이 떠 있을 때만 중단한다 (백색소음은 화면 터치로 안 꺼진다) */
+/* 알림·브리핑 재생 중이거나 팝업이 떠 있을 때만 중단한다 (v2.0.7: 백색소음 제거 — 잠꼬대 녹음은 화면 터치와 무관) */
 static bool playback_should_abort(void)
 {
     const bp_state_t st = brief_player_state();

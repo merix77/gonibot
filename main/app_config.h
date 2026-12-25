@@ -1,15 +1,17 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.6 — 내 방 전용 클린 리빌드 안정화 설정 (부팅 완료 딩동 1회 · 귀가 환영 마감 안내·매출 분석·내일 날씨)
+ * 고니봇 v2.0.7 — 내 방 전용 클린 리빌드 안정화 설정 (백색소음 제거 · 잠꼬대 자동 녹음 sleep_rec)
  *  - 집(내 방)에서만 쓰는 탁상시계 + Wi-Fi CSI 모션·수면·기상 감지 + 아침 브리핑 1회 낭독 + ntfy 알림
- *  - 아리(음성비서·LLM·STT·TTS·알람·타이머)와 부가 모듈은 모두 제거했다.
+ *  - v2.0.7: 백색소음(ambient) 기능을 걷어 내고, 잠듬 감지(enter_sleep) → 잠꼬대 소리 감지 클립 녹음
+ *            (sleep_rec.c, 16kHz 16-bit mono WAV, SD /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav, 하루치 보관)
+ *  - 아리(음성비서·LLM·STT·TTS·알람·타이머)와 부가 모듈은 모두 제거됐다.
  *
  * NVS 단일 네임스페이스("gonibot") 규칙
  *  - 절대 nvs_erase_all() 을 부르지 않는다. (집 Wi-Fi 슬롯이 함께 지워진다)
  *  - 보존 키: ssid, pass, s0~s2_ssid/pass, epoch, st_url, rot, rot_swap, auto_rot2,
  *            vol, spk_eq, brief_hash, night_mode, ntfy_topic
- *  - v2 새 키: csi_en, csi_sens, v2opt, br_day, br_sleep, brief_play
+ *  - v2 새 키: csi_en, csi_sens, v2opt, br_day, br_sleep, brief_play, rec_en, rec_thr
  *  - 아리 구데이터 정리(/api/ari/cleanup)가 개별 nvs_erase_key()로 지우는 키 15개:
  *      oai_key, hotword, alarms, bg_on, eye_theme, tts_model, tts_voice, llm_prov, gem_key,
  *      groq_key, tavily_key, llm_model, chk_date, chk_bits, prof_ok
@@ -17,7 +19,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.6"
+#define FW_VERSION "2.0.7"
 #endif
 
 #define FW_NAME "고니봇"
@@ -64,6 +66,8 @@
 #define NVS_KEY_BR_DAY      "br_day"     /* 평소 백라이트 % (10~100, 기본 100) */
 #define NVS_KEY_BR_SLEEP    "br_sleep"   /* 수면 중 백라이트 % (1~20, 기본 5) */
 #define NVS_KEY_BRIEF_PLAY  "brief_play" /* 마지막으로 기상 브리핑을 읽은 날짜 "YYYY-MM-DD" */
+#define NVS_KEY_REC_EN      "rec_en"     /* v2.0.7: 잠꼬대 녹음 ON/OFF (u8, 기본 1) — 아리 정리 대상 아님 */
+#define NVS_KEY_REC_THR     "rec_thr"    /* v2.0.7: 잠꼬대 녹음 소리 감지 민감도 10~100 (u8, 기본 70) */
 
 /* v2opt 비트 */
 #define V2OPT_MOOD          (1u << 0) /* #2 야간 화장실 케어 주황빛 무드등 10% */
@@ -151,9 +155,26 @@
 #define NTFY_POPUP_MS       30000     /* 알림 팝업 30초 뒤 시계 자동 복귀 */
 #define NTFY_RX_STACK       10240     /* v2.0.2: PSRAM 스택 우선(TLS·SD 로그만, NVS/플래시 쓰기 없음) · 실패 시 내부 SRAM 폴백 */
 
+/* ---------- v2.0.7 잠꼬대 자동 녹음 (sleep_rec.c · /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav) ----------
+ *  - 잠듬 감지(enter_sleep) 때부터 기상 판정(finalize_report_at_wake)까지, 소리가 문턱 이상이면 클립을 저장한다.
+ *  - 16kHz 16-bit mono PCM WAV · 앞 2초 프리롤(PSRAM 링) · 뒤 2초 조용하면 마감 · 최대 60초 · 1초 미만 무시.
+ *  - 보관은 하루치(오늘 날짜 폴더)만 — 새 잠듬 시작/부팅 후 날짜 유효 시 오래된 날짜 폴더 삭제. */
+#define SLEEP_REC_RATE         16000            /* 샘플레이트 Hz (16kHz 16-bit mono = 32,000 B/s) */
+#define SLEEP_REC_PREROLL_SEC  2                /* 앞 2초 프리롤 (PSRAM 링 버퍼) */
+#define SLEEP_REC_POST_SEC     2                /* 소리가 잦아든 뒤 2초 조용하면 클립 마감 */
+#define SLEEP_REC_MAX_SEC      60               /* 클립 1개 최대 60초 */
+#define SLEEP_REC_MIN_SEC      1                /* 1초 미만 클립은 버림 */
+#define SLEEP_REC_MAX_FILES    200              /* 날짜 폴더당 클립 안전 상한 */
+#define SLEEP_REC_SENS_DEFAULT 70               /* 소리 감지 민감도 기본 (10~100, 높을수록 작은 소리도 잡음) */
+#define SLEEP_REC_SENS_MIN     10
+#define SLEEP_REC_SENS_MAX     100
+#define SLEEP_REC_CHUNK_FRAMES 320              /* 20ms @16kHz 조각 (640B) */
+#define SLEEP_REC_GAIN_DB      33.0f            /* ES7210 입력 게인 (v0.4.7 검증값) */
+#define SLEEP_REC_STACK        8192             /* 녹음 태스크 스택 — PSRAM 우선, 실패 시 내부 SRAM 폴백 */
+
 /* ---------- SD카드 경로 (128GB FAT32, /sdcard) ---------- */
 #define SD_ROOT             "/sdcard"
-#define SD_AMBIENT_DIR      "/sdcard/ambient"
+#define SD_SLEEP_REC_DIR    "/sdcard/sleep_rec"
 #define SD_SLEEP_DIR        "/sdcard/sleep"
 #define SD_BRIEF_DIR        "/sdcard/briefing"
 #define SD_BRIEF_FILE       "/sdcard/briefing/today.wav"

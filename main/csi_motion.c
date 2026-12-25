@@ -31,6 +31,7 @@
 #include "app_config.h"
 #include "brief_player.h"
 #include "sd_store.h"
+#include "sleep_rec.h"
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
@@ -521,6 +522,8 @@ static void finalize_report_at_wake(int64_t now, int64_t wake_epoch)
         snprintf(sum, sizeof(sum), "수면 %d점 · %s", r.score, durs);
         ui_show_sleep_summary(sum, 60000);
     }
+    /* v2.0.7: 기상 판정 → 잠꼬대 녹음 정지 (진행 중인 클립은 정상 close) — 브리핑 재생보다 먼저 */
+    sleep_rec_on_wake();
     if ((s_opt & V2OPT_BRIEF_WAKE) != 0) {
         brief_player_wake_briefing();
     }
@@ -568,7 +571,8 @@ static void enter_sleep(int64_t now, int64_t quiet_since)
     fmt_hhmm(quiet_since, sa);
     const int qm = (int)((now - quiet_since) / 60);
     ui_set_sleeping(true);
-    brief_player_ambient_fadeout();
+    /* v2.0.7: 백색소음 페이드아웃 → 잠꼬대 자동 녹음 무장 (소리 감지 클립을 SD 에 하루치 보관) */
+    sleep_rec_on_sleep(quiet_since);
     sd_log("SLEEP", "sleep_at %s (quiet %dm, score=%d base=%.2f thr=%.2f)", sa, qm, (int)s_score, s_floor, s_thr);
     ESP_LOGI(TAG, "수면 시작 %s (조용 %d분)", sa, qm);
 }

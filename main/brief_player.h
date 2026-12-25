@@ -9,9 +9,11 @@
  *        PSRAM 다운로드 후 메모리 WAV 재생만 떼어 낸 모듈)
  *
  *  - 단일 오디오 태스크(내부 SRAM 스택 16KB)가 스피커를 혼자 쓴다.
- *  - 우선순위: 딩동 > 알림(ntfy) > 아침 브리핑 > 백색소음.
- *    알림/브리핑이 재생되면 백색소음은 잠시 멈췄다가 끝나면 다시 이어서 틀어 준다.
- *  - 수면 판정 시 백색소음은 자동 페이드아웃한다.
+ *  - 우선순위: 딩동 > 알림(ntfy) > 귀가 환영 > 아침 브리핑.
+ *  - v2.0.7: 백색소음(ambient) 기능 제거 — 잠들면 자동 종료하던 /sdcard/ambient 반복 재생·페이드아웃 삭제.
+ *  - v2.0.7: 반이중 오디오 버스 게이트 — 스피커(ES8311)와 마이크(ES7210, sleep_rec)는 같은 I2S 를
+ *            반이득으로 나눠 쓰므로 동시에 열지 않는다. 스피커 작업이 들어오면 오디오 태스크가
+ *            wanted 를 세우고 잠금을 잡으며, 잠꼬대 녹음 태스크는 그걸 보고 마이크를 닫고 양보한다.
  *  - 알림/브리핑 재생 중 화면 터치·물리 버튼 → brief_player_abort() 로 즉시 중단.
  */
 
@@ -20,7 +22,6 @@ typedef enum {
     BP_DING,
     BP_ALERT,
     BP_BRIEF,
-    BP_AMBIENT,
 } bp_state_t;
 
 void brief_player_init(void);
@@ -57,10 +58,10 @@ void brief_player_wake_briefing(void);        /* 기상 감지 → 오늘 날짜
 bool brief_player_brief_played_today(void);
 bool brief_player_brief_downloading(void);
 
-/* ---------- 백색소음 (/sdcard/ambient 폴더의 wav) ---------- */
-bool brief_player_ambient_start(const char *filename);
-void brief_player_ambient_stop(void);
-void brief_player_ambient_fadeout(void); /* 잠들면 서서히 페이드아웃 후 정지 */
-bool brief_player_ambient_playing(void);
-bool brief_player_ambient_wanted(void);
-const char *brief_player_ambient_current(void);
+/* ---------- v2.0.7 반이중 오디오 버스 게이트 (sleep_rec.c 잠꼬대 녹음용) ----------
+ *  - brief_player_bus_lock(): 한 청크 동안 버스를 잠근다. 잠근 뒤 wanted 가 켜져 있으면 마이크를 닫고 반납한다.
+ *  - brief_player_bus_wanted(): 스피커 재생 직전(오디오 태스크가 잠금을 기다리는 중) true.
+ *  - 스피커 작업은 wanted=true → 잠금 → 재생 → wanted=false 순서라, 잠금을 잡은 시점엔 마이크가 닫혀 있다. */
+bool brief_player_bus_lock(uint32_t timeout_ms);
+void brief_player_bus_unlock(void);
+bool brief_player_bus_wanted(void);

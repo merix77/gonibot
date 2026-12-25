@@ -19,6 +19,7 @@ idf_component_register(
         "sd_store.c"
         "csi_motion.c"
         "brief_player.c"
+        "sleep_rec.c"
         "ntfy_rx.c"
         "fonts/gonibot_font_clock184.c"
         "fonts/gonibot_font_date24.c"

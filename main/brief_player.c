@@ -1,6 +1,8 @@
-/* v2.0.0 — 초경량 스피커·WAV 재생기 (ES8311 · 볼륨/EQ · 딩동 · 브리핑/알림 WAV · 백색소음)
+/* v2.0.0 — 초경량 스피커·WAV 재생기 (ES8311 · 볼륨/EQ · 딩동 · 브리핑/알림 WAV)
  * v2.0.6 — 부팅/재부팅 완료 딩동 1회(brief_player_play_boot_ding) · 귀가 환영 안내(딩동 → welcome WAV,
- *          우선순위 딩동 > 알림 > 귀가 환영 > 아침 브리핑 > 백색소음) */
+ *          우선순위 딩동 > 알림 > 귀가 환영 > 아침 브리핑)
+ * v2.0.7 — 백색소음(ambient) 재생·페이드아웃·상태 코드 제거 · 반이중 오디오 버스 게이트(wanted + 잠금)
+ *          — 스피커 재생 중에는 잠꼬대 녹음(sleep_rec) 마이크가 열려 있지 않게 한다 */
 #include "brief_player.h"
 
 #include <errno.h>
@@ -27,6 +29,7 @@
 #include "app_config.h"
 #include "csi_motion.h"
 #include "sd_store.h"
+#include "sleep_rec.h"
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
@@ -39,10 +42,63 @@ static const char *TAG = "brief";
 #define HTTP_EAGAIN_RETRY 2
 #define TONE_BUF_SAMPLES  2048
 #define WAV_DATA_UNKNOWN  0xFFFFFFFFu
-#define AMBIENT_FADE_MS   30000 /* 잠들면 30초에 걸쳐 서서히 꺼짐 */
 
 static SemaphoreHandle_t s_mtx = NULL;
 static SemaphoreHandle_t s_sem = NULL;
+
+/* v2.0.7: 반이중 오디오 버스 — 스피커(ES8311)와 마이크(ES7210, sleep_rec)를 동시에 열지 않는다. */
+static SemaphoreHandle_t s_bus_mtx = NULL;
+static volatile bool s_bus_wanted = false;
+
+/* 스피커 작업 전: wanted 를 세우고 버스 잠금을 잡는다(잠꼬대 녹음 태스크는 wanted 를 보고 마이크를 닫고 양보).
+ * 잠금을 잡은 뒤 마이크가 아직 열려 있으면 잠시 양보하며 닫힐 때까지 기다린다. */
+static void audio_bus_take(void)
+{
+    s_bus_wanted = true;
+    if (s_bus_mtx == NULL) {
+        return;
+    }
+    for (int i = 0; i < 60; i++) {
+        if (xSemaphoreTake(s_bus_mtx, pdMS_TO_TICKS(50)) != pdTRUE) {
+            continue;
+        }
+        if (!sleep_rec_mic_open()) {
+            return; /* 마이크 닫힘 확인 — 스피커를 열어도 된다 */
+        }
+        xSemaphoreGive(s_bus_mtx); /* 녹음 태스크가 마이크를 닫게 잠금을 잠시 내놓는다 */
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    ESP_LOGW(TAG, "오디오 버스 잠금 대기 초과 — 그대로 재생");
+    (void)xSemaphoreTake(s_bus_mtx, pdMS_TO_TICKS(50));
+}
+
+static void audio_bus_give(void)
+{
+    s_bus_wanted = false;
+    if (s_bus_mtx != NULL) {
+        xSemaphoreGive(s_bus_mtx);
+    }
+}
+
+bool brief_player_bus_lock(uint32_t timeout_ms)
+{
+    if (s_bus_mtx == NULL) {
+        return false;
+    }
+    return xSemaphoreTake(s_bus_mtx, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
+}
+
+void brief_player_bus_unlock(void)
+{
+    if (s_bus_mtx != NULL) {
+        xSemaphoreGive(s_bus_mtx);
+    }
+}
+
+bool brief_player_bus_wanted(void)
+{
+    return s_bus_wanted;
+}
 
 /* ---------- 큰 버퍼 (PSRAM, 지연 할당) ---------- */
 static uint8_t *s_in = NULL;   /* WAV 읽기 버퍼 4KB */
@@ -381,13 +437,6 @@ static int64_t s_wake_poll_ms = 0;
 static int64_t s_wake_log_ms = 0;
 static char s_played_date[12] = "";
 
-static char s_amb_name[48] = "";
-static volatile bool s_amb_want = false;
-static volatile bool s_amb_playing = false;
-static volatile bool s_amb_fading = false;
-static volatile bool s_amb_restart = false;
-static int64_t s_amb_fade_ms = 0;
-
 static void notify_task(void)
 {
     if (s_sem != NULL) {
@@ -404,21 +453,12 @@ static void wait_task(uint32_t ms)
     }
 }
 
-static bool priority_waiting(void)
-{
-    return s_abort || s_ding_pending || s_alert_pending || s_welcome_pending || s_brief_pending;
-}
-
 static void update_idle_state(void)
 {
     if (s_busy) {
         return;
     }
-    if (s_amb_playing || (s_amb_want && !s_amb_fading)) {
-        s_state = BP_AMBIENT;
-    } else {
-        s_state = BP_IDLE;
-    }
+    s_state = BP_IDLE;
 }
 
 bp_state_t brief_player_state(void)
@@ -440,8 +480,6 @@ const char *brief_player_state_name(void)
         return "alert";
     case BP_BRIEF:
         return "brief";
-    case BP_AMBIENT:
-        return "ambient";
     default:
         return "idle";
     }
@@ -518,7 +556,7 @@ typedef struct {
     uint32_t data_remaining;
 } wav_info_t;
 
-typedef enum { WAV_OK = 0, WAV_ERR, WAV_ABORT, WAV_INTERRUPT } wav_res_t;
+typedef enum { WAV_OK = 0, WAV_ERR, WAV_ABORT } wav_res_t;
 
 static uint32_t rd_le32(const uint8_t *p)
 {
@@ -605,10 +643,8 @@ static bool parse_wav_header(wav_src_t *s, wav_info_t *info)
     return false;
 }
 
-/* WAV 하나를 끝까지 재생한다.
- *  ambient=true 이면 재생 조각마다 우선순위 작업/중단/페이드를 확인하고 WAV_INTERRUPT 로 빠져나온다.
- *  fade_scale(0..1)는 ambient 페이드아웃용 (1.0 = 원음). */
-static wav_res_t play_wav_src(wav_src_t *src, bool ambient)
+/* WAV 하나를 끝까지 재생한다. s_abort 가 서면 WAV_ABORT 로 빠져나온다. */
+static wav_res_t play_wav_src(wav_src_t *src)
 {
     if (!bufs_ensure()) {
         return WAV_ERR;
@@ -644,22 +680,6 @@ static wav_res_t play_wav_src(wav_src_t *src, bool ambient)
         if (s_abort) {
             res = WAV_ABORT;
             break;
-        }
-        if (ambient && (s_ding_pending || s_alert_pending || s_welcome_pending || s_brief_pending || s_amb_restart)) {
-            res = WAV_INTERRUPT;
-            break;
-        }
-        float fade = 1.0f;
-        if (ambient && s_amb_fading) {
-            const int64_t el = (esp_timer_get_time() / 1000) - s_amb_fade_ms;
-            if (el >= AMBIENT_FADE_MS) {
-                res = WAV_INTERRUPT;
-                break;
-            }
-            fade = 1.0f - (float)el / (float)AMBIENT_FADE_MS;
-            if (fade < 0.0f) {
-                fade = 0.0f;
-            }
         }
         int want = want_max;
         if (w.data_remaining != WAV_DATA_UNKNOWN) {
@@ -703,16 +723,11 @@ static wav_res_t play_wav_src(wav_src_t *src, bool ambient)
             out_bytes = frames * 2;
         }
         const int32_t gq8 = gain_q8();
-        if (gq8 > 0 && (fade > 0.001f)) {
+        if (gq8 > 0) {
             if (eq_on) {
-                apply_eq_voice(out16, frames, &eq_hp, &eq_pk, gq8, fade);
-            } else if (fade >= 0.999f) {
-                apply_gain(out16, frames, gq8);
+                apply_eq_voice(out16, frames, &eq_hp, &eq_pk, gq8, 1.0f);
             } else {
-                for (int i = 0; i < frames; i++) {
-                    const int32_t v = (int32_t)((float)out16[i] * (float)gq8 * fade / 256.0f);
-                    out16[i] = soft_limit(v);
-                }
+                apply_gain(out16, frames, gq8);
             }
         } else {
             memset(out16, 0, (size_t)out_bytes);
@@ -745,7 +760,7 @@ static wav_res_t play_wav_memory(const uint8_t *wav, size_t len)
     src.kind = 0;
     src.mem = wav;
     src.mem_len = len;
-    return play_wav_src(&src, false);
+    return play_wav_src(&src);
 }
 
 /* ---------- HTTPS WAV 다운로드 (PSRAM 2.5MB, 1회만 받는다) ---------- */
@@ -1001,55 +1016,6 @@ static void do_welcome_job(const welcome_job_t *job)
     }
 }
 
-/* ---------- 백색소음 무한 반복 재생 ---------- */
-static void play_ambient_loop(const char *name)
-{
-    char path[96];
-    if (!sd_ambient_path(name, path, sizeof(path))) {
-        s_amb_want = false;
-        return;
-    }
-    s_amb_playing = true;
-    s_state = BP_AMBIENT;
-    sd_log("SD", "백색소음 재생 시작 ambient/%s", name);
-    while (s_amb_want && !s_amb_fading && !s_amb_restart && !priority_waiting()) {
-        FILE *fp = fopen(path, "rb");
-        if (fp == NULL) {
-            ESP_LOGW(TAG, "백색소음 열기 실패: %s", path);
-            s_amb_want = false;
-            break;
-        }
-        wav_src_t src;
-        memset(&src, 0, sizeof(src));
-        src.kind = 1;
-        src.fp = fp;
-        const wav_res_t r = play_wav_src(&src, true);
-        fclose(fp);
-        if (r == WAV_ABORT) {
-            s_amb_want = false; /* 재생 중지 버튼 */
-            break;
-        }
-        if (r == WAV_INTERRUPT) {
-            break; /* 상위 작업 도착 또는 페이드 완료 */
-        }
-        if (r == WAV_ERR) {
-            s_amb_want = false;
-            break;
-        }
-        /* WAV_OK → 처음부터 다시 반복 */
-    }
-    s_amb_playing = false;
-    if (s_amb_restart) {
-        s_amb_restart = false; /* 다른 파일 요청 — want는 그대로 두고 다음 루프에서 새로 시작 */
-        return;
-    }
-    if (s_amb_fading && s_amb_want) {
-        s_amb_want = false;
-        sd_log("SD", "백색소음 페이드아웃 완료 (수면)");
-    }
-    s_amb_fading = false;
-}
-
 /* ---------- 기상 브리핑 대기 ---------- */
 static void poll_wake_armed(void)
 {
@@ -1170,8 +1136,6 @@ static void clear_pending_all(void)
     s_brief_pending = false;
     s_welcome_pending = false;
     s_wake_armed = false;
-    s_amb_want = false;
-    s_amb_fading = false;
     xSemaphoreGive(s_mtx);
 }
 
@@ -1192,7 +1156,9 @@ static void audio_task(void *arg)
         if (take_ding()) {
             s_busy = true;
             s_state = BP_DING;
+            audio_bus_take(); /* v2.0.7: 잠꼬대 녹음 마이크가 닫힐 때까지 기다렸다 스피커를 연다 */
             (void)play_dingdong_once();
+            audio_bus_give();
             s_busy = false;
             update_idle_state();
             continue;
@@ -1208,6 +1174,7 @@ static void audio_task(void *arg)
             }
             sd_log("NTFY", "알림 재생 시작: %.40s (%d회, %uKB)", aj.title[0] ? aj.title : aj.body, aj.repeats,
                    (unsigned)(aj.len / 1024));
+            audio_bus_take();
             if (!s_abort) {
                 (void)play_dingdong_once();
             }
@@ -1220,6 +1187,7 @@ static void audio_task(void *arg)
                     }
                 }
             }
+            audio_bus_give();
             if (aj.wav != NULL) {
                 heap_caps_free(aj.wav);
             }
@@ -1235,7 +1203,9 @@ static void audio_task(void *arg)
         if (take_welcome(&wj)) {
             s_busy = true;
             s_state = BP_BRIEF; /* 재생 중 중단·표시는 브리핑과 같은 경로를 쓴다 */
+            audio_bus_take();
             do_welcome_job(&wj);
+            audio_bus_give();
             s_busy = false;
             update_idle_state();
             continue;
@@ -1246,7 +1216,9 @@ static void audio_task(void *arg)
         if (take_brief(&bj)) {
             s_busy = true;
             s_state = BP_BRIEF;
+            audio_bus_take();
             do_brief_job(&bj);
+            audio_bus_give();
             s_busy = false;
             update_idle_state();
             continue;
@@ -1256,23 +1228,14 @@ static void audio_task(void *arg)
         if (take_brief(&bj)) {
             s_busy = true;
             s_state = BP_BRIEF;
+            audio_bus_take();
             do_brief_job(&bj);
+            audio_bus_give();
             s_busy = false;
             update_idle_state();
             continue;
         }
 
-        /* 4순위: 백색소음 */
-        if (s_amb_want && !s_amb_playing) {
-            if (s_amb_fading) {
-                s_amb_want = false;
-                s_amb_fading = false;
-            } else {
-                play_ambient_loop(s_amb_name);
-            }
-            update_idle_state();
-            continue;
-        }
         update_idle_state();
         wait_task(1000);
     }
@@ -1388,60 +1351,6 @@ void brief_player_wake_briefing(void)
 #endif
 }
 
-bool brief_player_ambient_start(const char *filename)
-{
-    if (!sd_ambient_valid_name(filename)) {
-        return false;
-    }
-    xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200));
-    if (s_amb_playing && strcmp(s_amb_name, filename) != 0) {
-        s_amb_restart = true; /* 다른 파일로 교체 요청 */
-    }
-    snprintf(s_amb_name, sizeof(s_amb_name), "%s", filename);
-    s_amb_want = true;
-    s_amb_fading = false;
-    s_abort = false;
-    xSemaphoreGive(s_mtx);
-    notify_task();
-    return true;
-}
-
-void brief_player_ambient_stop(void)
-{
-    s_amb_want = false;
-    s_amb_fading = false;
-    if (s_amb_playing) {
-        s_abort = true; /* 백색소음 루프만 빠져나가게 — 상위 작업은 clear_pending_all에서 지운다 */
-    }
-    notify_task();
-}
-
-void brief_player_ambient_fadeout(void)
-{
-    if (!s_amb_want && !s_amb_playing) {
-        return;
-    }
-    s_amb_fading = true;
-    s_amb_fade_ms = esp_timer_get_time() / 1000;
-    sd_log("SLEEP", "백색소음 자동 페이드아웃 시작 (%s, %d초)", s_amb_name, AMBIENT_FADE_MS / 1000);
-    notify_task();
-}
-
-bool brief_player_ambient_playing(void)
-{
-    return s_amb_playing;
-}
-
-bool brief_player_ambient_wanted(void)
-{
-    return s_amb_want;
-}
-
-const char *brief_player_ambient_current(void)
-{
-    return s_amb_name;
-}
-
 void brief_player_abort(void)
 {
     s_abort = true;
@@ -1455,6 +1364,9 @@ void brief_player_init(void)
     }
     if (s_sem == NULL) {
         s_sem = xSemaphoreCreateBinary();
+    }
+    if (s_bus_mtx == NULL) {
+        s_bus_mtx = xSemaphoreCreateMutex();
     }
     (void)brief_player_volume_get();
     (void)brief_player_spk_eq_get();

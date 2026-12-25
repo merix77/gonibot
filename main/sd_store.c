@@ -1,4 +1,5 @@
-/* v2.0.0 — 128GB SD카드(FAT32) 저장소: 마운트·일별 진단 로그·수면 CSV·브리핑 캐시·백색소음·설정 백업 */
+/* v2.0.0 — 128GB SD카드(FAT32) 저장소: 마운트·일별 진단 로그·수면 CSV·브리핑 캐시·설정 백업
+ * v2.0.7 — 백색소음(ambient) 제거 · 잠꼬대 녹음(/sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav, 하루치 보관) 추가 */
 #include "sd_store.h"
 
 #include <ctype.h>
@@ -21,6 +22,7 @@
 #include "freertos/semphr.h"
 
 #include "app_config.h"
+#include "sleep_rec.h"
 #include "timesync.h"
 
 #ifndef BSP_SD_MOUNT_POINT
@@ -145,12 +147,12 @@ void sd_store_init(void)
     s_last_err[0] = '\0';
 
     /* 폴더 준비 (이미 있으면 mkdir는 EEXIST — 결과는 존재 확인) */
-    const char *dirs[] = {SD_AMBIENT_DIR, SD_SLEEP_DIR, SD_BRIEF_DIR, SD_CONFIG_DIR, SD_LOGS_DIR};
+    const char *dirs[] = {SD_SLEEP_REC_DIR, SD_SLEEP_DIR, SD_BRIEF_DIR, SD_CONFIG_DIR, SD_LOGS_DIR};
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
         (void)mkdir(dirs[i], 0777);
     }
     if (!dir_exists(SD_LOGS_DIR) || !dir_exists(SD_SLEEP_DIR) || !dir_exists(SD_BRIEF_DIR) ||
-        !dir_exists(SD_AMBIENT_DIR) || !dir_exists(SD_CONFIG_DIR)) {
+        !dir_exists(SD_SLEEP_REC_DIR) || !dir_exists(SD_CONFIG_DIR)) {
         snprintf(s_last_err, sizeof(s_last_err), "mkdir failed");
         ESP_LOGW(TAG, "SD 폴더를 만들지 못했습니다");
         return;
@@ -626,111 +628,201 @@ void sd_brief_cache_clear(void)
     remove(SD_BRIEF_META);
 }
 
-/* ---------- 백색소음 ---------- */
+/* ---------- v2.0.7 잠꼬대 녹음: /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav ---------- */
 
-static bool ends_with_wav_ci(const char *s)
+static bool hms_name_ok(const char *name)
 {
-    const size_t n = strlen(s);
-    if (n < 5) {
+    /* "HHMMSS.wav" 10자 — 숫자 6자 + ".wav" */
+    if (name == NULL || strlen(name) != 10 || strncmp(name + 6, ".wav", 4) != 0) {
         return false;
     }
-    const char *p = s + n - 4;
-    return p[0] == '.' && tolower((unsigned char)p[1]) == 'w' && tolower((unsigned char)p[2]) == 'a' &&
-           tolower((unsigned char)p[3]) == 'v';
+    for (int i = 0; i < 6; i++) {
+        if (!isdigit((unsigned char)name[i])) {
+            return false;
+        }
+    }
+    return true;
 }
 
-int sd_ambient_list(char names[][48], int max)
+static uint32_t rd_le32_sd(const uint8_t *p)
 {
-    if (!s_ready || names == NULL || max <= 0) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+bool sd_sleep_rec_path(const char *rel, char *out, size_t len)
+{
+    if (out == NULL || len == 0 || !sleep_rec_rel_path_ok(rel)) {
+        return false;
+    }
+    const int n = snprintf(out, len, "%s/%s", SD_SLEEP_REC_DIR, rel);
+    return n > 0 && n < (int)len;
+}
+
+bool sd_sleep_rec_ensure_day(const char *date)
+{
+    if (!s_ready || !sleep_rec_date_ok(date)) {
+        return false;
+    }
+    if (!dir_exists(SD_SLEEP_REC_DIR)) {
+        (void)mkdir(SD_SLEEP_REC_DIR, 0777);
+    }
+    if (!dir_exists(SD_SLEEP_REC_DIR)) {
+        return false;
+    }
+    char day[64];
+    const int n = snprintf(day, sizeof(day), "%s/%s", SD_SLEEP_REC_DIR, date);
+    if (n <= 0 || n >= (int)sizeof(day)) {
+        return false;
+    }
+    if (!dir_exists(day)) {
+        (void)mkdir(day, 0777);
+    }
+    return dir_exists(day);
+}
+
+int sd_sleep_rec_count_day(const char *date)
+{
+    if (!s_ready || !sleep_rec_date_ok(date)) {
         return 0;
     }
-    DIR *d = opendir(SD_AMBIENT_DIR);
+    char dir[64];
+    snprintf(dir, sizeof(dir), "%s/%s", SD_SLEEP_REC_DIR, date);
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        return 0;
+    }
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (hms_name_ok(e->d_name)) {
+            n++;
+        }
+    }
+    closedir(d);
+    return n;
+}
+
+static int sleep_rec_cmp_name(const void *a, const void *b)
+{
+    return strcmp(((const sleep_rec_file_t *)a)->name, ((const sleep_rec_file_t *)b)->name);
+}
+
+int sd_sleep_rec_list(const char *date, sleep_rec_file_t *out, int max)
+{
+    if (!s_ready || out == NULL || max <= 0 || !sleep_rec_date_ok(date)) {
+        return 0;
+    }
+    char dir[64];
+    snprintf(dir, sizeof(dir), "%s/%s", SD_SLEEP_REC_DIR, date);
+    DIR *d = opendir(dir);
     if (d == NULL) {
         return 0;
     }
     int n = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL && n < max) {
-        if (e->d_name[0] == '.' || !ends_with_wav_ci(e->d_name)) {
+        const char *nm = e->d_name;
+        if (!hms_name_ok(nm)) {
             continue;
         }
-        snprintf(names[n], 48, "%s", e->d_name);
-        n++;
+        char p[112];
+        const int pl = snprintf(p, sizeof(p), "%s/%s", dir, nm);
+        if (pl <= 0 || pl >= (int)sizeof(p)) {
+            continue;
+        }
+        struct stat st;
+        if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) {
+            continue;
+        }
+        sleep_rec_file_t it;
+        memset(&it, 0, sizeof(it));
+        snprintf(it.name, sizeof(it.name), "%s", nm);
+        it.size = (uint32_t)st.st_size;
+        uint32_t pcm = (st.st_size > 44) ? (uint32_t)(st.st_size - 44) : 0;
+        FILE *fp = fopen(p, "rb");
+        if (fp != NULL) {
+            uint8_t h[44];
+            if (fread(h, 1, 44, fp) == 44 && memcmp(h, "RIFF", 4) == 0 && memcmp(h + 8, "WAVE", 4) == 0) {
+                pcm = rd_le32_sd(h + 40); /* 마감 때 기록한 실제 data 크기 */
+            }
+            fclose(fp);
+        }
+        it.ms = (uint32_t)(((uint64_t)pcm * 1000u) / (SLEEP_REC_RATE * 2u));
+        out[n++] = it;
     }
     closedir(d);
+    if (n > 1) {
+        qsort(out, (size_t)n, sizeof(out[0]), sleep_rec_cmp_name);
+    }
     return n;
 }
 
-bool sd_ambient_valid_name(const char *name)
-{
-    if (name == NULL || name[0] == '\0' || strlen(name) >= 48) {
-        return false;
-    }
-    if (strchr(name, '/') != NULL || strchr(name, '\\') != NULL || strstr(name, "..") != NULL) {
-        return false;
-    }
-    return ends_with_wav_ci(name);
-}
-
-bool sd_ambient_path(const char *name, char *out, size_t len)
-{
-    if (!sd_ambient_valid_name(name)) {
-        return false;
-    }
-    const int n = snprintf(out, len, "%s/%s", SD_AMBIENT_DIR, name);
-    return n > 0 && n < (int)len;
-}
-
-/* v2.0.3 웹 업로드·삭제용 — 경로 문자·공백·한글 금지, 영문/숫자/밑줄/하이픈/점만, .wav(대소문자 무시), 5~40자 */
-bool sd_ambient_upload_name_ok(const char *name)
-{
-    if (name == NULL) {
-        return false;
-    }
-    const size_t n = strlen(name);
-    if (n < 5 || n > 40) {
-        return false;
-    }
-    if (!ends_with_wav_ci(name) || name[0] == '.') {
-        return false;
-    }
-    if (strstr(name, "..") != NULL) {
-        return false;
-    }
-    for (size_t i = 0; i < n; i++) {
-        const unsigned char c = (unsigned char)name[i];
-        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
-                        c == '-' || c == '.';
-        if (!ok) {
-            return false;
-        }
-    }
-    /* 확장자(.wav) 앞에 이름이 1자 이상 있어야 한다 */
-    return n > 4 && name[n - 4] == '.';
-}
-
-bool sd_ambient_ensure_dir(void)
+bool sd_sleep_rec_delete(const char *rel)
 {
     if (!s_ready) {
         return false;
     }
-    if (!dir_exists(SD_AMBIENT_DIR)) {
-        (void)mkdir(SD_AMBIENT_DIR, 0777);
-    }
-    return dir_exists(SD_AMBIENT_DIR);
-}
-
-bool sd_ambient_delete(const char *name)
-{
-    if (!s_ready || !sd_ambient_upload_name_ok(name)) {
-        return false;
-    }
-    char path[64];
-    const int n = snprintf(path, sizeof(path), "%s/%s", SD_AMBIENT_DIR, name);
-    if (n <= 0 || n >= (int)sizeof(path)) {
+    char path[112];
+    if (!sd_sleep_rec_path(rel, path, sizeof(path))) {
         return false;
     }
     return remove(path) == 0;
+}
+
+int sd_sleep_rec_clear_all(void)
+{
+    if (!s_ready) {
+        return 0;
+    }
+    DIR *d = opendir(SD_SLEEP_REC_DIR);
+    if (d == NULL) {
+        return 0;
+    }
+    int removed = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!sleep_rec_date_ok(e->d_name)) {
+            continue;
+        }
+        char child[80];
+        const int cn = snprintf(child, sizeof(child), "%s/%s", SD_SLEEP_REC_DIR, e->d_name);
+        if (cn <= 0 || cn >= (int)sizeof(child)) {
+            continue;
+        }
+        if (sd_remove_tree(child)) {
+            removed++;
+        }
+    }
+    closedir(d);
+    return removed;
+}
+
+int sd_sleep_rec_cleanup_old(const char *keep_date)
+{
+    if (!s_ready || !sleep_rec_date_ok(keep_date)) {
+        return 0;
+    }
+    DIR *d = opendir(SD_SLEEP_REC_DIR);
+    if (d == NULL) {
+        return 0;
+    }
+    int removed = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!sleep_rec_old_date_folder(e->d_name, keep_date)) {
+            continue; /* 오늘 날짜 폴더·날짜가 아닌 항목은 건드리지 않는다 */
+        }
+        char child[80];
+        const int cn = snprintf(child, sizeof(child), "%s/%s", SD_SLEEP_REC_DIR, e->d_name);
+        if (cn <= 0 || cn >= (int)sizeof(child)) {
+            continue;
+        }
+        if (sd_remove_tree(child)) {
+            removed++;
+        }
+    }
+    closedir(d);
+    return removed;
 }
 
 /* ---------- 설정 백업 ---------- */

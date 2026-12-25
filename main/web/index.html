@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>고니봇 v2.0.6</title>
+<title>고니봇 v2.0.7</title>
 <style>
   :root{
     --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
@@ -93,7 +93,10 @@
   .file{display:block;border:1px dashed #3a4150;border-radius:12px;padding:13px;text-align:center;color:var(--muted);font-size:13px;font-weight:600;cursor:pointer;margin-top:8px}
   .file:hover{border-color:var(--ok);color:var(--text)}
   #fwFile{display:none}
-  #ambFile{display:none}
+  .clip{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card2);border:1px solid #202531;border-radius:11px;padding:9px 11px;margin-top:7px;flex-wrap:wrap}
+  .clip-meta b{font-size:13px}
+  .clip-meta span{font-size:11px;color:var(--muted);margin-left:6px}
+  .clip audio{width:100%;height:34px;margin-top:2px}
   .wf-form{background:var(--card2);border:1px solid #2a3040;border-radius:12px;padding:12px;margin-top:9px;display:none}
   .wf-form.open{display:block}
   .wf-form label{display:block;font-size:11px;color:var(--muted);margin:9px 0 4px;font-weight:600}
@@ -124,7 +127,7 @@
     <div class="brand">
       <div class="dot" id="dot"></div>
       <div class="title">고니봇</div>
-      <div class="ver" id="ver">v2.0.6</div>
+      <div class="ver" id="ver">v2.0.7</div>
     </div>
     <div class="pill">
       <span>Wi-Fi <b id="hdrRssi">-</b></span>
@@ -217,7 +220,7 @@
 
     <div class="card">
       <div class="card-hd">
-        <div class="card-t">아침 브리핑 · 수면 사운드</div>
+        <div class="card-t">아침 브리핑</div>
         <div class="badge" id="brBadge">-</div>
       </div>
       <div class="row">
@@ -227,31 +230,32 @@
       <div class="row" style="border-bottom:0">
         <div class="row-l"><b>오늘 브리핑</b><span id="brText" style="display:block;max-height:52px;overflow:hidden">-</span></div>
       </div>
-      <div class="btn-row">
+      <div class="btn-row tri">
         <button class="btn pri" id="btnBrief" onclick="briefPlay()">지금 브리핑 듣기</button>
         <button class="btn" id="btnWelcome" onclick="welcomePlay()">귀가 안내 듣기</button>
         <button class="btn" onclick="stopAll()">재생 중지</button>
       </div>
-      <div class="row" style="margin-top:10px;border-top:1px solid #1c2029;padding-top:12px">
-        <div class="row-l"><b>백색소음 (SD ambient/)</b><span>잠들면 서서히 페이드아웃 자동 종료</span></div>
-        <select id="ambSel"></select>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-t">잠꼬대 녹음</div>
+        <div class="badge" id="recBadge">-</div>
       </div>
+      <div class="row">
+        <div class="row-l"><b>잠꼬대 녹음 켜기</b><span>잠들면 자동 녹음 시작 · 기상 판정 때 정지 · SD 하루치만 보관</span></div>
+        <label class="sw"><input type="checkbox" id="opRecEn" onchange="setOpt('rec_en',this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="range-box" style="margin-top:8px">
+        <div class="range-hd"><span>소리 감지 민감도</span><b id="recSensLbl">중간 (70)</b></div>
+        <input type="range" id="recSens" min="10" max="100" step="1" value="70" onchange="setRecSens(this.value)">
+      </div>
+      <div class="hint" id="recInfo" style="text-align:left;padding-top:2px">-</div>
       <div class="btn-row">
-        <button class="btn amber" onclick="ambPlay()">사운드 재생</button>
-        <button class="btn" onclick="ambStop()">끄기</button>
+        <button class="btn" onclick="recReload(true)">목록 새로고침</button>
+        <button class="btn red" onclick="recDelAll()">오늘 클립 전체 삭제</button>
       </div>
-      <div style="margin-top:12px;padding-top:12px;border-top:1px solid #1c2029">
-        <div class="row-l"><b>WAV 파일 올리기</b><span>SD카드 /sdcard/ambient/ 에 바로 저장 — 영문·숫자·밑줄(_)·하이픈(-) 파일명, .wav, 16MB까지</span></div>
-        <label class="file" for="ambFile">WAV 파일 올리기 (.wav)</label>
-        <input type="file" id="ambFile" accept=".wav,audio/wav">
-        <div class="hint" id="ambName" style="text-align:left;padding-top:6px">아직 고른 파일이 없습니다.</div>
-        <div class="bar"><i id="ambBar"></i></div>
-        <div class="btn-row">
-          <button class="btn pri" id="btnAmbUpload" onclick="ambUpload()" disabled>SD에 올리기</button>
-          <button class="btn red" id="btnAmbDel" onclick="ambDel()" disabled>선택 파일 SD에서 삭제</button>
-        </div>
-        <div class="hint" id="ambMsg" style="text-align:left;padding-top:6px">폰에서 고른 .wav 파일을 SD카드 ambient 폴더로 바로 올립니다.</div>
-      </div>
+      <div id="recList"><div class="hint" style="text-align:left;padding-top:8px">잠꼬대 클립을 불러오는 중...</div></div>
     </div>
 
     <div class="card">
@@ -352,7 +356,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t">아리 구데이터 정리 · 업데이트</div>
-        <div class="badge blue" id="otaBadge">최신 v2.0.6</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.7</div>
       </div>
       <div class="row">
         <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
@@ -383,12 +387,12 @@
     </div>
   </div>
 
-  <div class="hint">고니봇 v2.0.6 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
+  <div class="hint">고니봇 v2.0.7 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
 <div class="toast" id="toast"></div>
 
 <script>
-let S=null, toastT=0, uploading=false, fwSel=null, ambPick=null, wfOpen=false;
+let S=null, toastT=0, uploading=false, fwSel=null, wfOpen=false, recClipsSig='';
 const $=id=>document.getElementById(id);
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2200)}
 async function api(path,opt){const r=await fetch(path,Object.assign({cache:'no-store'},opt||{}));return r.json()}
@@ -528,6 +532,8 @@ function renderFull(s){
   renderTimeline(s.sleep.timeline,s.sleep);
   renderWeek(s.sleep.week);
   renderBrief(s.brief);
+  renderRecState(s.sleep_rec);
+  recReload();
 
   $('sens').value=s.motion.sens;
   $('sensLbl').textContent=(s.motion.sens<=40?'낮음':(s.motion.sens<=70?'중간':'높음'))+' ('+s.motion.sens+')';
@@ -544,19 +550,6 @@ function renderFull(s){
   renderImu(s.display);
   $('opNight').checked=!!s.display.night_mode;
   $('opEq').checked=!!s.display.spk_eq;
-
-  // ambient list
-  const sel=$('ambSel');const cur=s.ambient.current||'';
-  const files=s.ambient.files||[];
-  $('btnAmbDel').disabled=!files.length;
-  if(sel.dataset.sig!==files.join('|')){
-    sel.dataset.sig=files.join('|');
-    sel.innerHTML='';
-    if(!files.length){const o=document.createElement('option');o.value='';o.textContent='ambient/*.wav 없음';sel.appendChild(o)}
-    files.forEach(f=>{const o=document.createElement('option');o.value=f;o.textContent=f;sel.appendChild(o)});
-    if(cur&&files.includes(cur))sel.value=cur;
-  }
-  if(s.ambient.playing)$('ambSel').value=cur||sel.value;
 
   // wifi slots
   const ws=$('wifiSlots');ws.innerHTML='';
@@ -599,6 +592,7 @@ async function poll(){
     const pl=s.play||{};
     $('btnBrief').textContent=pl.state==='brief'?'브리핑 재생 중…':'지금 브리핑 듣기';
     if(s.brief_played_today&&S&&S.brief)S.brief.played_today=true;
+    if(s.sleep_rec_live&&S&&S.sleep_rec)renderRecState(Object.assign({},S.sleep_rec,{state:s.sleep_rec_live.state,recording:s.sleep_rec_live.recording,armed:s.sleep_rec_live.armed,clips_today:s.sleep_rec_live.clips_today}));
   }catch(e){}
   mvBusy=false;
 }
@@ -618,8 +612,67 @@ async function setRange(k,v,lbl,unit){
 async function briefPlay(){const r=await post('/api/briefing/play',{});toast(r.ok?'브리핑 재생 요청':'요청 실패')}
 async function welcomePlay(){const r=await post('/api/welcome/test',{});toast(r.ok?(r.ready?'귀가 안내 재생 요청':'오늘 귀가 안내 없음 — 기본 환영 재생'):'요청 실패')}
 async function stopAll(){await post('/api/alert/stop',{});toast('재생을 중지했어요')}
-async function ambPlay(){const f=$('ambSel').value;if(!f){toast('ambient 폴더에 wav 파일이 없어요');return}const r=await post('/api/ambient/toggle',{file:f});toast(r.ok?f+' 재생':'재생 실패')}
-async function ambStop(){await post('/api/ambient/toggle',{stop:true});toast('백색소음 꺼짐')}
+
+/* ---- v2.0.7 잠꼬대 녹음 (백색소음 자리) ----
+ * 상태는 /api/state(sleep_rec·?mv=1 sleep_rec_live), 클립 목록은 GET /api/sleep_rec/list,
+ * 재생은 <audio src=/api/sleep_rec/file?f=YYYY-MM-DD/HHMMSS.wav>, 삭제는 POST /api/sleep_rec/delete. */
+function recLabel(v){v=+v;return v<=40?'낮음':(v<=70?'중간':'높음')}
+function renderRecState(sr){
+  if(!sr||!$('recBadge'))return;
+  const b=$('recBadge');
+  if(!sr.en){b.textContent='꺼짐';b.className='badge red'}
+  else if(sr.state===4){b.textContent='마이크 오류';b.className='badge red'}
+  else if(sr.recording||sr.state===3){b.textContent='녹음 중 · 클립 '+(sr.clips_today||0)+'개';b.className='badge amber'}
+  else {b.textContent='대기';b.className=(sr.armed||sr.state===2)?'badge blue':'badge'}
+  $('opRecEn').checked=!!sr.en;
+  if(sr.thr!=null){$('recSens').value=sr.thr;$('recSensLbl').textContent=recLabel(sr.thr)+' ('+sr.thr+')'}
+  const info=$('recInfo');
+  info.textContent='오늘 클립 '+(sr.clips_today||0)+'개 · 문턱 '+(sr.amp_thr!=null?sr.amp_thr:'-')+' · '+((sr.armed||sr.state===2)?'녹음 무장됨 (소리 감지 중)':'잠들기 전 (대기)')+' · SD /sdcard/sleep_rec/ 하루치 보관';
+}
+async function recReload(force){
+  try{
+    const j=await api('/api/sleep_rec/list');
+    renderRecState(j);
+    const clips=j.clips||[];
+    const sig=(j.date||'')+'|'+clips.map(c=>c.path).join(',');
+    if(!force&&sig===recClipsSig)return;
+    recClipsSig=sig;
+    const box=$('recList');box.innerHTML='';
+    if(!clips.length){box.innerHTML='<div class="hint" style="text-align:left;padding-top:8px">'+(j.sd?'오늘 저장된 잠꼬대 클립이 없어요.':'SD카드가 없어요.')+'</div>';return}
+    clips.forEach(c=>{
+      const d=document.createElement('div');d.className='clip';
+      const meta=document.createElement('div');meta.className='clip-meta';
+      meta.innerHTML='<b>'+esc(c.time)+'</b><span>'+(c.ms/1000).toFixed(1)+'초 · '+fmtSize(c.size)+'</span>';
+      const del=document.createElement('button');del.className='btn sm red';del.textContent='삭제';del.onclick=()=>recDel(c.path);
+      d.appendChild(meta);d.appendChild(del);
+      const au=document.createElement('audio');au.controls=true;au.preload='none';au.src='/api/sleep_rec/file?f='+encodeURIComponent(c.path);
+      d.appendChild(au);
+      box.appendChild(d);
+    });
+  }catch(e){}
+}
+async function recDel(path){
+  if(!confirm(path+' 클립을 삭제할까요?'))return;
+  try{
+    const r=await post('/api/sleep_rec/delete',{f:path});
+    toast(r&&r.ok?'삭제됨':'삭제 실패'+(r&&r.error?' — '+r.error:''));
+    recClipsSig='';await recReload(true);refresh();
+  }catch(e){toast('삭제 실패 — 네트워크 오류')}
+}
+async function recDelAll(){
+  try{
+    const r0=await api('/api/sleep_rec/list');const n=(r0.clips||[]).length;
+    if(!n){toast('삭제할 클립이 없어요');return}
+    if(!confirm('오늘 잠꼬대 클립 '+n+'개를 모두 삭제할까요?'))return;
+    const r=await post('/api/sleep_rec/delete',{all:true});
+    toast(r&&r.ok?('전체 삭제됨 ('+(r.deleted||0)+')'):'삭제 실패'+(r&&r.error?' — '+r.error:''));
+    recClipsSig='';await recReload(true);refresh();
+  }catch(e){toast('삭제 실패 — 네트워크 오류')}
+}
+async function setRecSens(v){
+  $('recSensLbl').textContent=recLabel(v)+' ('+(+v)+')';
+  const r=await post('/api/cfg',{rec_thr:+v});toast(r.ok?'민감도 '+(+v)+' 저장':'저장 실패');
+}
 
 async function wifiEdit(i,cur){
   wfOpen=true;
@@ -688,71 +741,6 @@ async function wifiDel(i){
     refresh();
   }catch(e){toast('삭제 실패 — 네트워크 오류')}
 }
-
-/* ---- 백색소음 WAV 직접 업로드 (v2.0.3) — POST /api/ambient/upload?name=<file> raw body ----
- * SD카드를 빼지 않고 /sdcard/ambient/ 에 저장한다. 고른 직후 .wav 이름·파일명 문자·크기·RIFF/WAVE 헤더를 검사하고,
- * 업로드 중에는 /api/state 폴링을 멈춘다(uploading). 완료되면 드롭다운(ambSel)을 refresh() 로 갱신한다. */
-function ambPickReset(){ambPick=null;$('btnAmbUpload').disabled=true;$('ambBar').style.width='0%'}
-function setAmbMsg(t,cls){const m=$('ambMsg');m.textContent=t;m.className='hint'+(cls?' '+cls:'')}
-async function ambOnPick(e){
-  const f=e.target.files&&e.target.files[0];
-  if(!f){ambPickReset();$('ambName').textContent='아직 고른 파일이 없습니다.';return}
-  $('ambName').textContent='선택: '+f.name+' ('+fmtSize(f.size)+')';
-  ambPickReset();
-  const low=f.name.toLowerCase();
-  if(low.length<5||low.slice(-4)!=='.wav'){setAmbMsg('불가: .wav 파일만 올릴 수 있습니다.','bad');return}
-  if(!/^[A-Za-z0-9_.\-]+$/.test(f.name)||f.name.length>40||f.name[0]==='.'||f.name.indexOf('..')>=0){setAmbMsg('불가: 파일명은 영문·숫자·밑줄(_)·하이픈(-)·점(.)만, 40자 이하로 바꿔 주세요.','bad');return}
-  if(f.size<45||f.size>16*1024*1024){setAmbMsg('불가: 파일 크기 '+fmtSize(f.size)+' — WAV 파일은 16MB까지 올릴 수 있습니다.','bad');return}
-  let ok=false;
-  try{const h=new Uint8Array(await f.slice(0,12).arrayBuffer());const s=String.fromCharCode(h[0],h[1],h[2],h[3]);const w=String.fromCharCode(h[8],h[9],h[10],h[11]);ok=(s==='RIFF'&&w==='WAVE')}catch(err){}
-  if(!ok){setAmbMsg('불가: RIFF/WAVE 헤더가 없는 파일입니다 — 진짜 .wav 파일을 고르세요.','bad');return}
-  ambPick=f;$('btnAmbUpload').disabled=false;
-  setAmbMsg('파일 확인됨 — SD에 올리기를 누르세요. ('+fmtSize(f.size)+')','ok');
-}
-function ambUpload(){
-  const f=ambPick;
-  if(!f){toast('먼저 .wav 파일을 고르세요');return}
-  if(!confirm(f.name+' ('+fmtSize(f.size)+') 파일을 SD카드 /sdcard/ambient/ 에 올릴까요?\n같은 이름 파일이 있으면 덮어씁니다.'))return;
-  uploading=true;
-  $('btnAmbUpload').disabled=true;$('btnAmbDel').disabled=true;$('ambFile').disabled=true;
-  $('ambBar').style.width='2%';setAmbMsg('업로드 시작…','');
-  const xhr=new XMLHttpRequest();
-  xhr.open('POST','/api/ambient/upload?name='+encodeURIComponent(f.name));
-  xhr.setRequestHeader('Content-Type','audio/wav');
-  xhr.timeout=180000;
-  xhr.upload.onprogress=ev=>{if(ev.lengthComputable&&ev.total>0){const pct=Math.max(1,Math.round(ev.loaded/ev.total*100));$('ambBar').style.width=pct+'%';setAmbMsg('업로드 '+pct+'% ('+fmtSize(ev.loaded)+' / '+fmtSize(ev.total)+')…','')}};
-  xhr.onload=async()=>{let j=null;try{j=JSON.parse(xhr.responseText)}catch(err){}
-    uploading=false;$('ambFile').disabled=false;$('btnAmbUpload').disabled=false;
-    if(xhr.status===200&&j&&j.ok){
-      ambPick=null;$('btnAmbUpload').disabled=true;
-      try{$('ambFile').value=''}catch(err){}
-      $('ambBar').style.width='100%';
-      setAmbMsg('완료: /sdcard/ambient/'+j.file+' ('+fmtSize(j.size)+') 저장됨','ok');
-      toast(j.file+' 업로드 완료');
-      await refresh();
-      const sel=$('ambSel');if(sel){for(let k=0;k<sel.options.length;k++){if(sel.options[k].value===j.file){sel.value=j.file;break}}}
-    }else{
-      const why=(j&&j.error)?j.error:('HTTP '+xhr.status);
-      setAmbMsg('실패: '+why,'bad');toast('업로드 실패 — '+why);
-      refresh();
-    }
-  };
-  xhr.onerror=()=>{uploading=false;$('ambFile').disabled=false;$('btnAmbUpload').disabled=false;setAmbMsg('업로드 실패 — 연결을 확인하세요','bad');refresh()};
-  xhr.ontimeout=()=>{uploading=false;$('ambFile').disabled=false;$('btnAmbUpload').disabled=false;setAmbMsg('업로드 시간 초과 — 다시 시도하세요','bad');refresh()};
-  xhr.onabort=()=>{uploading=false;$('ambFile').disabled=false;$('btnAmbUpload').disabled=false;refresh()};
-  xhr.send(f);
-}
-async function ambDel(){
-  const f=$('ambSel').value;
-  if(!f){toast('삭제할 wav 파일이 없어요');return}
-  if(!confirm(f+' 파일을 SD카드에서 삭제할까요?'))return;
-  try{
-    const r=await post('/api/ambient/delete',{file:f});
-    toast(r&&r.ok?f+' 삭제됨':'삭제 실패'+(r&&r.error?' — '+r.error:''));
-    await refresh();
-  }catch(e){toast('삭제 실패 — 네트워크 오류')}
-}
-$('ambFile').onchange=ambOnPick;
 
 async function loadLogs(){
   try{const r=await api('/api/logs');const box=$('logBox');

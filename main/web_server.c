@@ -1,12 +1,13 @@
 /* v2.0.0 — 고속 2탭 웹 제어 페이지 서버
  *  - index.html.gz(gzip ~6KB) + ETag(FW_VERSION) + Cache-Control: no-cache → If-None-Match 일치 시 304
  *  - GET /api/state 1회로 첫 화면 전체 데이터 (실시간 갱신은 /api/state?mv=1)
- *  - POST /api/cfg 설정 저장, 브리핑/백색소음/알림 중단, 수면 CSV·로그 다운로드,
+ *  - POST /api/cfg 설정 저장, 브리핑/알림 중단, 수면 CSV·로그 다운로드,
  *    아리 구데이터 정리(개별 nvs_erase_key 15개 + SD 아리 폴더만), Wi-Fi 슬롯, OTA
- *  - v2.0.3: POST /api/ambient/upload?name=<file.wav> (raw body → /sdcard/ambient/<name>),
- *    POST /api/ambient/delete {"file":"<name>"} — 4KB 청크 스트리밍, RIFF/WAVE 확인, 16MB 상한, .tmp → rename
  *  - v2.0.4: /api/state display 객체에 QMI8658 실시간 상태(imu_ok·imu_ax·imu_ay·imu_az·rot_swap) 추가
  *    (전체 응답과 ?mv=1 1초 폴링 응답 모두). 수동 화면 방향(rot) 변경 처리 없음 — 자동 회전만 사용.
+ *  - v2.0.7: 백색소음(/api/ambient/toggle·upload·delete) 완전 제거 · 잠꼬대 녹음 API 추가
+ *    GET /api/sleep_rec/list (오늘 날짜·상태·클립 배열), GET /api/sleep_rec/file?f=YYYY-MM-DD/HHMMSS.wav (경로 검증 후 WAV 스트리밍),
+ *    POST /api/sleep_rec/delete {"f":"..."} 또는 {"all":true} · /api/cfg 에 rec_en·rec_thr · /api/state 에 sleep_rec 상태
  *  - max_uri_handlers 86 → 32, keep-alive·lru_purge 유지
  */
 #include "web_server.h"
@@ -47,6 +48,7 @@
 #include "power.h"
 #include "screen_rot.h"
 #include "sd_store.h"
+#include "sleep_rec.h"
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
@@ -225,6 +227,11 @@ static cJSON *build_cfg_json(void)
     cJSON_AddBoolToObject(o, "spk_eq", brief_player_spk_eq_get());
     cJSON_AddBoolToObject(o, "auto_rot", screen_rot_auto_get());
     cJSON_AddBoolToObject(o, "night_mode", ui_night_mode_get());
+    /* v2.0.7 잠꼬대 녹음 — rec_en(u8 ON/OFF), rec_thr(u8 민감도 10~100) */
+    sleep_rec_info_t ri;
+    sleep_rec_get_info(&ri);
+    cJSON_AddBoolToObject(o, "rec_en", ri.en);
+    cJSON_AddNumberToObject(o, "rec_thr", ri.sens);
     return o;
 }
 
@@ -270,6 +277,13 @@ static void apply_cfg_json(const cJSON *root)
     if ((j = cJSON_GetObjectItemCaseSensitive(root, "night_mode")) != NULL && cJSON_IsBool(j)) {
         ui_night_mode_set(cJSON_IsTrue(j));
     }
+    /* v2.0.7 잠꼬대 녹음 설정 (NVS rec_en·rec_thr) */
+    if ((j = cJSON_GetObjectItemCaseSensitive(root, "rec_en")) != NULL && cJSON_IsBool(j)) {
+        sleep_rec_set_enabled(cJSON_IsTrue(j));
+    }
+    if ((j = cJSON_GetObjectItemCaseSensitive(root, "rec_thr")) != NULL && cJSON_IsNumber(j)) {
+        sleep_rec_set_sens(j->valueint);
+    }
 }
 
 /* ---------- GET /api/state ---------- */
@@ -305,6 +319,18 @@ static void add_csi_json(cJSON *o)
     cJSON_AddNumberToObject(c, "pps", m.pps);
     cJSON_AddNumberToObject(c, "pkts", (double)m.pkts);
     cJSON_AddBoolToObject(c, "active", m.active);
+}
+
+/* v2.0.7 잠꼬대 녹음 상태 JSON — 전체 응답·/api/sleep_rec/list 공통 */
+static void add_sleep_rec_fields(cJSON *sr, const sleep_rec_info_t *ri)
+{
+    cJSON_AddBoolToObject(sr, "en", ri->en);
+    cJSON_AddNumberToObject(sr, "thr", ri->sens);        /* 민감도 10~100 (NVS rec_thr) */
+    cJSON_AddNumberToObject(sr, "amp_thr", ri->thr);     /* 현재 문턱 진폭 (절대값 평균) */
+    cJSON_AddNumberToObject(sr, "state", ri->state);     /* 0 꺼짐 · 1 대기 · 2 무장 · 3 녹음 중 · 4 마이크 오류 */
+    cJSON_AddBoolToObject(sr, "recording", ri->recording);
+    cJSON_AddBoolToObject(sr, "armed", ri->armed);
+    cJSON_AddNumberToObject(sr, "clips_today", ri->clips_today);
 }
 
 /* v2.0.4: QMI8658 실시간 상태 — display 객체에 IMU 생존 여부와 마지막 가속도(g)를 노출한다.
@@ -367,10 +393,13 @@ static esp_err_t api_state_get(httpd_req_t *req)
         cJSON *pl = cJSON_AddObjectToObject(o, "play");
         cJSON_AddStringToObject(pl, "state", brief_player_state_name());
         cJSON_AddBoolToObject(pl, "busy", brief_player_is_busy());
-        cJSON *ab = cJSON_AddObjectToObject(o, "ambient_live");
-        cJSON_AddBoolToObject(ab, "playing", brief_player_ambient_playing());
-        cJSON_AddBoolToObject(ab, "wanted", brief_player_ambient_wanted());
-        cJSON_AddBoolToObject(ab, "fading", brief_player_ambient_wanted() && !brief_player_ambient_playing());
+        cJSON *rl = cJSON_AddObjectToObject(o, "sleep_rec_live"); /* v2.0.7 1초 폴링 — 배지용 상태만 */
+        sleep_rec_info_t ri;
+        sleep_rec_get_info(&ri);
+        cJSON_AddNumberToObject(rl, "state", ri.state);
+        cJSON_AddBoolToObject(rl, "recording", ri.recording);
+        cJSON_AddBoolToObject(rl, "armed", ri.armed);
+        cJSON_AddNumberToObject(rl, "clips_today", ri.clips_today);
         cJSON_AddBoolToObject(o, "brief_played_today", brief_player_brief_played_today());
         const esp_err_t e = send_json(req, o);
         cJSON_Delete(o);
@@ -552,22 +581,12 @@ static esp_err_t api_state_get(httpd_req_t *req)
         }
     }
 
-    /* 백색소음 */
+    /* v2.0.7 잠꼬대 녹음 상태 (클립 목록은 GET /api/sleep_rec/list · 목록이 크면 전체 응답을 가볍게 유지) */
     {
-        cJSON *a = cJSON_AddObjectToObject(o, "ambient");
-        cJSON_AddBoolToObject(a, "playing", brief_player_ambient_playing());
-        cJSON_AddBoolToObject(a, "wanted", brief_player_ambient_wanted());
-        cJSON_AddBoolToObject(a, "fading", brief_player_ambient_wanted() && !brief_player_ambient_playing());
-        cJSON_AddStringToObject(a, "current", brief_player_ambient_current());
-        cJSON *fa = cJSON_AddArrayToObject(a, "files");
-        char (*names)[48] = (char (*)[48])malloc(sizeof(char[48]) * 16);
-        if (names != NULL) {
-            const int n = sd_ambient_list(names, 16);
-            for (int i = 0; i < n; i++) {
-                cJSON_AddItemToArray(fa, cJSON_CreateString(names[i]));
-            }
-            free(names);
-        }
+        sleep_rec_info_t ri;
+        sleep_rec_get_info(&ri);
+        cJSON *sr = cJSON_AddObjectToObject(o, "sleep_rec");
+        add_sleep_rec_fields(sr, &ri);
     }
 
     /* 옵션·화면 */
@@ -670,177 +689,105 @@ static esp_err_t api_welcome_test_post(httpd_req_t *req)
     return e;
 }
 
-static esp_err_t api_ambient_toggle_post(httpd_req_t *req)
-{
-    char body[256] = "";
-    char file[64] = "";
-    bool stop = false;
-    if (req->content_len > 0 && read_body(req, body, sizeof(body)) == ESP_OK) {
-        cJSON *root = cJSON_Parse(body);
-        if (root != NULL) {
-            const cJSON *jf = cJSON_GetObjectItemCaseSensitive(root, "file");
-            const cJSON *js = cJSON_GetObjectItemCaseSensitive(root, "stop");
-            if (cJSON_IsString(jf) && jf->valuestring != NULL) {
-                snprintf(file, sizeof(file), "%s", jf->valuestring);
-            }
-            if (cJSON_IsBool(js) && cJSON_IsTrue(js)) {
-                stop = true;
-            }
-            cJSON_Delete(root);
-        }
-    }
-    if (!stop && file[0] != '\0') {
-        if (!brief_player_ambient_start(file)) {
-            return send_err(req, "bad file");
-        }
-        sd_log("SD", "웹 백색소음 재생 요청: %s", file);
-        return send_ok(req);
-    }
-    brief_player_ambient_stop();
-    sd_log("SD", "웹 백색소음 정지");
-    return send_ok(req);
-}
-
 static esp_err_t api_alert_stop_post(httpd_req_t *req)
 {
+    (void)req;
     brief_player_abort();
     ui_popup_dismiss();
-    sd_log("NTFY", "웹 [재생 중지] — 브리핑·알림·백색소음 중단");
+    sd_log("NTFY", "웹 [재생 중지] — 브리핑·알림·귀가 안내 중단");
     return send_ok(req);
 }
 
-/* ---------- v2.0.3 백색소음 WAV 업로드·삭제 ----------
- * POST /api/ambient/upload?name=rain.wav  (raw binary body)
- *  - 파일명은 sd_ambient_upload_name_ok(): 영문/숫자/밑줄/하이픈/점만, .wav(대소문자 무시), 40자 이하
- *  - 내부 SRAM 큰 버퍼 없이 4KB 청크로 /sdcard/ambient/<name>.tmp 에 스트리밍 → RIFF/WAVE(0..11바이트) 확인
- *    → 16MB 상한 → fclose 후 rename 으로 원자적 저장(실패 시 .tmp 삭제) */
-#define AMBIENT_UPLOAD_MAX_BYTES (16 * 1024 * 1024)
-#define AMBIENT_UPLOAD_CHUNK     4096
-
-static bool s_ambient_uploading = false;
-
-static esp_err_t api_ambient_upload_post(httpd_req_t *req)
+/* ---------- v2.0.7 잠꼬대 녹음 API ----------
+ *  GET  /api/sleep_rec/list                       오늘(KST) 날짜·상태·클립 배열
+ *  GET  /api/sleep_rec/file?f=YYYY-MM-DD/HHMMSS.wav 경로 엄격 검증(.. / 추가 경로 금지) 후 WAV 스트리밍
+ *  POST /api/sleep_rec/delete {"f":"..."} | {"all":true}   단일/전체 삭제 */
+static esp_err_t api_sleep_rec_list_get(httpd_req_t *req)
 {
-    char name[48] = "";
-    if (!query_str(req, "name", name, sizeof(name)) || !sd_ambient_upload_name_ok(name)) {
-        return send_err(req, "bad name (영문·숫자·_·- 만, .wav, 40자 이하)");
-    }
-    if (!sd_store_ready()) {
-        return send_err(req, "sd not ready");
-    }
-    const int total = (int)req->content_len;
-    if (total <= 0) {
-        return send_err(req, "content-length required");
-    }
-    if (total > AMBIENT_UPLOAD_MAX_BYTES) {
-        return send_err(req, "file too large (max 16MB)");
-    }
-    if (s_ambient_uploading) {
-        return send_err(req, "upload busy");
-    }
-    if (!sd_ambient_ensure_dir()) {
-        return send_err(req, "sd dir failed");
-    }
-    char final_path[80];
-    char tmp_path[88];
-    snprintf(final_path, sizeof(final_path), "%s/%s", SD_AMBIENT_DIR, name);
-    snprintf(tmp_path, sizeof(tmp_path), "%s/%s.tmp", SD_AMBIENT_DIR, name);
-
-    char *buf = (char *)malloc(AMBIENT_UPLOAD_CHUNK);
-    if (buf == NULL) {
-        return send_err(req, "no memory");
-    }
-    s_ambient_uploading = true;
-    FILE *fp = fopen(tmp_path, "wb");
-    if (fp == NULL) {
-        s_ambient_uploading = false;
-        free(buf);
-        return send_err(req, "open failed");
-    }
-    int remaining = total;
-    int written = 0;
-    int consec = 0;
-    int last_r = 0;
-    bool wav_ok = true;
-    uint8_t head[12];
-    int head_got = 0;
-    while (remaining > 0) {
-        const int want = (remaining < AMBIENT_UPLOAD_CHUNK) ? remaining : AMBIENT_UPLOAD_CHUNK;
-        const int r = httpd_req_recv(req, buf, (size_t)want);
-        last_r = r;
-        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
-            consec++;
-            if (consec >= 60) {
-                break;
-            }
-            continue;
-        }
-        if (r <= 0) {
-            break;
-        }
-        consec = 0;
-        if (head_got < 12) {
-            int c = 12 - head_got;
-            if (c > r) {
-                c = r;
-            }
-            memcpy(head + head_got, buf, (size_t)c);
-            head_got += c;
-            if (head_got == 12 && (memcmp(head, "RIFF", 4) != 0 || memcmp(head + 8, "WAVE", 4) != 0)) {
-                wav_ok = false;
-                last_r = -101;
-                break;
-            }
-        }
-        if (fwrite(buf, 1, (size_t)r, fp) != (size_t)r) {
-            last_r = -100;
-            break;
-        }
-        written += r;
-        remaining -= r;
-    }
-    const bool close_ok = (fclose(fp) == 0);
-    free(buf);
-    s_ambient_uploading = false;
-    if (head_got < 12) {
-        wav_ok = false;
-    }
-    if (remaining != 0 || !close_ok || !wav_ok) {
-        remove(tmp_path);
-        if (!wav_ok) {
-            return send_err(req, (head_got < 12) ? "not a wav file (too short)" : "not a wav file (RIFF/WAVE)");
-        }
-        if (last_r == -100 || !close_ok) {
-            return send_err(req, "write failed");
-        }
-        return send_err(req, "upload incomplete");
-    }
-    /* FatFs f_rename() 은 대상 파일이 이미 있으면 EEXIST — 같은 이름 재업로드는 기존 파일을 지우고 다시 rename */
-    errno = 0;
-    if (rename(tmp_path, final_path) != 0) {
-        if (errno != EEXIST) {
-            remove(tmp_path);
-            return send_err(req, "rename failed");
-        }
-        remove(final_path);
-        if (rename(tmp_path, final_path) != 0) {
-            remove(tmp_path);
-            return send_err(req, "rename failed");
-        }
-    }
-    sd_log("SD", "백색소음 업로드 %s (%uKB)", name, (unsigned)(written / 1024));
+    (void)req;
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
-    cJSON_AddStringToObject(o, "file", name);
-    cJSON_AddNumberToObject(o, "size", written);
+    sleep_rec_info_t ri;
+    sleep_rec_get_info(&ri);
+    add_sleep_rec_fields(o, &ri);
+    char today[12] = "";
+    if (timesync_valid()) {
+        struct tm kt;
+        memset(&kt, 0, sizeof(kt));
+        timesync_kst_tm(&kt);
+        snprintf(today, sizeof(today), "%04d-%02d-%02d", kt.tm_year + 1900, kt.tm_mon + 1, kt.tm_mday);
+    }
+    cJSON_AddStringToObject(o, "date", today);
+    cJSON_AddBoolToObject(o, "sd", sd_store_ready());
+    cJSON *arr = cJSON_AddArrayToObject(o, "clips");
+    int count = 0;
+    if (today[0] != '\0' && sd_store_ready()) {
+        sleep_rec_file_t *fl = (sleep_rec_file_t *)heap_caps_malloc(sizeof(*fl) * SLEEP_REC_LIST_MAX,
+                                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (fl == NULL) {
+            fl = (sleep_rec_file_t *)malloc(sizeof(*fl) * SLEEP_REC_LIST_MAX);
+        }
+        if (fl != NULL) {
+            count = sd_sleep_rec_list(today, fl, SLEEP_REC_LIST_MAX);
+            for (int i = 0; i < count; i++) {
+                cJSON *it = cJSON_CreateObject();
+                cJSON_AddStringToObject(it, "name", fl[i].name);
+                char rel[32];
+                snprintf(rel, sizeof(rel), "%s/%s", today, fl[i].name);
+                cJSON_AddStringToObject(it, "path", rel);
+                char hms[12];
+                snprintf(hms, sizeof(hms), "%c%c:%c%c:%c%c", fl[i].name[0], fl[i].name[1], fl[i].name[2], fl[i].name[3],
+                         fl[i].name[4], fl[i].name[5]);
+                cJSON_AddStringToObject(it, "time", hms);
+                cJSON_AddNumberToObject(it, "ms", fl[i].ms);
+                cJSON_AddNumberToObject(it, "size", fl[i].size);
+                cJSON_AddItemToArray(arr, it);
+            }
+            heap_caps_free(fl);
+        }
+    }
+    cJSON_AddNumberToObject(o, "count", count);
     const esp_err_t e = send_json(req, o);
     cJSON_Delete(o);
     return e;
 }
 
-static esp_err_t api_ambient_delete_post(httpd_req_t *req)
+static esp_err_t api_sleep_rec_file_get(httpd_req_t *req)
 {
-    char body[256];
+    char rel[40] = "";
+    if (!query_str(req, "f", rel, sizeof(rel)) || !sleep_rec_rel_path_ok(rel)) {
+        return send_err(req, "bad path");
+    }
+    if (!sd_store_ready()) {
+        return send_err(req, "sd not ready");
+    }
+    char path[112];
+    if (!sd_sleep_rec_path(rel, path, sizeof(path))) {
+        return send_err(req, "bad path");
+    }
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return send_err(req, "file not found");
+    }
+    httpd_resp_set_type(req, "audio/wav");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char buf[1024];
+    size_t r;
+    esp_err_t err = ESP_OK;
+    while ((r = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        if (httpd_resp_send_chunk(req, buf, (ssize_t)r) != ESP_OK) {
+            err = ESP_FAIL;
+            break;
+        }
+    }
+    fclose(fp);
+    httpd_resp_send_chunk(req, NULL, 0);
+    return err;
+}
+
+static esp_err_t api_sleep_rec_delete_post(httpd_req_t *req)
+{
+    char body[192];
     if (read_body(req, body, sizeof(body)) != ESP_OK) {
         return send_err(req, "bad length");
     }
@@ -848,28 +795,35 @@ static esp_err_t api_ambient_delete_post(httpd_req_t *req)
     if (root == NULL) {
         return send_err(req, "bad json");
     }
-    const cJSON *jf = cJSON_GetObjectItemCaseSensitive(root, "file");
-    char name[48] = "";
-    if (cJSON_IsString(jf) && jf->valuestring != NULL) {
-        snprintf(name, sizeof(name), "%s", jf->valuestring);
+    const cJSON *jall = cJSON_GetObjectItemCaseSensitive(root, "all");
+    const cJSON *jf = cJSON_GetObjectItemCaseSensitive(root, "f");
+    const bool all = cJSON_IsBool(jall) && cJSON_IsTrue(jall);
+    char rel[40] = "";
+    if (!all && cJSON_IsString(jf) && jf->valuestring != NULL) {
+        snprintf(rel, sizeof(rel), "%s", jf->valuestring);
     }
     cJSON_Delete(root);
-    if (!sd_ambient_upload_name_ok(name)) {
-        return send_err(req, "bad name");
-    }
     if (!sd_store_ready()) {
         return send_err(req, "sd not ready");
     }
-    if (brief_player_ambient_wanted() && strcmp(brief_player_ambient_current(), name) == 0) {
-        brief_player_ambient_stop(); /* 재생 중인 파일이면 먼저 멈춘다 */
+    int deleted = 0;
+    if (all) {
+        deleted = sd_sleep_rec_clear_all();
+        sd_log("SLEEP", "웹 잠꼬대 녹음 전체 삭제 — %d개 폴더", deleted);
+    } else {
+        if (!sleep_rec_rel_path_ok(rel)) {
+            return send_err(req, "bad path");
+        }
+        if (!sd_sleep_rec_delete(rel)) {
+            return send_err(req, "delete failed");
+        }
+        deleted = 1;
+        sd_log("SLEEP", "웹 잠꼬대 녹음 삭제 — %s", rel);
     }
-    if (!sd_ambient_delete(name)) {
-        return send_err(req, "delete failed");
-    }
-    sd_log("SD", "백색소음 삭제 %s", name);
+    sleep_rec_refresh_count();
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
-    cJSON_AddStringToObject(o, "file", name);
+    cJSON_AddNumberToObject(o, "deleted", deleted);
     const esp_err_t e = send_json(req, o);
     cJSON_Delete(o);
     return e;
@@ -1297,7 +1251,7 @@ static esp_err_t api_status_refresh_post(httpd_req_t *req)
 
 static void web_httpd_tune(httpd_config_t *cfg)
 {
-    cfg->max_uri_handlers = 32; /* 86 → 32: 고니봇 v2.0.6 실제 핸들러 29개 */
+    cfg->max_uri_handlers = 32; /* 86 → 32: 고니봇 v2.0.7 실제 핸들러 29개 (백색소음 3개 제거 · 잠꼬대 3개 추가) */
     cfg->stack_size = 8192;
     cfg->max_open_sockets = WEB_HTTPD_MAX_OPEN_SOCKETS;
     cfg->lru_purge_enable = true;
@@ -1329,9 +1283,9 @@ void web_server_start(void)
         {.uri = "/api/cfg", .method = HTTP_POST, .handler = api_cfg_post},
         {.uri = "/api/briefing/play", .method = HTTP_POST, .handler = api_briefing_play_post},
         {.uri = "/api/welcome/test", .method = HTTP_POST, .handler = api_welcome_test_post},
-        {.uri = "/api/ambient/toggle", .method = HTTP_POST, .handler = api_ambient_toggle_post},
-        {.uri = "/api/ambient/upload", .method = HTTP_POST, .handler = api_ambient_upload_post},
-        {.uri = "/api/ambient/delete", .method = HTTP_POST, .handler = api_ambient_delete_post},
+        {.uri = "/api/sleep_rec/list", .method = HTTP_GET, .handler = api_sleep_rec_list_get},
+        {.uri = "/api/sleep_rec/file", .method = HTTP_GET, .handler = api_sleep_rec_file_get},
+        {.uri = "/api/sleep_rec/delete", .method = HTTP_POST, .handler = api_sleep_rec_delete_post},
         {.uri = "/api/alert/stop", .method = HTTP_POST, .handler = api_alert_stop_post},
         {.uri = "/api/sleep/csv", .method = HTTP_GET, .handler = api_sleep_csv_get},
         {.uri = "/api/sleep/clear", .method = HTTP_POST, .handler = api_sleep_clear_post},

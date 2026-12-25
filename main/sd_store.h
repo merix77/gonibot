@@ -10,9 +10,10 @@
  * v2.0.0 — 128GB SD카드(FAT32, /sdcard) 저장소
  *  - main.c가 부팅 때 sd_store_init()을 직접 부른다. (예전엔 voice_init()이 마운트했다)
  *    Waveshare BSP bsp_sdcard_mount() 그대로 사용, CONFIG_BSP_SD_FORMAT_ON_MOUNT_FAIL=n 유지(자동 포맷 금지).
- *  - 폴더: /sdcard/ambient (백색소음 *.wav) · /sdcard/sleep (YYYY-MM.csv) ·
+ *  - 폴더: /sdcard/sleep_rec (잠꼬대 녹음 YYYY-MM-DD/HHMMSS.wav, 하루치 보관) · /sdcard/sleep (YYYY-MM.csv) ·
  *          /sdcard/briefing (today.wav + today.date) · /sdcard/config (settings.json) ·
  *          /sdcard/logs (YYYY-MM-DD.log, 30일 자동 정리)
+ *  - v2.0.7: 백색소음(/sdcard/ambient) 기능 제거 — ambient 헬퍼 삭제하고 잠꼬대 녹음 헬퍼로 교대.
  *  - 모든 큰 버퍼는 PSRAM(heap_caps_malloc), sd_log()는 뮤텍스로 한 줄씩 열고 바로 닫는다.
  */
 
@@ -49,14 +50,21 @@ bool sd_brief_cache_save(const char *date, const uint8_t *data, size_t len);
 uint8_t *sd_brief_cache_load(const char *date, size_t *out_len);
 void sd_brief_cache_clear(void);
 
-/* ---------- 백색소음: /sdcard/ambient 폴더의 wav ---------- */
-int sd_ambient_list(char names[][48], int max);
-bool sd_ambient_valid_name(const char *name);
-bool sd_ambient_path(const char *name, char *out, size_t len);
-/* v2.0.3 웹 업로드·삭제용 안전 파일명: 영문/숫자/밑줄/하이픈/점만, .wav(대소문자 무시), 40자 이하 */
-bool sd_ambient_upload_name_ok(const char *name);
-bool sd_ambient_ensure_dir(void); /* /sdcard/ambient 없으면 mkdir */
-bool sd_ambient_delete(const char *name); /* 안전 이름 검사 후 삭제 */
+/* ---------- v2.0.7 잠꼬대 녹음: /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav (하루치 보관) ---------- */
+#define SLEEP_REC_LIST_MAX 200
+typedef struct {
+    char name[16]; /* "HHMMSS.wav" */
+    uint32_t size; /* 파일 크기(바이트) */
+    uint32_t ms;   /* PCM 길이(ms) — WAV 헤더 data 크기 ÷ 32,000 B/s */
+} sleep_rec_file_t;
+
+bool sd_sleep_rec_path(const char *rel, char *out, size_t len);   /* "YYYY-MM-DD/HHMMSS.wav" 검증 + 전체 경로 */
+bool sd_sleep_rec_ensure_day(const char *date);                   /* /sdcard/sleep_rec/YYYY-MM-DD 만들기 */
+int sd_sleep_rec_count_day(const char *date);                     /* 그 날짜 폴더의 *.wav 개수 */
+int sd_sleep_rec_list(const char *date, sleep_rec_file_t *out, int max); /* 시각(HHMMSS) 오름차순 목록 */
+bool sd_sleep_rec_delete(const char *rel);                        /* 단일 클립 삭제 (경로 검증 후) */
+int sd_sleep_rec_clear_all(void);                                 /* sleep_rec 아래 날짜 폴더 모두 삭제, 지운 폴더 수 */
+int sd_sleep_rec_cleanup_old(const char *keep_date); /* keep_date(오늘)가 아닌 날짜 폴더 삭제, 지운 폴더 수 */
 
 /* ---------- 설정 백업: /sdcard/config/settings.json ---------- */
 bool sd_settings_save(const char *json, size_t len);

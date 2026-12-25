@@ -36,6 +36,7 @@
 #include "power.h"
 #include "sd_store.h"
 #include "screen_rot.h"
+#include "sleep_rec.h"
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
@@ -154,7 +155,7 @@ static bool playback_active_now(void)
 static void stop_playback_from_button(const char *src)
 {
     if (!playback_active_now()) {
-        return; /* 재생 중인 알림·브리핑이 없으면 아무것도 안 한다 (백색소음은 유지) */
+        return; /* 재생 중인 알림·브리핑이 없으면 아무것도 안 한다 (잠꼬대 녹음은 버튼과 무관) */
     }
     brief_player_abort();
     ui_popup_dismiss();
@@ -298,6 +299,7 @@ static void deferred_start_task(void *arg)
            (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     brief_player_init();
     brief_player_play_boot_ding(); /* v2.0.6: 부팅/재부팅 완료 딩동 1회 (지연 초기화 직후) */
+    sleep_rec_init();              /* v2.0.7: 잠꼬대 자동 녹음 태스크 (PSRAM 스택 · Wi-Fi/브리핑 준비 뒤) */
     ntfy_rx_init();
     ESP_LOGI(TAG, "지연 시작 완료 — 내부 SRAM 여유 %uKB (최대 블록 %uKB) / PSRAM %uKB",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
@@ -363,6 +365,7 @@ void app_main(void)
         ESP_LOGW(TAG, "지연 시작 태스크 생성 실패 — 바로 시작");
         brief_player_init();
         brief_player_play_boot_ding(); /* v2.0.6: 폴백 경로에서도 부팅 완료 딩동 1회 */
+        sleep_rec_init();              /* v2.0.7: 폴백 경로에서도 잠꼬대 녹음 태스크 시작 */
         ntfy_rx_init();
     }
     autorot_start();
