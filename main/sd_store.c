@@ -681,6 +681,58 @@ bool sd_ambient_path(const char *name, char *out, size_t len)
     return n > 0 && n < (int)len;
 }
 
+/* v2.0.3 웹 업로드·삭제용 — 경로 문자·공백·한글 금지, 영문/숫자/밑줄/하이픈/점만, .wav(대소문자 무시), 5~40자 */
+bool sd_ambient_upload_name_ok(const char *name)
+{
+    if (name == NULL) {
+        return false;
+    }
+    const size_t n = strlen(name);
+    if (n < 5 || n > 40) {
+        return false;
+    }
+    if (!ends_with_wav_ci(name) || name[0] == '.') {
+        return false;
+    }
+    if (strstr(name, "..") != NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)name[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                        c == '-' || c == '.';
+        if (!ok) {
+            return false;
+        }
+    }
+    /* 확장자(.wav) 앞에 이름이 1자 이상 있어야 한다 */
+    return n > 4 && name[n - 4] == '.';
+}
+
+bool sd_ambient_ensure_dir(void)
+{
+    if (!s_ready) {
+        return false;
+    }
+    if (!dir_exists(SD_AMBIENT_DIR)) {
+        (void)mkdir(SD_AMBIENT_DIR, 0777);
+    }
+    return dir_exists(SD_AMBIENT_DIR);
+}
+
+bool sd_ambient_delete(const char *name)
+{
+    if (!s_ready || !sd_ambient_upload_name_ok(name)) {
+        return false;
+    }
+    char path[64];
+    const int n = snprintf(path, sizeof(path), "%s/%s", SD_AMBIENT_DIR, name);
+    if (n <= 0 || n >= (int)sizeof(path)) {
+        return false;
+    }
+    return remove(path) == 0;
+}
+
 /* ---------- 설정 백업 ---------- */
 
 bool sd_settings_save(const char *json, size_t len)

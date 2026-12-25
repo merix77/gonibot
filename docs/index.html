@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.2</div>
+    <div class="tag" id="ver">v2.0.3</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,16 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.3 — SD 백색소음 WAV 직접 업로드·삭제 · Wi-Fi 슬롯 인라인 편집 폼</h2>
+    <ul>
+      <li><b>웹에서 SD카드 <code>/sdcard/ambient/</code>로 WAV 직접 업로드</b>: SD카드를 빼지 않고 폰 웹 <code>모션 · 수면</code> 탭 「아침 브리핑 · 수면 사운드」 카드의 <b>WAV 파일 올리기 (.wav)</b> → <b>SD에 올리기</b>로 백색소음 <code>.wav</code>를 바로 올립니다. <code>POST /api/ambient/upload?name=&lt;file.wav&gt;</code>(raw body) — 파일명은 영문·숫자·<code>_</code>·<code>-</code>·<code>.</code>만(5~40자, <code>.wav</code>), 내부 SRAM 큰 버퍼 없이 4KB 청크로 <code>&lt;name&gt;.tmp</code>에 쓰면서 첫 12바이트 <code>RIFF</code>…<code>WAVE</code> 확인, 최대 16MB, <code>rename()</code>으로 원자적 저장(실패 시 <code>.tmp</code> 삭제). 진행률 바·상태 문구, 완료 즉시 드롭다운 갱신, <b>선택 파일 SD에서 삭제</b>(<code>POST /api/ambient/delete</code>)까지. 핸들러 26 → 28개.</li>
+      <li><b>Wi-Fi 슬롯 인라인 편집 폼</b>(<code>main/web/index.html</code>): 캡티브 포털·모바일 웹뷰에서 막히던 연쇄 <code>prompt()</code> 팝업을 없애고, <code>편집</code>/<code>등록</code> 클릭 시 Wi-Fi 카드 안에 슬롯 번호·SSID·비밀번호·<b>저장</b>·<b>취소</b> 인라인 폼을 엽니다. 저장·연결·삭제 모두 <code>try/catch</code>로 <code>r.error</code>·네트워크 오류를 토스트에 표시합니다.</li>
+      <li><b>그대로 유지 (v2.0.2)</b>: <code>wifi_ps_off("GOT_IP", false)</code>+<code>wifi_ps_log_flush()</code> · <code>CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096</code> · status/ntfy/csi PSRAM 스택 · <code>csi_rx_cb()</code> Q8 정수화 · <code>CSI_BOOT_DELAY_MS 15000</code> · 자동 롤백 · <code>.bin</code> 직접 업로드 UI · 상단 <code>SETUP</code>/<code>SD</code> 여백 <code>(40,24)</code>/<code>(104,26)</code>.</li>
+      <li><b>검증</b>: <code>check.sh</code>(경고 0) + <code>v202_test.py</code> 회귀 + <code>v203_test.py</code> — 파일명 검증 C 단위 시험 23케이스, 업로드 스트리밍·삭제·<code>uploading</code> 가드, Wi-Fi 인라인 폼(<code>prompt(</code> 0), gzip 무결성, 버전·문서.</li>
     </ul>
   </div>
 
@@ -499,7 +509,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.2 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.3 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

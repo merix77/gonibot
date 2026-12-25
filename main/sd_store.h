@@ -53,6 +53,10 @@ void sd_brief_cache_clear(void);
 int sd_ambient_list(char names[][48], int max);
 bool sd_ambient_valid_name(const char *name);
 bool sd_ambient_path(const char *name, char *out, size_t len);
+/* v2.0.3 웹 업로드·삭제용 안전 파일명: 영문/숫자/밑줄/하이픈/점만, .wav(대소문자 무시), 40자 이하 */
+bool sd_ambient_upload_name_ok(const char *name);
+bool sd_ambient_ensure_dir(void); /* /sdcard/ambient 없으면 mkdir */
+bool sd_ambient_delete(const char *name); /* 안전 이름 검사 후 삭제 */
 
 /* ---------- 설정 백업: /sdcard/config/settings.json ---------- */
 bool sd_settings_save(const char *json, size_t len);

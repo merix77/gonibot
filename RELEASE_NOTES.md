@@ -1,3 +1,16 @@
+## 고니봇 v2.0.3 — SD 백색소음 WAV 직접 업로드·삭제 · Wi-Fi 슬롯 인라인 편집 폼
+
+- **웹에서 SD카드 `/sdcard/ambient/`로 WAV 직접 업로드 (SD카드 뺄 필요 없음)** — `main/web_server.c`·`main/sd_store.c`·`main/web/index.html`:
+  - `POST /api/ambient/upload?name=<filename.wav>` (raw binary body, 웹은 `XMLHttpRequest` POST, Content-Type `audio/wav`). 응답 `{"ok":true,"file":"<name>","size":<bytes>}` / 실패 `{"ok":false,"error":"..."}`. SD 로그 `[SD] 백색소음 업로드 <name> (<N>KB)`.
+  - **파일명 안전성** (`sd_ambient_upload_name_ok`): 영문/숫자/밑줄(`_`)/하이픈(`-`)/점(`.`)만 허용, 반드시 `.wav` 확장자(대소문자 무시), 5~40자, 앞 dot·`..`·`/`·`\`·공백·한글 차단.
+  - **스트리밍 저장**: `/sdcard/ambient` 없으면 `mkdir`, 내부 SRAM 큰 버퍼 없이 `malloc(4096)` 4KB 청크로 `/sdcard/ambient/<name>.tmp`에 쓰면서 첫 12바이트가 `RIFF`…`WAVE`인지 확인, 최대 **16MB**(Content-Length 필수), `fclose` 성공 후 `rename()`으로 원자적 저장(같은 이름 재업로드 시 FatFs `f_rename`이 `EEXIST`를 내면 기존 파일을 지우고 다시 `rename` — 덮어쓰기 지원). 중도 실패·헤더 불량·크기 초과 시 `.tmp` 삭제. `s_ambient_uploading` 가드로 중복 업로드 차단.
+  - **삭제**: `POST /api/ambient/delete` `{"file":"<name>"}` — 같은 이름 검사 후 `remove()`, 그 파일이 재생 중이면 `brief_player_ambient_stop()`, `[SD] 백색소음 삭제 <name>` 로그. 핸들러 26 → **28개**(`max_uri_handlers 32` 유지).
+  - **웹 UI**: `모션 · 수면` 탭 「아침 브리핑 · 수면 사운드」 카드의 백색소음 영역 아래에 **WAV 파일 올리기 (.wav)** 파일 선택(`accept=".wav,audio/wav"`) + **SD에 올리기** 버튼 + 진행률 바(`#ambBar`) + 상태 문구(`#ambName`, `#ambMsg`) + **선택 파일 SD에서 삭제** 버튼. 고른 직후 `.wav` 확장자·파일명 문자·크기(45B~16MB)·`RIFF/WAVE` 헤더를 검사하고, 업로드 중에는 `uploading` 가드로 `/api/state` 폴링을 멈춘다. 완료 즉시 `refresh()`로 드롭다운(`#ambSel`)을 갱신하고 업로드한 파일을 선택한다. `index.html.gz` 12,199B → **14,189B** (raw 38,532B → 47,580B).
+- **Wi-Fi 슬롯 편집 `prompt()` 팝업 → 인라인 입력 폼 (`main/web/index.html`)**: 안드로이드 캡티브 포털·일부 모바일 웹뷰에서 연쇄 `prompt()`가 막혀 "아무반응 없어"가 나던 문제를 고쳤다. `편집`/`등록` 클릭 시 Wi-Fi 카드 안(`#wifiSlots` 밖)에 인라인 폼(`#wifiForm` — 슬롯 번호 `#wfSlot` · SSID `#wfSsid` · 비밀번호 `#wfPass` · `저장` `#btnWfSave` · `취소`)이 열리고, `prompt(` 호출은 0개다. 저장·연결·삭제 모두 `try/catch`로 서버 `r.error` 또는 네트워크 오류를 인라인 문구(`#wfMsg`)와 토스트에 표시한다.
+- **그대로 유지 (v2.0.2)**: `wifi_ps_off("GOT_IP", false)` + `wifi_ps_log_flush()`, `CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096`, `status`/`ntfy`/`csi` PSRAM 스택, `csi_rx_cb()` Q8 정수화, `CSI_BOOT_DELAY_MS 15000`, `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, `.bin` 직접 업로드 UI, 상단 `SETUP`/`SD` 여백 `(40,24)`/`(104,26)`.
+- **검증**: `scratch/gonibot-check/check.sh`(zig cc + LVGL 9.6.1 + IDF 스텁, 17소스 경고 0) + `v202_test.py` 회귀(버전 검사만 현재 `VERSION` 대응) + 신규 `v203_test.py` — `sd_ambient_upload_name_ok` 실제 소스 컴파일 단위 시험 23케이스(허용 6·거부 17), 업로드 스트리밍 계약(4KB·`.tmp`→`rename`·RIFF/WAVE·16MB·실패 시 `.tmp` 삭제·SD 로그·`uploading` 가드), 삭제 API, HTML 업로드 UI·XHR·완료 후 `refresh()`, Wi-Fi 인라인 폼(`prompt(` 0)·`try/catch` 토스트, gzip 무결성, 핸들러 28개, 버전/문서, v2.0.2 보존 항목.
+- **변경 파일**: `VERSION`, `main/app_config.h`, `main/sd_store.c`, `main/sd_store.h`, `main/web_server.c`, `main/web/index.html`(+`.gz`), `RELEASE_NOTES.md`, `docs/index.html`.
+
 ## 고니봇 v2.0.2 — 안정화 빌드 (내부 SRAM 확보 · .bin 직접 업로드 복원 · 상단 라벨 여백)
 
 - **내부 SRAM 부족 위험 해소**: v2.0.0 실기기에서 `내부RAM 33KB`가 관측됐고 v2.0.1은 `status` 태스크를 내부 SRAM(12,288B)으로 되돌려 지연 시작 후 여유가 ~21KB까지 줄 것으로 추정됐다(HTTPS/TLS `no memory` 위험). v2.0.2는 SPI 플래시 쓰기(NVS·OTA·SPIFFS)를 전혀 하지 않는 세 태스크의 스택을 PSRAM으로 옮겨 내부 SRAM 약 30KB를 확보한다 — PSRAM 할당 실패 시 기존 내부 SRAM 스택으로 폴백한다.
