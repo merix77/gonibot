@@ -657,6 +657,19 @@ static esp_err_t api_briefing_play_post(httpd_req_t *req)
     return send_ok(req);
 }
 
+/* v2.0.6: 웹 [귀가 안내 듣기] 테스트 — 귀가 환영과 같은 팝업·딩동·음성 안내를 지금 바로 재생 */
+static esp_err_t api_welcome_test_post(httpd_req_t *req)
+{
+    const bool ready = csi_motion_welcome_test();
+    sd_log("CSI", "웹 [귀가 안내 듣기] 테스트 (%s)", ready ? "오늘 안내" : "기본 폴백");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "ready", ready);
+    const esp_err_t e = send_json(req, o);
+    cJSON_Delete(o);
+    return e;
+}
+
 static esp_err_t api_ambient_toggle_post(httpd_req_t *req)
 {
     char body[256] = "";
@@ -1284,7 +1297,7 @@ static esp_err_t api_status_refresh_post(httpd_req_t *req)
 
 static void web_httpd_tune(httpd_config_t *cfg)
 {
-    cfg->max_uri_handlers = 32; /* 86 → 32: 고니봇 v2.0.3 실제 핸들러 28개 */
+    cfg->max_uri_handlers = 32; /* 86 → 32: 고니봇 v2.0.6 실제 핸들러 29개 */
     cfg->stack_size = 8192;
     cfg->max_open_sockets = WEB_HTTPD_MAX_OPEN_SOCKETS;
     cfg->lru_purge_enable = true;
@@ -1315,6 +1328,7 @@ void web_server_start(void)
         {.uri = "/api/state", .method = HTTP_GET, .handler = api_state_get},
         {.uri = "/api/cfg", .method = HTTP_POST, .handler = api_cfg_post},
         {.uri = "/api/briefing/play", .method = HTTP_POST, .handler = api_briefing_play_post},
+        {.uri = "/api/welcome/test", .method = HTTP_POST, .handler = api_welcome_test_post},
         {.uri = "/api/ambient/toggle", .method = HTTP_POST, .handler = api_ambient_toggle_post},
         {.uri = "/api/ambient/upload", .method = HTTP_POST, .handler = api_ambient_upload_post},
         {.uri = "/api/ambient/delete", .method = HTTP_POST, .handler = api_ambient_delete_post},

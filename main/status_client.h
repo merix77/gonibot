@@ -18,15 +18,20 @@
  *   "briefing_text": "좋은 아침입니다 ...",
  *   "briefing_audio_url": "https://.../brief.wav",
  *   "briefing_date": "2026-12-25",          (v2.0.0 — 오늘 날짜 브리핑일 때만 기상 낭독)
- *   "ntfy_topic": "gonibot-xxxx"            (알림 수신 토픽)
+ *   "ntfy_topic": "gonibot-xxxx",           (알림 수신 토픽)
+ *   "welcome_date": "2026-12-25",           (v2.0.6 — 오늘 날짜 귀가 환영일 때만 재생)
+ *   "welcome_text": "다녀오셨군요 ...",       (v2.0.6 — 마감 안내·매출 분석·내일 예상 날씨 팝업 본문)
+ *   "welcome_audio_url": "https://.../welcome.wav" (v2.0.6 — 여성 음성 귀가 안내 WAV)
  * }
  *
  * v2.0.0: archive_store 의존 제거, 시세(gonibot-prices.json) 폴링 제거(AI가 없어졌다).
+ * v2.0.6: welcome_date·welcome_text·welcome_audio_url 선택 필드 추가(없으면 빈 문자열).
  */
 
 #define STATUS_URL_MAX      200
 #define STATUS_MAX_MISSING  6
 #define STATUS_MAX_DELIVERY 4
+#define STATUS_WELCOME_TEXT_MAX 1280 /* v2.0.6: welcome_text (UTF-8, 한글 약 426자) */
 
 typedef struct {
     char date[12];
@@ -54,6 +59,10 @@ typedef struct {
     char briefing_audio_url[STATUS_URL_MAX];
     char briefing_date[12]; /* v2.0.0: "YYYY-MM-DD" */
     char ntfy_topic[NTFY_TOPIC_BUF];
+    /* v2.0.6: 귀가 환영 — 오늘(KST) welcome_date == 오늘일 때만 welcome_text/audio 사용 */
+    char welcome_date[12];
+    char welcome_text[STATUS_WELCOME_TEXT_MAX];
+    char welcome_audio_url[STATUS_URL_MAX];
 } status_snapshot_t;
 
 void status_client_start(void);

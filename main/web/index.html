@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>고니봇 v2.0.5</title>
+<title>고니봇 v2.0.6</title>
 <style>
   :root{
     --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
@@ -124,7 +124,7 @@
     <div class="brand">
       <div class="dot" id="dot"></div>
       <div class="title">고니봇</div>
-      <div class="ver" id="ver">v2.0.5</div>
+      <div class="ver" id="ver">v2.0.6</div>
     </div>
     <div class="pill">
       <span>Wi-Fi <b id="hdrRssi">-</b></span>
@@ -229,6 +229,7 @@
       </div>
       <div class="btn-row">
         <button class="btn pri" id="btnBrief" onclick="briefPlay()">지금 브리핑 듣기</button>
+        <button class="btn" id="btnWelcome" onclick="welcomePlay()">귀가 안내 듣기</button>
         <button class="btn" onclick="stopAll()">재생 중지</button>
       </div>
       <div class="row" style="margin-top:10px;border-top:1px solid #1c2029;padding-top:12px">
@@ -260,7 +261,7 @@
         <label class="sw amber"><input type="checkbox" id="opMood" onchange="setOpt('mood',this.checked)"><span class="sl"></span></label>
       </div>
       <div class="row">
-        <div class="row-l"><b>귀가 환영 모드</b><span>빈방 첫 움직임 → 딩동 + 날씨</span></div>
+        <div class="row-l"><b>귀가 환영 모드</b><span>빈방 첫 움직임 → 마감 안내·매출 분석·내일 날씨</span></div>
         <label class="sw"><input type="checkbox" id="opHome" onchange="setOpt('home',this.checked)"><span class="sl"></span></label>
       </div>
       <div class="row">
@@ -351,7 +352,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t">아리 구데이터 정리 · 업데이트</div>
-        <div class="badge blue" id="otaBadge">최신 v2.0.5</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.6</div>
       </div>
       <div class="row">
         <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
@@ -382,7 +383,7 @@
     </div>
   </div>
 
-  <div class="hint">고니봇 v2.0.5 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
+  <div class="hint">고니봇 v2.0.6 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -615,6 +616,7 @@ async function setRange(k,v,lbl,unit){
   const r=await post('/api/cfg',{[k]:+v});toast(r.ok?'저장됨':'저장 실패');
 }
 async function briefPlay(){const r=await post('/api/briefing/play',{});toast(r.ok?'브리핑 재생 요청':'요청 실패')}
+async function welcomePlay(){const r=await post('/api/welcome/test',{});toast(r.ok?(r.ready?'귀가 안내 재생 요청':'오늘 귀가 안내 없음 — 기본 환영 재생'):'요청 실패')}
 async function stopAll(){await post('/api/alert/stop',{});toast('재생을 중지했어요')}
 async function ambPlay(){const f=$('ambSel').value;if(!f){toast('ambient 폴더에 wav 파일이 없어요');return}const r=await post('/api/ambient/toggle',{file:f});toast(r.ok?f+' 재생':'재생 실패')}
 async function ambStop(){await post('/api/ambient/toggle',{stop:true});toast('백색소음 꺼짐')}

@@ -7,6 +7,7 @@
  *            부팅·15초 유효 처리·지연 시작 로그에 내부 SRAM 여유/최대 연속 블록(free_int·int_max)을 남긴다.
  *  - v2.0.1: 자동 롤백(15초 안정 구동 후 esp_ota_mark_app_valid_cancel_rollback 1회) · CSI 15초 지연 시작 ·
  *            brief_player·ntfy_rx 는 Wi-Fi 연결 후 5초 뒤 지연 시작(부팅 피크 메모리 경합 완화)
+ *  - v2.0.6: 지연 초기화(brief_player_init) 직후 부팅/재부팅 완료 딩동 1회(brief_player_play_boot_ding).
  *  - 아리(음성·LLM·STT·TTS·알람·타이머)와 부가 모듈은 제거됐다.
  */
 #include <stdint.h>
@@ -296,6 +297,7 @@ static void deferred_start_task(void *arg)
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
            (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     brief_player_init();
+    brief_player_play_boot_ding(); /* v2.0.6: 부팅/재부팅 완료 딩동 1회 (지연 초기화 직후) */
     ntfy_rx_init();
     ESP_LOGI(TAG, "지연 시작 완료 — 내부 SRAM 여유 %uKB (최대 블록 %uKB) / PSRAM %uKB",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
@@ -360,6 +362,7 @@ void app_main(void)
     if (xTaskCreate(deferred_start_task, "deferred", 4096, NULL, 2, NULL) != pdPASS) {
         ESP_LOGW(TAG, "지연 시작 태스크 생성 실패 — 바로 시작");
         brief_player_init();
+        brief_player_play_boot_ding(); /* v2.0.6: 폴백 경로에서도 부팅 완료 딩동 1회 */
         ntfy_rx_init();
     }
     autorot_start();

@@ -45,6 +45,12 @@ bool brief_player_play_alert(uint8_t *wav, size_t len, int repeats, const char *
 /* 한 번만 딩동 (귀가 환영 등) */
 void brief_player_play_dingdong(void);
 
+/* v2.0.6: 부팅/재부팅 완료 딩동 — 지연 초기화(brief_player_init) 직후 호출, 부팅당 1회만 울린다 */
+void brief_player_play_boot_ding(void);
+
+/* v2.0.6: 귀가 환영 안내 — 딩동 1회 후 welcome_audio_url WAV 1회 재생 (url이 비면 딩동만) */
+bool brief_player_play_welcome(const char *url);
+
 /* ---------- 아침 브리핑 ---------- */
 void brief_player_play_briefing_manual(void); /* 지금 바로 최신 브리핑 재생 */
 void brief_player_wake_briefing(void);        /* 기상 감지 → 오늘 날짜 브리핑이면 1회 자동 낭독 대기 */

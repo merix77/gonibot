@@ -29,7 +29,7 @@ static const char *TAG = "status";
 #define FAST_RETRIES        3
 #define WAIT_WIFI_MS        1000
 #define WAIT_STEP_MS        500
-#define BODY_MAX            3072
+#define BODY_MAX            4096 /* v2.0.6: welcome_text·welcome_audio_url 추가로 3072 → 4096 */
 
 static status_snapshot_t s_snap;
 static SemaphoreHandle_t s_mtx = NULL;
@@ -76,6 +76,12 @@ static void copy_utf8(char *dst, size_t cap, const char *src)
     }
     memcpy(dst, src, k);
     dst[k] = '\0';
+}
+
+/* v2.0.6: "YYYY-MM-DD" 형식 날짜 필드 검사 (briefing_date·welcome_date 공용, 순수 함수) */
+static bool date_yyyy_mm_dd_ok(const char *s)
+{
+    return s != NULL && strlen(s) >= 10 && s[4] == '-' && s[7] == '-';
 }
 
 const char *status_client_default_url(void)
@@ -406,12 +412,26 @@ static bool parse_status_json(const char *body, status_snapshot_t *tmp)
     }
     /* v2.0.0: 브리핑 날짜 "YYYY-MM-DD" — 오늘 날짜 브리핑일 때만 기상 낭독 */
     const cJSON *jbd = cJSON_GetObjectItemCaseSensitive(root, "briefing_date");
-    if (cJSON_IsString(jbd) && jbd->valuestring != NULL && strlen(jbd->valuestring) >= 10 &&
-        jbd->valuestring[4] == '-' && jbd->valuestring[7] == '-') {
+    if (cJSON_IsString(jbd) && jbd->valuestring != NULL && date_yyyy_mm_dd_ok(jbd->valuestring)) {
         copy_utf8(tmp->briefing_date, sizeof(tmp->briefing_date), jbd->valuestring);
     }
     /* briefing_date 가 없는 예전 Gist 형식이면 날짜를 추정하지 않는다 —
      * 기상 자동 낭독은 briefing_date == 오늘(KST) 일 때만 하고, 수동 재생은 날짜와 무관하게 지금 주소를 읽는다. */
+
+    /* v2.0.6: 귀가 환영 선택 필드 — 없으면 기존처럼 빈 문자열로 남는다 */
+    const cJSON *jwd = cJSON_GetObjectItemCaseSensitive(root, "welcome_date");
+    if (cJSON_IsString(jwd) && jwd->valuestring != NULL && date_yyyy_mm_dd_ok(jwd->valuestring)) {
+        copy_utf8(tmp->welcome_date, sizeof(tmp->welcome_date), jwd->valuestring);
+    }
+    const cJSON *jwt = cJSON_GetObjectItemCaseSensitive(root, "welcome_text");
+    if (cJSON_IsString(jwt) && jwt->valuestring != NULL) {
+        copy_utf8(tmp->welcome_text, sizeof(tmp->welcome_text), jwt->valuestring);
+    }
+    const cJSON *jwa = cJSON_GetObjectItemCaseSensitive(root, "welcome_audio_url");
+    if (cJSON_IsString(jwa) && jwa->valuestring != NULL &&
+        (strncmp(jwa->valuestring, "https://", 8) == 0 || strncmp(jwa->valuestring, "http://", 7) == 0)) {
+        copy_utf8(tmp->welcome_audio_url, sizeof(tmp->welcome_audio_url), jwa->valuestring);
+    }
 
     const cJSON *jnt = cJSON_GetObjectItemCaseSensitive(root, "ntfy_topic");
     if (cJSON_IsString(jnt) && jnt->valuestring != NULL) {
@@ -535,8 +555,10 @@ static bool fetch_once(void)
         s_snap.error[0] = '\0';
         xSemaphoreGive(s_mtx);
     }
-    ESP_LOGI(TAG, "상태 갱신: 미입력 %d개, 납품 %d건, 브리핑 date=%.10s url=%s", tmp->missing_total, tmp->delivery_total,
-             tmp->briefing_date[0] ? tmp->briefing_date : "-", tmp->briefing_audio_url[0] ? "있음" : "없음");
+    ESP_LOGI(TAG, "상태 갱신: 미입력 %d개, 납품 %d건, 브리핑 date=%.10s url=%s, 귀가 date=%.10s text=%s url=%s", tmp->missing_total,
+             tmp->delivery_total, tmp->briefing_date[0] ? tmp->briefing_date : "-",
+             tmp->briefing_audio_url[0] ? "있음" : "없음", tmp->welcome_date[0] ? tmp->welcome_date : "-",
+             tmp->welcome_text[0] ? "있음" : "없음", tmp->welcome_audio_url[0] ? "있음" : "없음");
     return true;
 
 done:

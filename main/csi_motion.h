@@ -79,3 +79,5 @@ void csi_motion_sleep_report(sleep_report_t *out);
 int csi_motion_week(sleep_day_t *out, int max);
 void csi_motion_sleep_clear(void);
 bool csi_motion_sleeping(void);
+/* v2.0.6: 귀가 환영 안내를 지금 바로 재생(웹 테스트 버튼) — 오늘 welcome_text/audio 재생 결과 true */
+bool csi_motion_welcome_test(void);

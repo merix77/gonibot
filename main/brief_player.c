@@ -1,4 +1,6 @@
-/* v2.0.0 — 초경량 스피커·WAV 재생기 (ES8311 · 볼륨/EQ · 딩동 · 브리핑/알림 WAV · 백색소음) */
+/* v2.0.0 — 초경량 스피커·WAV 재생기 (ES8311 · 볼륨/EQ · 딩동 · 브리핑/알림 WAV · 백색소음)
+ * v2.0.6 — 부팅/재부팅 완료 딩동 1회(brief_player_play_boot_ding) · 귀가 환영 안내(딩동 → welcome WAV,
+ *          우선순위 딩동 > 알림 > 귀가 환영 > 아침 브리핑 > 백색소음) */
 #include "brief_player.h"
 
 #include <errno.h>
@@ -344,6 +346,7 @@ static volatile bool s_busy = false;
 static volatile bool s_brief_downloading = false;
 
 static volatile bool s_ding_pending = false;
+static bool s_boot_ding_fired = false; /* v2.0.6: 부팅당 1회 부팅 완료 딩동 */
 static bool s_alert_pending = false;
 typedef struct {
     uint8_t *wav;
@@ -363,6 +366,13 @@ typedef struct {
     char url[STATUS_URL_MAX];
 } brief_job_t;
 static brief_job_t s_brief;
+
+/* v2.0.6: 귀가 환영 안내 작업 — 딩동 1회 후 welcome_audio_url WAV 1회 재생 */
+typedef struct {
+    char url[STATUS_URL_MAX];
+} welcome_job_t;
+static bool s_welcome_pending = false;
+static welcome_job_t s_welcome;
 
 static bool s_wake_armed = false;
 static char s_wake_day[12] = "";
@@ -396,7 +406,7 @@ static void wait_task(uint32_t ms)
 
 static bool priority_waiting(void)
 {
-    return s_abort || s_ding_pending || s_alert_pending || s_brief_pending;
+    return s_abort || s_ding_pending || s_alert_pending || s_welcome_pending || s_brief_pending;
 }
 
 static void update_idle_state(void)
@@ -635,7 +645,7 @@ static wav_res_t play_wav_src(wav_src_t *src, bool ambient)
             res = WAV_ABORT;
             break;
         }
-        if (ambient && (s_ding_pending || s_alert_pending || s_brief_pending || s_amb_restart)) {
+        if (ambient && (s_ding_pending || s_alert_pending || s_welcome_pending || s_brief_pending || s_amb_restart)) {
             res = WAV_INTERRUPT;
             break;
         }
@@ -954,6 +964,43 @@ static void do_brief_job(const brief_job_t *job)
     }
 }
 
+/* ---------- v2.0.6 귀가 환영 안내 작업 ----------
+ * 딩동 1회 → welcome_audio_url WAV 1회 재생(브리핑처럼 2.5MB PSRAM 버퍼에 받아 재생한 뒤 해제).
+ * 다운로드 실패·주소 없음이어도 딩동은 울린다. */
+static void do_welcome_job(const welcome_job_t *job)
+{
+    if (s_abort) {
+        return;
+    }
+    (void)play_dingdong_once(); /* 음소거 0%·스피커 오류여도 아래 WAV 시도는 그대로 둔다 */
+    if (job->url[0] == '\0' || s_abort) {
+        sd_log("WELCOME", "딩동 1회 (오디오 주소 없음)");
+        return;
+    }
+    const int64_t t0 = esp_timer_get_time() / 1000;
+    sd_log("WELCOME", "다운로드 url=%.90s", job->url);
+    size_t len = 0;
+    uint8_t *wav = http_download_wav(job->url, &len);
+    if (wav == NULL) {
+        sd_log("WELCOME", "FAIL WAV 받기 실패 — 딩동만 재생");
+        return;
+    }
+    sd_log("WELCOME", "WAV 수신 %uKB → 재생", (unsigned)(len / 1024));
+    wav_res_t st = WAV_ERR;
+    if (!s_abort) {
+        st = play_wav_memory(wav, len);
+    }
+    heap_caps_free(wav);
+    const int ms = (int)((esp_timer_get_time() / 1000) - t0);
+    if (st == WAV_OK) {
+        sd_log("WELCOME", "OK %dms", ms);
+    } else if (st == WAV_ABORT || s_abort) {
+        sd_log("WELCOME", "ABORT 재생 중단 %dms", ms);
+    } else {
+        sd_log("WELCOME", "FAIL 재생 실패 %dms", ms);
+    }
+}
+
 /* ---------- 백색소음 무한 반복 재생 ---------- */
 static void play_ambient_loop(const char *name)
 {
@@ -1097,6 +1144,20 @@ static bool take_brief(brief_job_t *out)
     return b;
 }
 
+/* v2.0.6: 귀가 환영 안내 작업 꺼내기 */
+static bool take_welcome(welcome_job_t *out)
+{
+    xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100));
+    const bool w = s_welcome_pending;
+    if (w) {
+        *out = s_welcome;
+        memset(&s_welcome, 0, sizeof(s_welcome));
+        s_welcome_pending = false;
+    }
+    xSemaphoreGive(s_mtx);
+    return w;
+}
+
 static void clear_pending_all(void)
 {
     xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200));
@@ -1107,6 +1168,7 @@ static void clear_pending_all(void)
     memset(&s_alert, 0, sizeof(s_alert));
     s_alert_pending = false;
     s_brief_pending = false;
+    s_welcome_pending = false;
     s_wake_armed = false;
     s_amb_want = false;
     s_amb_fading = false;
@@ -1163,6 +1225,17 @@ static void audio_task(void *arg)
             }
             sd_log("NTFY", "알림 %s (%s)", s_abort ? "중단(터치·버튼)" : (last == WAV_OK ? "완료" : "재생오류"),
                    aj.title[0] ? aj.title : "");
+            s_busy = false;
+            update_idle_state();
+            continue;
+        }
+
+        /* 2.5순위: 귀가 환영 안내 (v2.0.6 — 딩동 1회 → welcome WAV 1회) */
+        welcome_job_t wj;
+        if (take_welcome(&wj)) {
+            s_busy = true;
+            s_state = BP_BRIEF; /* 재생 중 중단·표시는 브리핑과 같은 경로를 쓴다 */
+            do_welcome_job(&wj);
             s_busy = false;
             update_idle_state();
             continue;
@@ -1238,6 +1311,35 @@ void brief_player_play_dingdong(void)
 {
     s_ding_pending = true;
     notify_task();
+}
+
+/* v2.0.6: 부팅/재부팅 완료 딩동 — 부팅당 1회만 울린다 (지연 초기화 직후 호출) */
+void brief_player_play_boot_ding(void)
+{
+    if (s_boot_ding_fired) {
+        return;
+    }
+    s_boot_ding_fired = true;
+    s_ding_pending = true;
+    notify_task();
+}
+
+/* v2.0.6: 귀가 환영 안내 — 딩동 1회 후 welcome_audio_url WAV 1회 재생 */
+bool brief_player_play_welcome(const char *url)
+{
+    if (s_mtx == NULL) {
+        return false;
+    }
+    xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200));
+    memset(&s_welcome, 0, sizeof(s_welcome));
+    if (url != NULL) {
+        snprintf(s_welcome.url, sizeof(s_welcome.url), "%s", url);
+    }
+    s_welcome_pending = true;
+    s_abort = false;
+    xSemaphoreGive(s_mtx);
+    notify_task();
+    return true;
 }
 
 void brief_player_play_briefing_manual(void)

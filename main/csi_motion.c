@@ -31,9 +31,9 @@
 #include "app_config.h"
 #include "brief_player.h"
 #include "sd_store.h"
+#include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
-#include "weather.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "csi";
@@ -582,19 +582,68 @@ static void record_awaken(int64_t t)
     s_last_awaken = t;
 }
 
+/* v2.0.6: 귀가 환영 — 빈 방 첫 움직임 뒤 오늘 날짜 귀가 안내를 팝업 + 음성으로 보여 준다.
+ *  - status_client 의 welcome_date == 오늘(KST) 이고 welcome_text 가 있으면 그 문구를 팝업(30초)으로
+ *    표시하고 welcome_audio_url 이 있으면 brief_player 로 딩동 1회 + 여성 음성 WAV 를 재생한다.
+ *  - 아직 Gist 에 오늘 귀가 안내가 없으면 깔끔한 폴백 문구 + 딩동 1회만 울린다.
+ *  - 기존 "오늘 날씨" 출력 로직은 v2.0.6 에서 걷어 냈다.
+ *  - 스냅샷(약 3KB)은 PSRAM 에 잠시 잡고 csi 태스크(PSRAM 스택 8KB)에 두지 않는다. */
+/* v2.0.6: welcome_date 가 오늘(KST "YYYY-MM-DD")과 같은지 — 순수 함수 */
+static bool welcome_date_is_today(const char *welcome_date, const char *today)
+{
+    return welcome_date != NULL && today != NULL && today[0] != '\0' && strcmp(welcome_date, today) == 0;
+}
+
+static bool welcome_present(int64_t now, int score, bool arm_cooldown)
+{
+    char today[12] = "";
+    if (now > 0) {
+        fmt_date(now, today);
+    }
+    status_snapshot_t *st = (status_snapshot_t *)heap_caps_malloc(sizeof(*st), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (st == NULL) {
+        st = (status_snapshot_t *)heap_caps_malloc(sizeof(*st), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    bool have_text = false;
+    bool have_audio = false;
+    if (st != NULL) {
+        status_client_get(st);
+        if (st->valid && welcome_date_is_today(st->welcome_date, today)) {
+            have_text = st->welcome_text[0] != '\0';
+            have_audio = st->welcome_audio_url[0] != '\0';
+        }
+    }
+    if (have_text) {
+        ui_show_popup("귀가 환영", st->welcome_text, WELCOME_POPUP_MS);
+    } else {
+        ui_show_popup("귀가 환영", "다녀오셨어요! 오늘 매출 마감 확인해 주세요.", WELCOME_POPUP_MS);
+    }
+    if (have_audio) {
+        brief_player_play_welcome(st->welcome_audio_url);
+    } else {
+        brief_player_play_dingdong();
+    }
+    if (arm_cooldown) {
+        s_welcome_cooldown_until = now + (int64_t)HOME_COOLDOWN_MIN * 60;
+    }
+    sd_log("CSI", "귀가 환영 모드 — 빈 방 첫 움직임 (score=%d) %s+%s", score, have_text ? "welcome_text" : "fallback",
+           have_audio ? "audio" : "ding");
+    if (st != NULL) {
+        heap_caps_free(st);
+    }
+    return have_text || have_audio;
+}
+
 static void trigger_welcome(int64_t now, int score)
 {
-    int temp = 0, code = 0;
-    char body[128];
-    if (weather_get(&temp, &code)) {
-        snprintf(body, sizeof(body), "어서 오세요! 지금 공릉동 %d°C · %s", temp, weather_code_kr(code));
-    } else {
-        snprintf(body, sizeof(body), "어서 오세요! 편히 쉬세요.");
-    }
-    brief_player_play_dingdong();
-    ui_show_popup("귀가 환영", body, 15000);
-    s_welcome_cooldown_until = now + (int64_t)HOME_COOLDOWN_MIN * 60;
-    sd_log("CSI", "귀가 환영 모드 — 빈 방 첫 움직임 (score=%d)", score);
+    (void)welcome_present(now, score, true);
+}
+
+/* v2.0.6: 웹 [귀가 안내 듣기] 테스트 — 같은 안내를 지금 바로 재생(쿨다운은 건드리지 않는다) */
+bool csi_motion_welcome_test(void)
+{
+    const int64_t now = timesync_valid() ? (int64_t)time(NULL) : 0;
+    return welcome_present(now, 0, false);
 }
 
 static void sleep_engine_tick(int64_t now, int score)

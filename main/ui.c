@@ -56,7 +56,7 @@ static bool s_ui_inited = false;
 static SemaphoreHandle_t s_req_mtx = NULL;
 typedef struct {
     char title[48];
-    char body[160];
+    char body[1280]; /* v2.0.6: 귀가 환영 매출 분석·내일 날씨 본문 (160 → 1280B) */
     uint32_t ms;
 } popup_req_t;
 static popup_req_t s_popup_req;
@@ -470,6 +470,8 @@ static void ui_timer_cb(lv_timer_t *t)
         xSemaphoreGive(s_req_mtx);
         if (s_popup_title != NULL) {
             lv_label_set_text(s_popup_title, req.title[0] ? req.title : "알림");
+            /* v2.0.6: 긴 귀가 안내(매출 분석·내일 날씨)는 16px 폰트로 바꿔 480×480 안에 들어오게 한다 */
+            lv_obj_set_style_text_font(s_popup_body, (strlen(req.body) > 700) ? &gonibot_font_hint16 : &gonibot_font_alert22, 0);
             lv_label_set_text(s_popup_body, req.body);
             lv_obj_set_hidden(s_popup, false);
             lv_obj_move_foreground(s_popup);
@@ -636,6 +638,7 @@ void ui_init(void)
     lv_obj_set_style_pad_row(s_popup_card, 10, 0);
     lv_obj_set_width(s_popup_card, 430);
     lv_obj_set_height(s_popup_card, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(s_popup_card, 456, 0); /* v2.0.6: 긴 본문도 화면 밖으로 넘치지 않게 막는다 */
     lv_obj_align(s_popup_card, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_layout(s_popup_card, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(s_popup_card, LV_FLEX_FLOW_COLUMN);

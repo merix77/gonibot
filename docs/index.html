@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.5</div>
+    <div class="tag" id="ver">v2.0.6</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,18 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.6 — 부팅/재부팅 완료 딩동 1회 · 귀가 환영 개편 (마감 안내·매출 분석·내일 예상 날씨 · 여성 음성)</h2>
+    <ul>
+      <li><b>부팅/재부팅 완료 딩동 1회</b>(<code>main/main.c</code>·<code>main/brief_player.c/.h</code>): <code>brief_player_play_boot_ding()</code>이 <b>부팅당 1회</b> 딩동을 울립니다. 기존처럼 Wi-Fi 연결 + 5초 뒤 지연 시작(<code>brief_player_init()</code>) 직후에 오디오가 준비된 다음에 울려 부팅 15초 안전창·자동 롤백·Wi-Fi 안정성은 그대로입니다.</li>
+      <li><b>귀가 환영 모드 개편</b>(<code>main/csi_motion.c</code>·<code>main/status_client.c/.h</code>·<code>main/brief_player.c</code>·<code>main/ui.c</code>): Gist 상태의 새 선택 필드 <code>welcome_date</code>(오늘 KST 날짜) · <code>welcome_text</code>(최대 1,280B)·<code>welcome_audio_url</code>을 읽어, 빈 방 첫 움직임 때 <b>오늘 매출 마감 안내·매출 분석·내일 예상 날씨</b>를 팝업으로 보여 주고 <b>딩동 1회 뒤 여성 음성 WAV</b>를 재생합니다. Gist에 오늘 귀가 안내가 없으면 “다녀오셨어요! 오늘 매출 마감 확인해 주세요.” + 딩동 1회로 안전하게 폴백합니다. 기존 시간·빈 방 30분·점수 45·쿨다운 10분·<code>V2OPT_HOME</code> 조건 그대로.</li>
+      <li><b>긴 본문 팝업</b>: 팝업 본문 버퍼 160 → 1,280B, 700B 이상 본문은 16px 폰트로 바꾸고 카드 최대 높이를 막아 480×480 화면 밖으로 넘치지 않게 했습니다.</li>
+      <li><b>웹 UI</b>: <code>모션 · 수면</code> 탭 귀가 환영 보조 문구를 “빈방 첫 움직임 → 마감 안내·매출 분석·내일 날씨”로, 「아침 브리핑 · 수면 사운드」 카드에 <b>귀가 안내 듣기</b> 테스트 버튼(<code>POST /api/welcome/test</code>) 추가(핸들러 28 → 29개, <code>max_uri_handlers 32</code> 이내). <code>index.html.gz</code> 14,788B → 14,897B.</li>
+      <li><b>그대로 유지</b>: v2.0.5 자동 회전 <code>90°↔270°</code> 맞교환, v2.0.4 부팅 시 자동 회전 항상 ON·QMI8658 상태 한 줄·CSI DNS 유도, v2.0.3 WAV 업로더·Wi-Fi 인라인 폼, v2.0.2 안정화. Wi-Fi SSID·비밀번호 커밋 없음.</li>
+      <li><b>검증</b>: <code>check.sh</code>(경고 0) + <code>v206_test.py</code> 신규 + v202/v203/v204/v205 회귀.</li>
     </ul>
   </div>
 
@@ -529,7 +541,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.5 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.6 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

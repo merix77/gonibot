@@ -1,7 +1,7 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.5 — 내 방 전용 클린 리빌드 안정화 설정 (부팅 시 자동 화면 회전 항상 ON · QMI8658 상태 노출)
+ * 고니봇 v2.0.6 — 내 방 전용 클린 리빌드 안정화 설정 (부팅 완료 딩동 1회 · 귀가 환영 마감 안내·매출 분석·내일 날씨)
  *  - 집(내 방)에서만 쓰는 탁상시계 + Wi-Fi CSI 모션·수면·기상 감지 + 아침 브리핑 1회 낭독 + ntfy 알림
  *  - 아리(음성비서·LLM·STT·TTS·알람·타이머)와 부가 모듈은 모두 제거했다.
  *
@@ -17,7 +17,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.5"
+#define FW_VERSION "2.0.6"
 #endif
 
 #define FW_NAME "고니봇"
@@ -37,7 +37,8 @@
 #define GH_OTA_URL    "https://github.com/merix77/gonibot/releases/latest/download/gonibot-app.bin"
 
 /* 마감·납품 알림 + 아침 브리핑 + ntfy 토픽 (비공개 Gist RAW, 5분마다 폴링)
- *  선택 필드: briefing_text, briefing_audio_url, briefing_date("YYYY-MM-DD"), ntfy_topic */
+ *  선택 필드: briefing_text, briefing_audio_url, briefing_date("YYYY-MM-DD"), ntfy_topic,
+ *            welcome_date("YYYY-MM-DD"), welcome_text, welcome_audio_url (v2.0.6 귀가 환영) */
 #define STATUS_URL_DEFAULT \
     "https://gist.githubusercontent.com/merix77/d2eea9080c5b8b17ae58efa64f22921d/raw/gonibot-status.json"
 
@@ -136,6 +137,8 @@
 #define HOME_EMPTY_MIN        30      /* 이만큼 무움직임이면 빈 방 (분) */
 #define HOME_WELCOME_SCORE    45      /* 빈 방 첫 큰 움직임 문턱 */
 #define HOME_COOLDOWN_MIN     10      /* 귀가 환영 재발동 최소 간격 (분) */
+/* v2.0.6 귀가 환영 팝업 유지 시간 (ms) — 팝업 본문에 마감 안내·매출 분석·내일 날씨 표시 */
+#define WELCOME_POPUP_MS      30000
 #define WAKE_BOOST_MS         5000    /* #8 부스트 유지 5초 */
 #define TOSS_MAX              99
 
