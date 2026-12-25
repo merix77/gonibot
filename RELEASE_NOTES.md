@@ -1,3 +1,12 @@
+## 고니봇 v2.0.5 — 자동 회전 90°↔270° 반전 수정 (v2.0.4 실측 정방향 기준)
+
+- **증상**: 2026-12-25 23:24 실기기 v2.0.4 — 고니봇을 **스피커 구멍 위 · USB 오른쪽**으로 똑바로 세워 둔 정방향에서 웹 표시 `QMI8658: OK (rot 270° · ax +0.93 · ay +0.00 · az -0.10g)` 인데, 실물 시계(`23:21`)가 **180° 거꾸로** 표시됨.
+- **원인**: `main/autorot.c` `classify()` 의 `ax` 분기가 v2.0.4까지 반대였음 — `ax < -AUTOROT_ENTER_G → 90`, `ax > AUTOROT_ENTER_G → 270`. 실측으로 `ax = +0.93g` 일 때 정방향은 `270°`가 아니라 **`90°`**.
+- **수정 (1곳, 2줄 맞교환)**: `main/autorot.c` `classify()` 에서 `ax < -AUTOROT_ENTER_G` → **`270`**, `ax > AUTOROT_ENTER_G` → **`90`**. 주석에 `2026-12-25 v2.0.4 실측: 스피커 위·USB 오른쪽 ax=+0.93g → 90° 정방향` 근거를 기록. `ay` 분기(정방향 0°·거꾸로 180°)와 `screen_rot_swap`(NVS `rot_swap`, 웹 90°↔270° 바꾸기) 로직은 그대로.
+- **그대로 유지**: v2.0.2 안정화(`wifi_ps_off("GOT_IP", false)`+`wifi_ps_log_flush()`, `CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096`, status/ntfy/csi PSRAM 스택, `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, RTC 페일세이프), v2.0.3(WAV 업로더·Wi-Fi 인라인 폼), v2.0.4(부팅 시 자동 회전 항상 ON, QMI8658 상태 한 줄, CSI DNS 응답 유도·진단 배지). Wi-Fi SSID·비밀번호 커밋 없음.
+- **변경 파일**: `VERSION`, `main/app_config.h`, `main/autorot.c`, `main/web/index.html`(+`.gz`), `RELEASE_NOTES.md`, `docs/index.html`.
+- **검증**: `scratch/gonibot-check/check.sh`(17소스 경고 0) + `v205_test.py` 신규 — `classify()` ax 분기 맞교환(양수 → 90, 음수 → 270, 음수·양수 실측값 `+0.93`/`-0.93` 호스트 단위 시험), `ay` 분기 유지, v2.0.4 항목(`imuLine`·`renderImu`·`auto_rot_load_nvs` true·CSI 진단) 보존 + `v202_test.py`·`v203_test.py`·`v204_test.py` 회귀(버전 고정 단언만 현재 `VERSION` 참조로 완화).
+
 ## 고니봇 v2.0.4 — 부팅 시 자동 화면 회전 항상 ON · QMI8658 실시간 상태 한 줄 · CSI 0 pps 진단·DNS 보강
 
 - **부팅 시 무조건 자동 회전 ON (`main/screen_rot.c`)**: 사용자 지시 `"수동회전 안해"`·`"무조건 자동으로 회전시켜"`에 따라 `auto_rot_load_nvs()`가 NVS `auto_rot2` 값(예전에 저장된 0 포함)을 읽지 않고 항상 `true`를 돌려줍니다. `screen_rot_init()`이 시작 직후 이를 불러오므로 업데이트 후 첫 부팅은 물론 매 부팅마다 자동 회전 ON으로 시작합니다(`autorot.c`의 `screen_rot_auto_get()` 게이트에서 멈추지 않음). 기존 **[자동 화면 회전] 스위치는 그대로** 두고 보조 문구를 `QMI8658 센서 기반 · 부팅 시 항상 ON`으로 바꿨습니다(웹에서 끄면 이번 부팅 동안만 꺼지고 다음 부팅에는 다시 ON). 수동 `0°/90°/180°/270°` 버튼과 `POST /api/cfg`의 `rot` 변경 처리는 **넣지 않았습니다**.

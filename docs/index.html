@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.4</div>
+    <div class="tag" id="ver">v2.0.5</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,16 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.5 — 자동 회전 90°↔270° 반전 수정</h2>
+    <ul>
+      <li><b>증상</b>: 2026-12-25 23:24 실기기 v2.0.4 — <b>스피커 구멍 위 · USB 오른쪽</b> 정방향 자세에서 웹 표시 <code>QMI8658: OK (rot 270° · ax +0.93 · ay +0.00 · az -0.10g)</code> 인데 실물 시계가 <b>180° 거꾸로</b> 표시됨.</li>
+      <li><b>수정</b>: <code>main/autorot.c</code> <code>classify()</code> 의 <code>ax</code> 분기 두 줄을 맞교환 — <code>ax &lt; -AUTOROT_ENTER_G → 270°</code>, <code>ax &gt; AUTOROT_ENTER_G → 90°</code>. 실측(<code>ax = +0.93g → 90°</code> 정방향) 근거를 주석에 기록. <code>ay</code> 분기(정방향 0°·거꾸로 180°), 웹 <b>90°↔270° 바꾸기</b>(NVS <code>rot_swap</code>)는 그대로.</li>
+      <li><b>그대로 유지</b>: v2.0.4 부팅 시 자동 회전 항상 ON · QMI8658 상태 한 줄 · CSI DNS 유도·진단 배지, v2.0.3 WAV 업로더·Wi-Fi 인라인 폼, v2.0.2 안정화.</li>
+      <li><b>검증</b>: <code>check.sh</code>(경고 0) + <code>v205_test.py</code>(ax 분기 호스트 단위 시험) + v202/v203/v204 회귀.</li>
     </ul>
   </div>
 
@@ -519,7 +529,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.4 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.5 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 
