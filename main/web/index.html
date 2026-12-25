@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>고니봇 v2.0.3</title>
+<title>고니봇 v2.0.4</title>
 <style>
   :root{
     --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
@@ -124,7 +124,7 @@
     <div class="brand">
       <div class="dot" id="dot"></div>
       <div class="title">고니봇</div>
-      <div class="ver" id="ver">v2.0.3</div>
+      <div class="ver" id="ver">v2.0.4</div>
     </div>
     <div class="pill">
       <span>Wi-Fi <b id="hdrRssi">-</b></span>
@@ -156,6 +156,7 @@
         <div class="range-hd"><span>움직임 민감도</span><b id="sensLbl">중간 (60)</b></div>
         <input type="range" id="sens" min="10" max="100" step="1" value="60" onchange="setSens(this.value)">
       </div>
+      <div class="hint" id="csiDiag" style="text-align:left;padding-top:8px">CSI: -</div>
     </div>
 
     <div class="card">
@@ -293,10 +294,11 @@
         <div class="range-hd"><span>스피커 볼륨</span><b id="volLbl">70%</b></div>
         <input type="range" id="vol" min="0" max="100" value="70" onchange="setRange('volume',this.value,'volLbl','%')">
       </div>
-      <div class="row" style="margin-top:10px;border-top:1px solid #1c2029;padding-top:12px">
-        <div class="row-l"><b>자동 화면 회전</b><span>QMI8658 센서 기반</span></div>
+      <div class="row" style="margin-top:10px;border-top:1px solid #1c2029;padding-top:12px;border-bottom:0;padding-bottom:2px">
+        <div class="row-l"><b>자동 화면 회전</b><span>QMI8658 센서 기반 · 부팅 시 항상 ON</span></div>
         <label class="sw"><input type="checkbox" id="opAutorot" onchange="setOpt('auto_rot',this.checked)"><span class="sl"></span></label>
       </div>
+      <div class="hint" id="imuLine" style="text-align:left;padding:0 0 10px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;border-bottom:1px solid #1c2029">QMI8658: -</div>
       <div class="row">
         <div class="row-l"><b>자동 야간모드</b><span>밤 23:00~07:00에는 18%로 낮춤</span></div>
         <label class="sw"><input type="checkbox" id="opNight" onchange="setOpt('night_mode',this.checked)"><span class="sl"></span></label>
@@ -349,7 +351,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t">아리 구데이터 정리 · 업데이트</div>
-        <div class="badge blue" id="otaBadge">최신 v2.0.3</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.4</div>
       </div>
       <div class="row">
         <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
@@ -380,7 +382,7 @@
     </div>
   </div>
 
-  <div class="hint">고니봇 v2.0.3 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
+  <div class="hint">고니봇 v2.0.4 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -402,9 +404,18 @@ function renderMotion(m){
   $('mvBase').textContent=(+m.base).toFixed(2);
   $('mvThr').textContent=(+m.thr).toFixed(2);
   const b=$('mvBadge');
-  if(!m.en){b.textContent='꺼짐';b.className='badge red'}
+  if(!m.en){b.textContent=m.failsafe?'페일세이프 꺼짐':'꺼짐';b.className='badge red'}
+  else if(!m.hw_on){b.textContent='CSI 시작 대기';b.className='badge'}
+  else if(!m.pps){b.textContent='패킷 0 (공유기 무응답)';b.className='badge amber'}
   else if(m.active){b.textContent='감지 중 · '+m.pps+' pps';b.className='badge amber'}
-  else {b.textContent='대기 · '+m.pps+' pps';b.className='badge'}
+  else {b.textContent='수신 중 · '+m.pps+' pps';b.className='badge'}
+  const dg=$('csiDiag');
+  if(dg){
+    if(m.failsafe&&!m.en){dg.textContent='CSI: 페일세이프 꺼짐 — 직전 재부팅이 패닉/WDT라 이번 부팅은 CSI OFF · 모션 감지 ON을 누르면 해제';dg.style.color='#ff7b7f'}
+    else if(!m.en){dg.textContent='CSI: 꺼짐 (모션 감지 OFF)';dg.style.color=''}
+    else if(!m.hw_on){dg.textContent='CSI HW: 대기 (부팅 15초 뒤·Wi-Fi 연결 시 시작) · 누적 '+(m.pkts||0)+'패킷';dg.style.color=''}
+    else {dg.textContent='CSI HW: ON · 누적 '+(m.pkts||0)+'패킷 · 기준선 '+(+m.base).toFixed(2)+' · 임계값 '+(+m.thr).toFixed(2);dg.style.color=(!m.pps?'#ffb020':'')}
+  }
   $('mvState').textContent=!m.en?'꺼짐':(m.active?'움직임 감지':(m.score>15?'미세 움직임':'안정 (재실)'));
   const segs=$('mvBar').children;
   const lit=Math.min(14,Math.round(m.score*14/100)+(m.active&&m.score>0?1:0));
@@ -495,6 +506,16 @@ function renderBrief(b){
   $('opBriefWake').checked=!!b.auto_wake;
 }
 
+/* v2.0.4: QMI8658 실시간 상태 한 줄 — display.imu_ok / imu_ax·imu_ay·imu_az(g) / rot */
+function imuG(v){return (v>=0?'+':'')+Number(v).toFixed(2)}
+function renderImu(d){
+  const el=$('imuLine');if(!el||!d)return;
+  if(!d.imu_ok){el.textContent='QMI8658: 응답 없음';el.style.color='#ff7b7f';return}
+  el.style.color='';
+  if(d.imu_ax==null||d.imu_ay==null||d.imu_az==null){el.textContent='QMI8658: OK (rot '+(d.rot!=null?d.rot:'-')+'° · 가속도 대기)';return}
+  el.textContent='QMI8658: OK (rot '+d.rot+'° · ax '+imuG(d.imu_ax)+' · ay '+imuG(d.imu_ay)+' · az '+imuG(d.imu_az)+'g)';
+}
+
 function renderFull(s){
   S=s;
   $('ver').textContent='v'+s.ver;
@@ -519,6 +540,7 @@ function renderFull(s){
   $('slBr').value=s.display.sleep_bright;$('slBrLbl').textContent=s.display.sleep_bright+'%';
   $('vol').value=s.display.vol;$('volLbl').textContent=s.display.vol+'%';
   $('opAutorot').checked=!!s.display.auto_rot;
+  renderImu(s.display);
   $('opNight').checked=!!s.display.night_mode;
   $('opEq').checked=!!s.display.spk_eq;
 
@@ -568,6 +590,7 @@ async function poll(){
   try{
     const s=await api('/api/state?mv=1');
     renderMotion(s.motion);
+    if(s.display)renderImu(s.display);
     if(S&&S.sleep){
       const live=s.sleep_live||{};
       if(live.state===1){S.sleep.live=true;S.sleep.state=1;S.sleep.sleep_at=live.sleep_at||S.sleep.sleep_at;S.sleep.wake_at=live.wake_at||S.sleep.wake_at;S.sleep.sleep_min=live.sleep_min||0;S.sleep.toss=live.toss||0;S.sleep.awake_cnt=live.awake_cnt||0;renderSleep(Object.assign({},S.sleep,{valid:true,live:true,grade:'수면 중',score:live.score||0,parts:live.parts||S.sleep.parts}));}

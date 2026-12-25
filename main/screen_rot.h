@@ -64,10 +64,10 @@ bool screen_rot_set(int deg);
 int screen_rot_get(void);
 
 /* ---- v0.4.0 자동 회전 (QMI8658) ----
- * auto_rot 값은 NVS("auto_rot")에 저장되고 기본값은 ON이다.
+ * v2.0.4: 부팅 시 항상 ON으로 시작한다 (auto_rot_load_nvs()가 NVS auto_rot2 값을 무시 — 매 부팅 ON).
  * 자동 회전 태스크는 screen_rot_set_auto()로 방향만 바꾼다 (NVS에 방향을 쓰지 않아
  * 기기를 돌릴 때마다 플래시에 쓰지 않는다). */
-bool screen_rot_auto_get(void);          /* 자동 회전 설정 (기본 true) */
+bool screen_rot_auto_get(void);          /* 자동 회전 설정 (부팅 시 true) */
 bool screen_rot_auto_set(bool on);       /* 저장 + 설정 */
 bool screen_rot_set_auto(int deg);       /* 자동 전환: NVS 저장 없이 적용 */
 

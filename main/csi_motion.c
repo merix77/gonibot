@@ -119,6 +119,7 @@ static volatile uint32_t s_pps = 0;
 static volatile float s_floor = 1.0f;
 static volatile float s_thr = 2.0f;
 static volatile int s_state = 0; /* 0 = 깨어 있음, 1 = 수면 중 */
+static volatile bool s_hw_on = false; /* v2.0.4: CSI 하드웨어 ON 상태 가시화용 (/api/state csi.hw_on) */
 
 static float s_sm = 0.0f;
 static bool s_calib = false;
@@ -834,6 +835,11 @@ static bool s_csi_failsafe = false;
 static int s_sock = -1;
 static struct sockaddr_in s_gw;
 static bool s_gw_logged = false;
+/* v2.0.4: 패킷 0 보강 — 게이트웨이 ICMP Port Unreachable 을 무시하는 공유기(LG U+ 등)에서는
+ * DHCP 가 준 DNS 서버(:53)로 표준 A 쿼리를 보내 "응답 패킷이 우리 STA 로 들어오게" 한다.
+ * (CSI 콜백·esp_wifi_set_csi 방식은 그대로, promiscuous 모드도 켜지 않는다 — 트래픽만 상대를 바꿈) */
+static struct sockaddr_in s_dns;
+static bool s_dns_ok = false;
 
 static bool csi_hw_start(void)
 {
@@ -884,6 +890,8 @@ static bool csi_hw_start(void)
 static void csi_hw_stop(const char *why)
 {
     esp_wifi_set_csi(false);
+    s_hw_on = false;
+    s_dns_ok = false;
     s_rtc_csi_active = 0;
     if (s_sock >= 0) {
         close(s_sock);
@@ -916,6 +924,19 @@ static bool ping_open(void)
     s_gw.sin_family = AF_INET;
     s_gw.sin_port = htons(55055); /* 닫힌 UDP 포트 → 라우터가 ICMP Port Unreachable로 응답 */
     s_gw.sin_addr.s_addr = info.gw.addr;
+    /* v2.0.4: DNS 유도용 목적지 — DHCP 메인 DNS 서버, 없으면 게이트웨이:53 */
+    esp_netif_dns_info_t dns;
+    memset(&dns, 0, sizeof(dns));
+    memset(&s_dns, 0, sizeof(s_dns));
+    s_dns.sin_family = AF_INET;
+    s_dns.sin_port = htons(53);
+    if (esp_netif_get_dns_info(nif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
+        dns.ip.type == ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr != 0) {
+        s_dns.sin_addr.s_addr = dns.ip.u_addr.ip4.addr;
+    } else {
+        s_dns.sin_addr.s_addr = info.gw.addr;
+    }
+    s_dns_ok = (s_dns.sin_addr.s_addr != 0);
     return true;
 }
 
@@ -924,6 +945,39 @@ static void ping_send(void)
     if (s_sock >= 0) {
         const char b = 0;
         (void)sendto(s_sock, &b, 1, 0, (const struct sockaddr *)&s_gw, sizeof(s_gw));
+    }
+}
+
+/* v2.0.4: DNS 표준 질의(example.com A IN) — 응답 패킷이 STA 로 들어와 CSI 콜백을 부른다 */
+static void dns_probe_send(void)
+{
+    if (s_sock < 0 || !s_dns_ok) {
+        return;
+    }
+    uint8_t q[32];
+    int n = 0;
+    q[n++] = 0x47;
+    q[n++] = 0x4f; /* ID */
+    q[n++] = 0x01;
+    q[n++] = 0x00; /* RD */
+    q[n++] = 0x00;
+    q[n++] = 0x01; /* QDCOUNT = 1 */
+    for (int i = 0; i < 6; i++) {
+        q[n++] = 0; /* AN/NS/AR = 0 */
+    }
+    static const char qname[] = "\x07" "example" "\x03" "com"; /* 12바이트 + 끝 0 */
+    for (size_t i = 0; i < sizeof(qname) - 1; i++) {
+        q[n++] = (uint8_t)qname[i];
+    }
+    q[n++] = 0x00; /* root */
+    q[n++] = 0x00;
+    q[n++] = 0x01; /* QTYPE A */
+    q[n++] = 0x00;
+    q[n++] = 0x01; /* QCLASS IN */
+    (void)sendto(s_sock, q, n, 0, (const struct sockaddr *)&s_dns, sizeof(s_dns));
+    /* 돌아온 DNS 응답은 읽지 않고 버린다 (소켓 수신 버퍼가 차지 않게) */
+    uint8_t sink[64];
+    while (recvfrom(s_sock, sink, sizeof(sink), MSG_DONTWAIT, NULL, NULL) > 0) {
     }
 }
 
@@ -937,6 +991,8 @@ static void csi_task(void *arg)
     int warm = 0;
     bool hw_on = false;
     bool delay_logged = false;
+    int64_t hw_started_ms = 0;
+    bool dns_mode = false; /* v2.0.4: 패킷 0 지속 시 DNS 응답 유도로 전환 */
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(CSI_PING_PERIOD_MS));
         const int64_t now_ms = esp_timer_get_time() / 1000;
@@ -951,6 +1007,9 @@ static void csi_task(void *arg)
         if (want && !hw_on) {
             if (csi_hw_start()) {
                 hw_on = true;
+                s_hw_on = true;
+                hw_started_ms = now_ms;
+                dns_mode = false;
                 warm = 0;
                 prev_pkts = s_pkts;
                 last_tick = now_ms;
@@ -961,6 +1020,7 @@ static void csi_task(void *arg)
             snprintf(why, sizeof(why), "en=%d wifi=%d", s_en ? 1 : 0, (int)wifi_mgr_state());
             csi_hw_stop(why);
             hw_on = false;
+            dns_mode = false;
         }
         if (!hw_on) {
             continue;
@@ -971,7 +1031,24 @@ static void csi_task(void *arg)
                 ESP_LOGW(TAG, "게이트웨이 주소를 못 얻어 CSI 유도 패킷을 보내지 못합니다");
             }
         }
-        ping_send();
+        /* v2.0.4: 하드웨어는 켜졌는데 3초 넘게 패킷이 0이면 게이트웨이 ICMP 무응답으로 보고
+         * DNS 질의로 전환한다 (이번 하드웨어 세션 동안 유지). CSI 콜백·설정은 그대로. */
+        if (!dns_mode) {
+            ping_send();
+            if (s_pps == 0 && (now_ms - hw_started_ms) >= 3000) {
+                if (s_sock >= 0 && s_dns_ok) {
+                    dns_mode = true;
+                    sd_log("CSI", "CSI 패킷 0 지속 — 게이트웨이 UDP 55055 무응답으로 보고 DNS 응답 유도로 전환");
+                    ESP_LOGW(TAG, "CSI 패킷 0 — DNS 응답 유도로 전환");
+                } else if (!s_gw_logged) {
+                    s_gw_logged = true;
+                    ESP_LOGW(TAG, "CSI 패킷 0 — UDP 소켓/DNS 주소 없음");
+                }
+            }
+        }
+        if (dns_mode) {
+            dns_probe_send();
+        }
 
         if (now_ms - last_tick < CSI_TICK_MS) {
             continue;
@@ -1042,6 +1119,8 @@ void csi_motion_get(csi_motion_info_t *out)
     out->base = s_floor;
     out->thr = s_thr;
     out->state = s_state;
+    out->hw_on = s_hw_on;
+    out->failsafe = s_csi_failsafe;
 }
 
 void csi_motion_peek(int *score, bool *active)

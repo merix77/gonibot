@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.3</div>
+    <div class="tag" id="ver">v2.0.4</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,16 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.4 — 부팅 시 자동 화면 회전 항상 ON · QMI8658 실시간 상태 한 줄 · CSI 0 pps 진단·DNS 보강</h2>
+    <ul>
+      <li><b>부팅 시 무조건 자동 회전 ON</b>(<code>main/screen_rot.c</code>): <code>auto_rot_load_nvs()</code>가 NVS <code>auto_rot2</code> 값(예전에 저장된 0 포함)을 읽지 않고 항상 <code>true</code>를 돌려줘, 매 부팅마다 자동 회전이 켜진 상태로 시작합니다(<code>autorot.c</code>의 <code>screen_rot_auto_get()</code> 게이트에서 멈추지 않음). 기존 <b>자동 화면 회전</b> 스위치는 그대로 두고 보조 문구를 “QMI8658 센서 기반 · 부팅 시 항상 ON”으로 표시합니다. 수동 <code>0°/90°/180°/270°</code> 버튼과 <code>POST /api/cfg</code>의 <code>rot</code> 변경 처리는 넣지 않았습니다.</li>
+      <li><b>QMI8658 실시간 상태</b>(<code>main/web_server.c</code>·<code>main/web/index.html</code>): <code>GET /api/state</code>(및 1초 폴링 <code>?mv=1</code>)의 <code>display</code> 에 <code>imu_ok</code>·<code>imu_ax</code>·<code>imu_ay</code>·<code>imu_az</code>(g, 소수 둘째 자리 반올림, 미준비 시 <code>null</code>)·<code>rot_swap</code> 을 추가(<code>rot</code>·<code>auto_rot</code> 유지). 「화면 · 소리」 카드 <b>자동 화면 회전</b> 아래 <code>QMI8658: OK (rot 180° · ax 0.00 · ay -1.00 · az 0.00g)</code> 또는 <code>QMI8658: 응답 없음</code> 한 줄이 1초마다 갱신됩니다.</li>
+      <li><b>CSI 0 pps 진단·보강</b>(<code>main/csi_motion.c/.h</code>): <code>/api/state</code> 에 <code>csi</code> 객체(<code>en</code>·<code>hw_on</code>·<code>failsafe</code>·<code>pps</code>·<code>pkts</code>·<code>active</code>)를 추가하고, 웹 배지가 <b>페일세이프 꺼짐</b> / <b>패킷 0 (공유기 무응답)</b> / <b>수신 중 · N pps</b> 를 구분해 보여 줍니다. 하드웨어가 켜진 뒤 3초 넘게 패킷이 0이면(게이트웨이 UDP 55055 무응답) 기존 <code>esp_wifi_set_csi(true)</code> 방식은 그대로 두고 DHCP DNS 서버(:53) 질의 응답으로 CSI 를 유도합니다. <code>esp_wifi_set_promiscuous(true)</code> 미사용, <code>csi_rx_cb()</code> Q8 정수 전용 그대로.</li>
+      <li><b>그대로 유지</b>: v2.0.3 SD <code>/sdcard/ambient/</code> WAV 직접 업로드·삭제 · Wi-Fi 슬롯 인라인 폼(<code>prompt()</code> 0) · <code>.bin</code> 직접 업로더 · v2.0.2 안정화(<code>wifi_ps_off("GOT_IP", false)</code>+<code>wifi_ps_log_flush()</code>, <code>CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096</code>, status/ntfy/csi PSRAM 스택, <code>CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y</code>, RTC 페일세이프). <code>index.html.gz</code> 14,189B → 14,788B.</li>
     </ul>
   </div>
 
@@ -509,7 +519,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.3 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.4 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

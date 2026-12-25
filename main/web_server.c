@@ -5,11 +5,14 @@
  *    아리 구데이터 정리(개별 nvs_erase_key 15개 + SD 아리 폴더만), Wi-Fi 슬롯, OTA
  *  - v2.0.3: POST /api/ambient/upload?name=<file.wav> (raw body → /sdcard/ambient/<name>),
  *    POST /api/ambient/delete {"file":"<name>"} — 4KB 청크 스트리밍, RIFF/WAVE 확인, 16MB 상한, .tmp → rename
+ *  - v2.0.4: /api/state display 객체에 QMI8658 실시간 상태(imu_ok·imu_ax·imu_ay·imu_az·rot_swap) 추가
+ *    (전체 응답과 ?mv=1 1초 폴링 응답 모두). 수동 화면 방향(rot) 변경 처리 없음 — 자동 회전만 사용.
  *  - max_uri_handlers 86 → 32, keep-alive·lru_purge 유지
  */
 #include "web_server.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +39,7 @@
 #include "esp_http_server.h"
 
 #include "app_config.h"
+#include "autorot.h"
 #include "brief_player.h"
 #include "csi_motion.h"
 #include "ntfy_rx.h"
@@ -284,6 +288,42 @@ static void add_motion_json(cJSON *o)
     cJSON_AddNumberToObject(mo, "base", m.base);
     cJSON_AddNumberToObject(mo, "thr", m.thr);
     cJSON_AddNumberToObject(mo, "state", m.state);
+    cJSON_AddBoolToObject(mo, "hw_on", m.hw_on);
+    cJSON_AddBoolToObject(mo, "failsafe", m.failsafe);
+}
+
+/* v2.0.4: CSI 진단 성격의 csi 객체 — hw_on(esp_wifi_set_csi(true) 성공 여부), failsafe(RTC 페일세이프 OFF),
+ * pps(초당 CSI 패킷), pkts(누적). 웹 배지가 "패킷 0 (공유기 무응답)"·"페일세이프 꺼짐"을 가릴 수 있게 한다. */
+static void add_csi_json(cJSON *o)
+{
+    csi_motion_info_t m;
+    csi_motion_get(&m);
+    cJSON *c = cJSON_AddObjectToObject(o, "csi");
+    cJSON_AddBoolToObject(c, "en", m.en);
+    cJSON_AddBoolToObject(c, "hw_on", m.hw_on);
+    cJSON_AddBoolToObject(c, "failsafe", m.failsafe);
+    cJSON_AddNumberToObject(c, "pps", m.pps);
+    cJSON_AddNumberToObject(c, "pkts", (double)m.pkts);
+    cJSON_AddBoolToObject(c, "active", m.active);
+}
+
+/* v2.0.4: QMI8658 실시간 상태 — display 객체에 IMU 생존 여부와 마지막 가속도(g)를 노출한다.
+ *  imu_ok : autorot_available() (QMI8658 초기화 성공 여부)
+ *  imu_ax/imu_ay/imu_az : autorot_get_accel() 값 (g 단위, 소수 둘째 자리로 반올림). 아직 못 읽었으면 null
+ *  로그 없음 — 1초 폴링(?mv=1)에서도 부른다. */
+static void add_imu_json(cJSON *d)
+{
+    cJSON_AddBoolToObject(d, "imu_ok", autorot_available());
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;
+    if (autorot_get_accel(&ax, &ay, &az)) {
+        cJSON_AddNumberToObject(d, "imu_ax", round((double)ax * 100.0) / 100.0);
+        cJSON_AddNumberToObject(d, "imu_ay", round((double)ay * 100.0) / 100.0);
+        cJSON_AddNumberToObject(d, "imu_az", round((double)az * 100.0) / 100.0);
+    } else {
+        cJSON_AddNullToObject(d, "imu_ax");
+        cJSON_AddNullToObject(d, "imu_ay");
+        cJSON_AddNullToObject(d, "imu_az");
+    }
 }
 
 static esp_err_t api_state_get(httpd_req_t *req)
@@ -291,6 +331,7 @@ static esp_err_t api_state_get(httpd_req_t *req)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     add_motion_json(o);
+    add_csi_json(o);
 
     if (query_flag(req, "mv")) {
         /* 1초 폴링용 경량 응답 */
@@ -319,6 +360,10 @@ static esp_err_t api_state_get(httpd_req_t *req)
         cJSON_AddNumberToObject(d, "bright", ui_brightness_current());
         cJSON_AddBoolToObject(d, "sleeping", ui_sleeping());
         cJSON_AddBoolToObject(d, "popup", ui_popup_active());
+        cJSON_AddNumberToObject(d, "rot", screen_rot_get());
+        cJSON_AddBoolToObject(d, "auto_rot", screen_rot_auto_get());
+        cJSON_AddBoolToObject(d, "rot_swap", screen_rot_swap_get());
+        add_imu_json(d);
         cJSON *pl = cJSON_AddObjectToObject(o, "play");
         cJSON_AddStringToObject(pl, "state", brief_player_state_name());
         cJSON_AddBoolToObject(pl, "busy", brief_player_is_busy());
@@ -542,6 +587,8 @@ static esp_err_t api_state_get(httpd_req_t *req)
         cJSON_AddBoolToObject(d, "night_mode", ui_night_mode_get());
         cJSON_AddBoolToObject(d, "auto_rot", screen_rot_auto_get());
         cJSON_AddNumberToObject(d, "rot", screen_rot_get());
+        cJSON_AddBoolToObject(d, "rot_swap", screen_rot_swap_get());
+        add_imu_json(d);
         cJSON_AddNumberToObject(d, "vol", brief_player_volume_get());
         cJSON_AddBoolToObject(d, "spk_eq", brief_player_spk_eq_get());
         cJSON_AddBoolToObject(d, "sleeping", ui_sleeping());

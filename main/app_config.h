@@ -1,7 +1,7 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.3 — 내 방 전용 클린 리빌드 안정화 설정
+ * 고니봇 v2.0.4 — 내 방 전용 클린 리빌드 안정화 설정 (부팅 시 자동 화면 회전 항상 ON · QMI8658 상태 노출)
  *  - 집(내 방)에서만 쓰는 탁상시계 + Wi-Fi CSI 모션·수면·기상 감지 + 아침 브리핑 1회 낭독 + ntfy 알림
  *  - 아리(음성비서·LLM·STT·TTS·알람·타이머)와 부가 모듈은 모두 제거했다.
  *
@@ -17,7 +17,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.3"
+#define FW_VERSION "2.0.4"
 #endif
 
 #define FW_NAME "고니봇"

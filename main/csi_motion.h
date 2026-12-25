@@ -24,6 +24,8 @@ typedef struct {
     float base;        /* 기준선 (raw diff) */
     float thr;         /* 임계값 (raw diff) */
     int state;         /* 0 = 깨어 있음, 1 = 수면 중 */
+    bool hw_on;        /* v2.0.4: CSI 하드웨어(esp_wifi_set_csi(true))가 켜진 상태인지 */
+    bool failsafe;     /* v2.0.4: RTC 페일세이프로 이번 부팅은 CSI OFF (직전 리셋이 PANIC/WDT) */
 } csi_motion_info_t;
 
 typedef struct {
