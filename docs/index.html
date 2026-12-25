@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.7</div>
+    <div class="tag" id="ver">v2.0.8</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.8 — 잠꼬대 녹음 카드에 삼성 녹음기 스타일 파형 플레이어 (웹 UI 전용)</h2>
+    <ul>
+      <li><b>사용자 지시</b>(2026-12-26 07:43): 삼성 음성 녹음기 재생 화면 처럼 <b>세로 막대 파형 · 중앙 재생 기준선 · 좌우 드래그 시크 · ↺5 / ▶⏸ / ↻5</b> 버튼을 <code>잠꼬대 녹음</code> 칸에 넣었습니다.</li>
+      <li><b>파형 플레이어</b>(<code>#recPlayer</code>): 클립 제목(<code>02:14:08 · 9.4초</code>) + 큰 타임코드 <code>00:00.0 / 00:09.4</code>, <code>&lt;canvas id="rpCanvas"&gt;</code> 에 <code>/api/sleep_rec/file?f=...</code> 를 <code>ArrayBuffer</code> 로 받아 RIFF/WAVE 16-bit PCM 을 직접 파싱(<code>recParseWav</code>)해 막대 진폭 120~180개를 그립니다. 재생 영역은 민트, 미재생은 회색, 현재 위치엔 세로 기준선. 파형을 누르거나 끌면 Pointer Events 로 바로 시크, 재생 중에는 <code>requestAnimationFrame</code> 으로 갱신합니다.</li>
+      <li><b>클립 목록</b>: 행의 <code>&lt;audio controls&gt;</code> 를 없애고 <b>▶ 듣기</b>·<b>삭제</b> 버튼으로 바꿨습니다. 행을 누르면 숨긴 공유 <code>&lt;audio id="recAudio"&gt;</code> 하나로 파형 플레이어에 로드·재생하고, 첫 클립은 목록을 불러올 때 자동 선택해 파형만 보여 줍니다(자동 재생 없음). 스위치·민감도·배지·목록 새로고침·전체 삭제는 그대로.</li>
+      <li><b>C 펌웨어 로직 무수정</b>: 웹 정적 자산만 변경(핸들러 29개 유지). <code>VERSION</code>·<code>app_config.h</code> fallback 만 <code>2.0.8</code>. <code>index.html</code> 48,168 → 59,588B, <code>index.html.gz</code> 14,681 → 18,293B.</li>
+      <li><b>검증</b>: <code>check.sh</code>(18소스 경고 0) + <code>v208_test.py</code> 신규(파형 canvas·RIFF WAV 파싱·Pointer Events 시크·±5초 버튼·타임코드·esprima·gzip 일치·C 파일 sha256 무변경) + v202~v207 회귀.</li>
     </ul>
   </div>
 
@@ -552,7 +563,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.7 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.8 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

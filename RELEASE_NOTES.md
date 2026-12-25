@@ -1,3 +1,19 @@
+## 고니봇 v2.0.8 — 잠꼬대 녹음 카드에 삼성 녹음기 스타일 파형 플레이어 (웹 UI 전용)
+
+- **사용자 지시 (2026-12-26 07:43)**: 삼성 음성 녹음기 재생 화면 캡처(중앙 타임코드 `00:12.3` / `01:20.3` · 세로 막대 파형 · 중앙 재생 기준선 · 좌우 드래그 스크럽 · 하단 `5초 뒤로` / 원형 `재생·일시정지` / `5초 앞으로`)를 보여 주며 `"이런식으로 해서 들을수는 없어?"` → `"응 잠꼬대 녹음 칸에 만들어줘"`.
+- **웹 UI 전용 수정 — C 펌웨어 로직 무수정**: `main/web/index.html`(+`index.html.gz`)만 바꿨습니다. `sleep_rec.c`·`brief_player.c`·`csi_motion.c`·`autorot.c`·`web_server.c`·`wifi_mgr.c`·`main.c`는 **단 1줄도 바꾸지 않았고**, C 쪽은 `VERSION`과 `main/app_config.h`의 fallback `FW_VERSION`만 `"2.0.8"`로 올렸습니다. 기존 API(`GET /api/sleep_rec/list` · `GET /api/sleep_rec/file?f=` · `POST /api/sleep_rec/delete`)를 그대로 사용하며 핸들러는 29개 그대로입니다.
+- **파형 플레이어 (`#recPlayer`, `모션 · 수면` 탭 `잠꼬대 녹음` 카드)**:
+  - **상단**: 선택된 클립 제목(`02:14:08 · 9.4초`) + 현재/전체 타임코드 `00:00.0 / 00:09.4` (소수 1자리, 현재 시간 36px 크게).
+  - **파형 `<canvas id="rpCanvas">`**: `/api/sleep_rec/file?f=...`를 `ArrayBuffer`로 받아 `recParseWav()`가 RIFF/WAVE 청크를 직접 읽어 **16-bit PCM 샘플**에서 `recComputePeaks()`로 막대 진폭 배열(120~180개, 화면 폭에 맞춤)을 계산해 그립니다(`AudioContext.decodeAudioData` 없이 바로 파싱). 재생된 영역은 민트(`#2dd4bf`), 미재생 영역은 연한 회색, 현재 위치에는 글로우 있는 **세로 기준선**(`#7df3e1`).
+  - **터치·마우스 시크**: Pointer Events(`pointerdown`/`pointermove`/`pointerup`/`pointercancel` + `setPointerCapture`, `touch-action:none`)로 파형을 누르거나 끌면 바로 그 초로 이동하고 타임코드·기준선이 즉시 움직입니다. `requestAnimationFrame`으로 재생 중 기준선·타임코드를 부드럽게 갱신합니다.
+  - **하단 컨트롤**: 원형 **`↺ 5`**(5초 뒤로, 최소 0초) · 큰 민트 원형 **`▶ / ⏸`**(재생/일시정지) · 원형 **`↻ 5`**(5초 앞으로, 최대 전체 길이).
+  - **클립 목록**: 각 행의 투박한 `<audio controls>`를 없애고 **`▶ 듣기`** + **`삭제`** 버튼으로 바꿨습니다. 행이나 `▶ 듣기`를 누르면 위 파형 플레이어에 로드해 재생하고, 페이지를 열거나 목록을 새로 불러올 때는 **첫 클립을 자동 선택**해 파형만 보여 줍니다(자동 재생 없음). 재생은 숨긴 `<audio id="recAudio">` 한 개를 공유(Blob URL)해 모바일 브라우저 호환성과 삭제 충돌을 막았고, 선택한 클립을 지우면 플레이어를 멈추고 남은 첫 클립으로 넘어갑니다.
+  - **그대로 유지**: 켜기/끄기 스위치(`#opRecEn`), 민감도 슬라이더(`#recSens`), 상태 배지(`#recBadge`), 정보 한 줄(`#recInfo`), `목록 새로고침`, `오늘 클립 전체 삭제`, 1초 `sleep_rec_live` 상태 갱신.
+- **gzip**: `main/web/index.html` raw 48,168B → **59,588B**, `index.html.gz` 14,681B → **18,293B** (`gzip -9 -n`).
+- **그대로 유지**: v2.0.7 잠꼬대 자동 녹음(`sleep_rec.c`)·백색소음 제거, v2.0.6 부팅 딩동 1회·귀가 환영, v2.0.5 자동 회전 `90°↔270°`, v2.0.4 QMI8658·CSI DNS 유도, v2.0.2 안정화, Wi-Fi 인라인 폼, `.bin` 직접 업로더. `nvs_erase_all()` 금지 · Wi-Fi SSID/비밀번호 커밋 없음.
+- **변경 파일**: `VERSION`, `main/app_config.h`(fallback만), `main/web/index.html`, `main/web/index.html.gz`, `RELEASE_NOTES.md`, `docs/index.html`.
+- **검증**: `scratch/gonibot-check/check.sh`(18소스 경고 0) + 신규 `v208_test.py`(파형 `<canvas>`·RIFF WAV 파싱·`recComputePeaks`·Pointer Events 시크·±5초 버튼·타임코드 `00:00.0`·esprima·gzip 일치·C 파일 로직 무변경 sha256) + `v202`~`v207` 회귀.
+
 ## 고니봇 v2.0.7 — 잠꼬대 자동 녹음(SD 하루치 보관) · 백색소음 제거
 
 - **사용자 지시 (2026-12-26 05:36)**: `"녹음파일은 sd에 넣고 백색소음 빼버려 잠듬이 감지되면 녹음시작 녹음파일은 하루만 저장"` · `"내가 언제 잠꼬대를 하고 무슨말을 하는지 알고싶어"`.

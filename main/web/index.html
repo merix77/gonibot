@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>고니봇 v2.0.7</title>
+<title>고니봇 v2.0.8</title>
 <style>
   :root{
     --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
@@ -96,7 +96,23 @@
   .clip{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card2);border:1px solid #202531;border-radius:11px;padding:9px 11px;margin-top:7px;flex-wrap:wrap}
   .clip-meta b{font-size:13px}
   .clip-meta span{font-size:11px;color:var(--muted);margin-left:6px}
-  .clip audio{width:100%;height:34px;margin-top:2px}
+  .clip{cursor:pointer}
+  .clip.sel{border-color:#1d4e47;background:#0f1f1d}
+  .clip-act{display:flex;gap:6px;flex:0 0 auto}
+  .rp{display:none;margin-top:10px;background:linear-gradient(180deg,#131a22,#0f1319);border:1px solid #233041;border-radius:14px;padding:11px 12px 10px}
+  .rp.on{display:block}
+  .rp-hd{display:flex;align-items:center;justify-content:center;margin-bottom:2px}
+  .rp-title{font-size:12px;color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-align:center}
+  .rp-tc{display:flex;align-items:baseline;justify-content:center;gap:6px;font-variant-numeric:tabular-nums;margin:1px 0 4px}
+  #rpCur{font-size:36px;font-weight:800;letter-spacing:-1px;line-height:1.05}
+  .rp-tot{font-size:14px;font-weight:600;color:var(--muted)}
+  .rp-canvas{width:100%;height:92px;display:block;touch-action:none;cursor:pointer;margin:0 0 6px;user-select:none;-webkit-user-select:none}
+  .rp-ctrl{display:flex;align-items:center;justify-content:center;gap:34px;padding-top:2px}
+  .rp-btn{width:52px;height:52px;border-radius:50%;border:1px solid #2a3446;background:#161b25;color:var(--text);font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;line-height:1;padding:0}
+  .rp-btn:active{opacity:.7}
+  .rp-play{width:64px;height:64px;border-radius:50%;border:0;background:var(--ok);color:#04201d;font-size:24px;font-weight:800;display:flex;align-items:center;justify-content:center;cursor:pointer;line-height:1;padding:0;box-shadow:0 0 18px rgba(45,212,191,.35)}
+  .rp-play:active{transform:scale(.96)}
+  .rp-play.playing{background:#d9fff9}
   .wf-form{background:var(--card2);border:1px solid #2a3040;border-radius:12px;padding:12px;margin-top:9px;display:none}
   .wf-form.open{display:block}
   .wf-form label{display:block;font-size:11px;color:var(--muted);margin:9px 0 4px;font-weight:600}
@@ -127,7 +143,7 @@
     <div class="brand">
       <div class="dot" id="dot"></div>
       <div class="title">고니봇</div>
-      <div class="ver" id="ver">v2.0.7</div>
+      <div class="ver" id="ver">v2.0.8</div>
     </div>
     <div class="pill">
       <span>Wi-Fi <b id="hdrRssi">-</b></span>
@@ -251,6 +267,17 @@
         <input type="range" id="recSens" min="10" max="100" step="1" value="70" onchange="setRecSens(this.value)">
       </div>
       <div class="hint" id="recInfo" style="text-align:left;padding-top:2px">-</div>
+      <div id="recPlayer" class="rp">
+        <div class="rp-hd"><div class="rp-title" id="rpTitle">클립을 고르세요</div></div>
+        <div class="rp-tc"><span id="rpCur">00:00.0</span><span class="rp-tot">/ <span id="rpTot">00:00.0</span></span></div>
+        <canvas id="rpCanvas" class="rp-canvas" aria-label="잠꼬대 파형 — 누르거나 끌어서 이동"></canvas>
+        <div class="rp-ctrl">
+          <button class="rp-btn" id="rpBack" onclick="recSeekBy(-5)" aria-label="5초 뒤로">↺ 5</button>
+          <button class="rp-play" id="rpPlay" onclick="recTogglePlay()" aria-label="재생">▶</button>
+          <button class="rp-btn" id="rpFwd" onclick="recSeekBy(5)" aria-label="5초 앞으로">↻ 5</button>
+        </div>
+        <audio id="recAudio" preload="auto" style="display:none"></audio>
+      </div>
       <div class="btn-row">
         <button class="btn" onclick="recReload(true)">목록 새로고침</button>
         <button class="btn red" onclick="recDelAll()">오늘 클립 전체 삭제</button>
@@ -356,7 +383,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t">아리 구데이터 정리 · 업데이트</div>
-        <div class="badge blue" id="otaBadge">최신 v2.0.7</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.8</div>
       </div>
       <div class="row">
         <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
@@ -387,12 +414,13 @@
     </div>
   </div>
 
-  <div class="hint">고니봇 v2.0.7 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
+  <div class="hint">고니봇 v2.0.8 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
 <div class="toast" id="toast"></div>
 
 <script>
 let S=null, toastT=0, uploading=false, fwSel=null, wfOpen=false, recClipsSig='';
+let recClips=[], recSel=null, recSelPath='', recDur=0, recPeaks=null, recPeakN=0, recUrl=null, recTok=0, recPending=null, recRaf=0, recDragging=false;
 const $=id=>document.getElementById(id);
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2200)}
 async function api(path,opt){const r=await fetch(path,Object.assign({cache:'no-store'},opt||{}));return r.json()}
@@ -613,9 +641,10 @@ async function briefPlay(){const r=await post('/api/briefing/play',{});toast(r.o
 async function welcomePlay(){const r=await post('/api/welcome/test',{});toast(r.ok?(r.ready?'귀가 안내 재생 요청':'오늘 귀가 안내 없음 — 기본 환영 재생'):'요청 실패')}
 async function stopAll(){await post('/api/alert/stop',{});toast('재생을 중지했어요')}
 
-/* ---- v2.0.7 잠꼬대 녹음 (백색소음 자리) ----
+/* ---- v2.0.7 잠꼬대 녹음 (백색소음 자리) · v2.0.8 삼성 녹음기 스타일 파형 플레이어 ----
  * 상태는 /api/state(sleep_rec·?mv=1 sleep_rec_live), 클립 목록은 GET /api/sleep_rec/list,
- * 재생은 <audio src=/api/sleep_rec/file?f=YYYY-MM-DD/HHMMSS.wav>, 삭제는 POST /api/sleep_rec/delete. */
+ * 파형·재생은 GET /api/sleep_rec/file?f=YYYY-MM-DD/HHMMSS.wav (ArrayBuffer → 직접 RIFF/WAV 파싱),
+ * 삭제는 POST /api/sleep_rec/delete. */
 function recLabel(v){v=+v;return v<=40?'낮음':(v<=70?'중간':'높음')}
 function renderRecState(sr){
   if(!sr||!$('recBadge'))return;
@@ -629,6 +658,208 @@ function renderRecState(sr){
   const info=$('recInfo');
   info.textContent='오늘 클립 '+(sr.clips_today||0)+'개 · 문턱 '+(sr.amp_thr!=null?sr.amp_thr:'-')+' · '+((sr.armed||sr.state===2)?'녹음 무장됨 (소리 감지 중)':'잠들기 전 (대기)')+' · SD /sdcard/sleep_rec/ 하루치 보관';
 }
+/* ---- v2.0.8 삼성 녹음기 스타일 파형 플레이어 ----
+ * 클립 WAV를 ArrayBuffer로 받아 직접 RIFF/WAV 16-bit PCM 파싱(recParseWav) → 막대 진폭 배열
+ * (recComputePeaks, 120~180개)을 canvas에 그리고, 숨긴 <audio id="recAudio"> 하나로 재생한다.
+ * 파형 터치·드래그(Pointer Events)로 바로 시크, ↺5/↻5 초 이동, rAF로 기준선·타임코드 갱신. */
+const recAudio=$('recAudio');
+function rpTc(s){
+  s=Math.max(0,+s||0);
+  const t=Math.floor(s*10+1e-6),m=Math.floor(t/600),r=t%600;
+  return String(m).padStart(2,'0')+':'+String(Math.floor(r/10)).padStart(2,'0')+'.'+(r%10);
+}
+function recParseWav(ab){
+  if(!ab||ab.byteLength<44)return null;
+  const dv=new DataView(ab);
+  const tg=o=>String.fromCharCode(dv.getUint8(o),dv.getUint8(o+1),dv.getUint8(o+2),dv.getUint8(o+3));
+  if(tg(0)!=='RIFF'||tg(8)!=='WAVE')return null;
+  let pos=12,fmt=null,off=-1,len=0;
+  while(pos+8<=ab.byteLength){
+    const id=tg(pos),sz=dv.getUint32(pos+4,true);
+    if(id==='fmt ')fmt={audio:dv.getUint16(pos+8,true),ch:dv.getUint16(pos+10,true),rate:dv.getUint32(pos+12,true),bits:dv.getUint16(pos+22,true)};
+    else if(id==='data'){off=pos+8;len=Math.min(sz,ab.byteLength-off);break}
+    pos+=8+sz+(sz&1);
+  }
+  if(!fmt||off<0||len<2)return null;
+  const ch=fmt.ch||1;
+  const frames=Math.floor(len/(2*ch));
+  if(frames<=0||fmt.rate<=0)return null;
+  return {dv:dv,off:off,ch:ch,rate:fmt.rate,frames:frames,dur:frames/fmt.rate,audio:fmt.audio,bits:fmt.bits};
+}
+function recComputePeaks(w,n){
+  const out=new Float32Array(n),dv=w.dv,off=w.off,ch=w.ch,nf=w.frames;
+  for(let i=0;i<n;i++){
+    const a=Math.floor(i*nf/n),b=Math.min(nf,Math.max(a+1,Math.floor((i+1)*nf/n)));
+    let m=0;
+    for(let j=a;j<b;j++){
+      let v=dv.getInt16(off+j*2*ch,true);
+      if(v<0)v=-v;
+      if(v>m)m=v;
+    }
+    out[i]=m/32768;
+  }
+  let mx=0;for(let i=0;i<n;i++)if(out[i]>mx)mx=out[i];
+  const norm=mx>0.004?mx:0.004;
+  for(let i=0;i<n;i++)out[i]=Math.pow(Math.min(1,out[i]/norm),0.65);
+  return out;
+}
+function recNow(){
+  if(recAudio&&recAudio.readyState>=1){const t=recAudio.currentTime||0;return Math.min(t,recDur||t)}
+  return recPending!=null?recPending:0;
+}
+function recPaint(t){
+  const dur=recDur>0?recDur:0;
+  t=Math.max(0,Math.min(dur||t||0,+t||0));
+  $('rpCur').textContent=rpTc(t);
+  $('rpTot').textContent=rpTc(dur);
+}
+function recSetPlayIcon(on){
+  const b=$('rpPlay');if(!b)return;
+  b.textContent=on?'⏸':'▶';
+  b.classList.toggle('playing',!!on);
+  b.setAttribute('aria-label',on?'일시정지':'재생');
+}
+function recDraw(){
+  const cv=$('rpCanvas');if(!cv)return;
+  const w=Math.floor(cv.clientWidth||0),h=Math.floor(cv.clientHeight||0);
+  if(w<2||h<2)return;
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  const cw=Math.round(w*dpr),chh=Math.round(h*dpr);
+  if(cv.width!==cw||cv.height!==chh){cv.width=cw;cv.height=chh}
+  const ctx=cv.getContext('2d');
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  const dur=recDur>0?recDur:1;
+  const frac=Math.max(0,Math.min(1,recNow()/dur));
+  const n=recPeakN,peaks=recPeaks,mid=h/2,padX=2,usable=w-padX*2;
+  const px=padX+frac*usable;
+  if(peaks&&n){
+    const bw=usable/n,maxH=(h-14)/2;
+    for(let i=0;i<n;i++){
+      const bx=padX+(i+0.5)*bw,bh=Math.max(1.5,peaks[i]*maxH);
+      const played=(padX+(i+0.5)*bw)<=px+0.01;
+      const rw=Math.max(1,Math.round(bw*0.58));
+      ctx.fillStyle=played?'#2dd4bf':'rgba(138,147,164,.30)';
+      ctx.fillRect(Math.round(bx-rw/2),Math.round(mid-bh),rw,Math.round(bh*2));
+    }
+  }else if(!recUrl&&recSel){
+    ctx.fillStyle='rgba(138,147,164,.8)';ctx.font='12px -apple-system,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText('파형 불러오는 중…',w/2,mid);
+  }else{
+    ctx.fillStyle='rgba(138,147,164,.28)';ctx.fillRect(padX,Math.round(mid),usable,1);
+  }
+  ctx.save();
+  ctx.shadowColor='rgba(45,212,191,.95)';ctx.shadowBlur=9;
+  ctx.fillStyle='#7df3e1';
+  ctx.fillRect(Math.max(0,Math.round(px)-1),0,2,h);
+  ctx.restore();
+}
+function recKick(){if(!recRaf)recRaf=requestAnimationFrame(recFrame)}
+function recFrame(){
+  recRaf=0;
+  if(!recSel)return;
+  recPaint(recNow());recDraw();
+  if(recAudio&&!recAudio.paused&&!recAudio.ended)recKick();
+}
+function recSeekTo(t){
+  if(!recSel)return;
+  t=Math.max(0,Math.min(recDur||0,+t||0));
+  if(recAudio.readyState>=1){try{recAudio.currentTime=t}catch(e){}recPending=null}
+  else recPending=t;
+  recPaint(t);recDraw();
+}
+function recSeekBy(d){if(recSel)recSeekTo(recNow()+d)}
+function recTogglePlay(){
+  if(!recSel||!recUrl){toast('클립을 먼저 선택하세요');return}
+  if(recAudio.paused||recAudio.ended){
+    const p=recAudio.play();
+    if(p&&p.catch)p.catch(()=>{recSetPlayIcon(false);toast('재생 버튼을 다시 눌러 주세요')});
+  }else recAudio.pause();
+}
+function recMarkSel(){
+  document.querySelectorAll('#recList .clip').forEach(d=>{d.classList.toggle('sel',!!recSelPath&&d.dataset.path===recSelPath)});
+}
+function recStopSel(){
+  recTok++;
+  try{recAudio.pause()}catch(e){}
+  try{recAudio.removeAttribute('src');recAudio.load()}catch(e){}
+  if(recUrl){try{URL.revokeObjectURL(recUrl)}catch(e){}recUrl=null}
+  recSel=null;recSelPath='';recPeaks=null;recPeakN=0;recDur=0;recPending=null;
+  recSetPlayIcon(false);
+  const p=$('recPlayer');if(p)p.classList.remove('on');
+  recMarkSel();
+}
+async function recLoadClip(c,autoplay){
+  if(!c)return;
+  const tok=++recTok;
+  recSel=c;recSelPath=c.path;
+  recDur=Math.max(0.1,(+c.ms||0)/1000);
+  recPeaks=null;recPeakN=0;recPending=null;
+  try{recAudio.pause()}catch(e){}
+  try{recAudio.removeAttribute('src');recAudio.load()}catch(e){}
+  if(recUrl){try{URL.revokeObjectURL(recUrl)}catch(e){}recUrl=null}
+  recSetPlayIcon(false);
+  $('recPlayer').classList.add('on');
+  $('rpTitle').textContent=c.time+' · '+(c.ms/1000).toFixed(1)+'초';
+  recPaint(0);recMarkSel();recDraw();
+  try{
+    const r=await fetch('/api/sleep_rec/file?f='+encodeURIComponent(c.path),{cache:'no-store'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const ab=await r.arrayBuffer();
+    if(tok!==recTok)return;
+    const w=recParseWav(ab);
+    if(w&&w.dur>0){
+      recDur=w.dur;
+      const wpx=$('rpCanvas').clientWidth||320;
+      const nb=Math.max(120,Math.min(180,Math.round(wpx/2.2)));
+      recPeaks=recComputePeaks(w,nb);recPeakN=recPeaks.length;
+    }
+    recUrl=URL.createObjectURL(new Blob([ab],{type:'audio/wav'}));
+    recAudio.src=recUrl;
+    recPaint(recNow());recDraw();
+    if(autoplay){const p=recAudio.play();if(p&&p.catch)p.catch(()=>{})}
+  }catch(e){
+    if(tok!==recTok)return;
+    $('rpTitle').textContent=c.time+' · 불러오기 실패';
+    recPeaks=null;recPeakN=0;recDraw();
+    toast('클립을 불러오지 못했어요');
+  }
+}
+function recPick(path){
+  const c=(recClips||[]).find(x=>x.path===path);
+  if(!c)return;
+  if(recSelPath===path&&recUrl){recTogglePlay();return}
+  recLoadClip(c,true);
+}
+recAudio.addEventListener('play',()=>{recSetPlayIcon(true);recKick()});
+recAudio.addEventListener('pause',()=>{recSetPlayIcon(false);recPaint(recNow());recDraw()});
+recAudio.addEventListener('ended',()=>{recSetPlayIcon(false);recPending=null;try{recAudio.currentTime=0}catch(e){}recPaint(0);recDraw()});
+recAudio.addEventListener('loadedmetadata',()=>{if(recPending!=null){try{recAudio.currentTime=recPending}catch(e){}recPending=null}recPaint(recNow());recDraw()});
+recAudio.addEventListener('timeupdate',()=>{if(recAudio.paused){recPaint(recNow());recDraw()}});
+(function(){
+  const cv=$('rpCanvas');if(!cv)return;
+  const fracAt=e=>{const r=cv.getBoundingClientRect();return Math.max(0,Math.min(1,(e.clientX-r.left)/Math.max(1,r.width)))};
+  cv.addEventListener('pointerdown',e=>{
+    if(!recSel)return;
+    e.preventDefault();
+    recDragging=true;
+    try{cv.setPointerCapture(e.pointerId)}catch(err){}
+    recSeekTo(fracAt(e)*(recDur||0));
+  });
+  cv.addEventListener('pointermove',e=>{
+    if(!recDragging||!recSel)return;
+    e.preventDefault();
+    recSeekTo(fracAt(e)*(recDur||0));
+  });
+  const up=e=>{
+    if(!recDragging)return;
+    recDragging=false;
+    try{cv.releasePointerCapture(e.pointerId)}catch(err){}
+  };
+  cv.addEventListener('pointerup',up);
+  cv.addEventListener('pointercancel',up);
+  window.addEventListener('resize',()=>{if(recSel)recDraw()});
+})();
 async function recReload(force){
   try{
     const j=await api('/api/sleep_rec/list');
@@ -636,19 +867,27 @@ async function recReload(force){
     const clips=j.clips||[];
     const sig=(j.date||'')+'|'+clips.map(c=>c.path).join(',');
     if(!force&&sig===recClipsSig)return;
-    recClipsSig=sig;
+    recClipsSig=sig;recClips=clips;
     const box=$('recList');box.innerHTML='';
-    if(!clips.length){box.innerHTML='<div class="hint" style="text-align:left;padding-top:8px">'+(j.sd?'오늘 저장된 잠꼬대 클립이 없어요.':'SD카드가 없어요.')+'</div>';return}
+    if(!clips.length){
+      box.innerHTML='<div class="hint" style="text-align:left;padding-top:8px">'+(j.sd?'오늘 저장된 잠꼬대 클립이 없어요.':'SD카드가 없어요.')+'</div>';
+      recStopSel();
+      return;
+    }
     clips.forEach(c=>{
-      const d=document.createElement('div');d.className='clip';
+      const d=document.createElement('div');d.className='clip';d.dataset.path=c.path;
       const meta=document.createElement('div');meta.className='clip-meta';
       meta.innerHTML='<b>'+esc(c.time)+'</b><span>'+(c.ms/1000).toFixed(1)+'초 · '+fmtSize(c.size)+'</span>';
-      const del=document.createElement('button');del.className='btn sm red';del.textContent='삭제';del.onclick=()=>recDel(c.path);
-      d.appendChild(meta);d.appendChild(del);
-      const au=document.createElement('audio');au.controls=true;au.preload='none';au.src='/api/sleep_rec/file?f='+encodeURIComponent(c.path);
-      d.appendChild(au);
+      const act=document.createElement('div');act.className='clip-act';
+      const pl=document.createElement('button');pl.className='btn sm pri';pl.textContent='▶ 듣기';pl.onclick=ev=>{ev.stopPropagation();recPick(c.path)};
+      const del=document.createElement('button');del.className='btn sm red';del.textContent='삭제';del.onclick=ev=>{ev.stopPropagation();recDel(c.path)};
+      act.appendChild(pl);act.appendChild(del);
+      d.appendChild(meta);d.appendChild(act);
+      d.onclick=()=>recPick(c.path);
       box.appendChild(d);
     });
+    if(!recSelPath||!clips.some(c=>c.path===recSelPath))recLoadClip(clips[0],false);
+    else recMarkSel();
   }catch(e){}
 }
 async function recDel(path){
@@ -656,6 +895,7 @@ async function recDel(path){
   try{
     const r=await post('/api/sleep_rec/delete',{f:path});
     toast(r&&r.ok?'삭제됨':'삭제 실패'+(r&&r.error?' — '+r.error:''));
+    if(r&&r.ok&&recSelPath===path)recStopSel();
     recClipsSig='';await recReload(true);refresh();
   }catch(e){toast('삭제 실패 — 네트워크 오류')}
 }
@@ -666,6 +906,7 @@ async function recDelAll(){
     if(!confirm('오늘 잠꼬대 클립 '+n+'개를 모두 삭제할까요?'))return;
     const r=await post('/api/sleep_rec/delete',{all:true});
     toast(r&&r.ok?('전체 삭제됨 ('+(r.deleted||0)+')'):'삭제 실패'+(r&&r.error?' — '+r.error:''));
+    if(r&&r.ok)recStopSel();
     recClipsSig='';await recReload(true);refresh();
   }catch(e){toast('삭제 실패 — 네트워크 오류')}
 }
