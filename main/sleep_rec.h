@@ -9,11 +9,14 @@
  *
  *  - v2.0.11: ES7210 마이크를 연 직후 0.5초(25조각) 팝 노이즈는 링버퍼에도 넣지 않고 버리며,
  *             문턱 이상이 0.2초(10조각) 연속일 때만 클립을 시작한다(loud_sustained/discard_chunk).
+ *  - v2.0.12: 뒤 6초 조용하면 마감(SLEEP_REC_POST_SEC 6) — 잠깐 끊긴 잠꼬대를 한 클립으로 병합.
+ *             클립을 저장하는 조건에 문턱 이상(loud) 누적 1.0초(50조각) 이상을 더해 단발 잡음은 버린다
+ *             (sleep_rec_keep_clip). 쿼리 f 값의 %2F/%2f 는 '/' 로 디코딩한다(sleep_rec_decode_rel).
  *  - csi_motion 의 enter_sleep()(잠듬 감지) 때 sleep_rec_on_sleep() 으로 무장,
  *    finalize_report_at_wake()(기상 판정) 때 sleep_rec_on_wake() 로 정지한다.
  *  - 보드 내장 ES7210 듀얼 마이크(bsp_audio_codec_microphone_init, 16kHz 16-bit mono, 게인 33dB)
  *    으로 20ms 조각을 읽어 앞 2초 프리롤(PSRAM 링)을 유지하고,
- *    절대값 평균이 문턱 이상이면 클립을 시작해 뒤 2초 조용하면 마감(최대 60초, 1초 미만 버림).
+ *    절대값 평균이 문턱 이상이면 클립을 시작해 뒤 6초 조용하면 마감(최대 60초, 1초 미만 또는 문턱 이상 1초 미만 버림).
  *  - 저장: /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav (PCM WAV 16kHz 16bit mono). 하루치(오늘 날짜 폴더)만 유지.
  *  - 녹음 태스크 스택은 PSRAM 우선(xTaskCreatePinnedToCoreWithCaps) — 내부 SRAM 여유 확보, NVS 는 만지지 않는다.
  *  - 스피커(brief_player)와 같은 I2S 를 반이중으로 쓰므로 brief_player_bus_lock() 안에서만 마이크를 연다.
@@ -74,3 +77,5 @@ int sleep_rec_sm_step(sleep_rec_sm_t *sm, bool loud, int frames, int preroll_fra
                       int min_frames);
 bool sleep_rec_loud_sustained(int *run, bool loud, int need); /* v2.0.11: need 조각 연속 문턱 이상 */
 bool sleep_rec_discard_chunk(int *remain);                     /* v2.0.11: 마이크 열기 직후 초기 조각 폐기 */
+bool sleep_rec_keep_clip(int frames, int min_frames, int loud_chunks, int min_loud_chunks); /* v2.0.12: 길이·loud 누적 최소 조건 */
+bool sleep_rec_decode_rel(char *rel);                          /* v2.0.12: 쿼리 f 의 %2F/%2f → '/' (제자리, 그 외 %XX 는 거부) */

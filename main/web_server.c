@@ -759,7 +759,7 @@ static esp_err_t api_alert_stop_post(httpd_req_t *req)
 
 /* ---------- v2.0.7 잠꼬대 녹음 API ----------
  *  GET  /api/sleep_rec/list                       오늘(KST) 날짜·상태·클립 배열
- *  GET  /api/sleep_rec/file?f=YYYY-MM-DD/HHMMSS.wav 경로 엄격 검증(.. / 추가 경로 금지) 후 WAV 스트리밍
+ *  GET  /api/sleep_rec/file?f=YYYY-MM-DD/HHMMSS.wav 경로 엄격 검증(.. / 추가 경로 금지) 후 WAV 스트리밍 — %2F/%2f 도 '/' 로 디코딩(v2.0.12)
  *  POST /api/sleep_rec/delete {"f":"..."} | {"all":true}   단일/전체 삭제 */
 static esp_err_t api_sleep_rec_list_get(httpd_req_t *req)
 {
@@ -814,18 +814,24 @@ static esp_err_t api_sleep_rec_list_get(httpd_req_t *req)
 static esp_err_t api_sleep_rec_file_get(httpd_req_t *req)
 {
     char rel[40] = "";
-    if (!query_str(req, "f", rel, sizeof(rel)) || !sleep_rec_rel_path_ok(rel)) {
+    /* v2.0.12: 클라이언트가 보내는 %2F/%2f 를 '/' 로 안전하게 디코딩한 뒤 엄격 검증한다.
+     *  실패 응답은 HTTP 400/404/503 상태 코드로 보내 fetch 가 !ok 로도 알 수 있게 한다(본문은 기존 JSON {ok:false,error}). */
+    if (!query_str(req, "f", rel, sizeof(rel)) || !sleep_rec_decode_rel(rel) || !sleep_rec_rel_path_ok(rel)) {
+        httpd_resp_set_status(req, "400 Bad Request");
         return send_err(req, "bad path");
     }
     if (!sd_store_ready()) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
         return send_err(req, "sd not ready");
     }
     char path[112];
     if (!sd_sleep_rec_path(rel, path, sizeof(path))) {
+        httpd_resp_set_status(req, "400 Bad Request");
         return send_err(req, "bad path");
     }
     FILE *fp = fopen(path, "rb");
     if (fp == NULL) {
+        httpd_resp_set_status(req, "404 Not Found");
         return send_err(req, "file not found");
     }
     httpd_resp_set_type(req, "audio/wav");

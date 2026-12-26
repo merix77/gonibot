@@ -1,6 +1,9 @@
 /* v2.0.7 — 잠꼬대 자동 녹음 (잠듬 감지 → 소리 감지 클립 WAV → SD 하루치 보관)
  *  - v2.0.11: 오감지 차단 — ES7210 마이크를 연 직후 0.5초(25조각) 팝 노이즈 프레임은 링버퍼에도 넣지 않고 폐기하고,
  *             문턱 이상이 0.2초(10조각) 연속으로 들어왔을 때만 클립을 시작한다(sleep_rec_loud_sustained · sleep_rec_discard_chunk).
+ *  - v2.0.12: 뒤 6초 조용하면 마감(SLEEP_REC_POST_SEC 6)으로 잠깐 끊긴 잠꼬대를 한 클립으로 병합,
+ *             클립 시작 뒤 문턱 이상(loud) 조각 누적이 1.0초(50조각, SLEEP_REC_MIN_LOUD_CHUNKS) 미만이면
+ *             마감 때 파일을 지우고 "짧은 잡음 버림" 로그를 남긴다(sleep_rec_keep_clip).
  *
  *  - csi_motion enter_sleep() → sleep_rec_on_sleep() : 무장 + 오래된 날짜 폴더 정리 요청
  *    finalize_report_at_wake() → sleep_rec_on_wake() : 진행 중 클립을 정상 마감(헤더 크기 기록)하고 정지
@@ -9,7 +12,7 @@
  *    스피커 작업이 대기 중(brief_player_bus_wanted)이면 마이크를 닫고 클립을 정상 마감한 뒤 양보한다.
  *  - 버퍼: 앞 2초 프리롤 링(64,000B) + 20ms 조각(640B) 모두 PSRAM. 녹음 태스크 스택도 PSRAM 우선.
  *  - 클립: /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav — 먼저 44B 헤더 자리를 쓰고, 마감 때 data 크기로 다시 쓴다.
- *    문턱(절대값 평균) 이상이면 시작 → 2초 연속 조용하면 마감 → 최대 60초 → 1초 미만은 삭제.
+ *    문턱(절대값 평균) 이상이면 시작 → 6초 연속 조용하면 마감 → 최대 60초 → 1초 미만 또는 문턱 이상 1초(50조각) 미만은 삭제.
  *  - 보관: 하루치만 — 부팅 후 날짜 유효 시 1회, 새 잠듬 시작 때 오늘(KST)이 아닌 날짜 폴더를 모두 지운다.
  *    날짜 폴더당 클립은 최대 200개(상한 도달 시 새 클립을 시작하지 않는다).
  */
@@ -72,6 +75,7 @@ static FILE *s_fp = NULL;
 static char s_clip_rel[32] = ""; /* "YYYY-MM-DD/HHMMSS.wav" */
 static char s_clip_path[112] = "";
 static int s_clip_written = 0; /* 파일에 쓴 PCM 프레임 수 */
+static int s_clip_loud_chunks = 0; /* v2.0.12: 클립 시작 뒤 문턱 이상(loud) 조각 누적 */
 static sleep_rec_sm_t s_sm;
 
 /* 시작 실패 백오프(열기 실패·상한 도달 때 20ms 마다 재시도하지 않게) */
@@ -343,6 +347,47 @@ bool sleep_rec_discard_chunk(int *remain)
     return true;
 }
 
+/* v2.0.12: 마감한 클립을 저장할지 판단 (순수 함수).
+ *  전체 프레임이 min_frames 이상이고, 문턱 이상(loud) 조각 누적이 min_loud_chunks 이상일 때만 true.
+ *  50조각 × 20ms = 1.0초 — 49조각(0.98초)은 버리고 50조각(1.0초)부터 저장한다. */
+bool sleep_rec_keep_clip(int frames, int min_frames, int loud_chunks, int min_loud_chunks)
+{
+    if (frames < min_frames) {
+        return false;
+    }
+    if (min_loud_chunks <= 0) {
+        return true;
+    }
+    return loud_chunks >= min_loud_chunks;
+}
+
+/* v2.0.12: 잠꼬대 파일 쿼리 값의 %2F/%2f 만 '/' 로 제자리 URL 디코딩 (순수 함수).
+ *  - "YYYY-MM-DD%2FHHMMSS.wav" → "YYYY-MM-DD/HHMMSS.wav" (소문자 %2f 도 허용)
+ *  - 그 밖의 %XX(%2e · %25 · %5c 등)나 잘못된 % 는 거부(false) — '..' 경로 탈출·이중 슬래시 차단.
+ *  - 출력은 입력보다 길어지지 않으므로 제자리(in-place) 변환이 안전하다. */
+bool sleep_rec_decode_rel(char *rel)
+{
+    if (rel == NULL) {
+        return false;
+    }
+    const size_t n = strlen(rel);
+    size_t r = 0;
+    size_t w = 0;
+    while (r < n) {
+        if (rel[r] == '%') {
+            if (r + 2 < n && rel[r + 1] == '2' && (rel[r + 2] == 'F' || rel[r + 2] == 'f')) {
+                rel[w++] = '/';
+                r += 3;
+                continue;
+            }
+            return false; /* 허용하지 않은 인코딩 — 경로 검증 전에 거부 */
+        }
+        rel[w++] = rel[r++];
+    }
+    rel[w] = '\0';
+    return true;
+}
+
 /* ================================================================ 녹음 (SD·마이크) */
 
 static void epoch_kst(int64_t epoch, struct tm *t)
@@ -399,13 +444,17 @@ bool sleep_rec_mic_open(void)
     return s_mic_open;
 }
 
-/* 진행 중 클립 마감 — 헤더의 RIFF/data 크기를 실제 길이로 다시 쓰고 닫는다. discard=true 면 파일 삭제. */
+/* 진행 중 클립 마감 — 헤더의 RIFF/data 크기를 실제 길이로 다시 쓰고 닫는다. discard=true 면 파일 삭제.
+ *  v2.0.12: 전체 길이가 MIN_FRAMES 이상이고 문턱 이상(loud) 조각 누적이 SLEEP_REC_MIN_LOUD_CHUNKS(50조각 = 1.0초)
+ *  이상일 때만 저장한다. 미만이면 파일을 지우고 "짧은 잡음 버림" 로그를 남긴다. */
 static void finish_clip(bool discard)
 {
     const int frames = s_clip_written;
+    const int loud_chunks = s_clip_loud_chunks;
     bool saved = false;
     if (s_fp != NULL) {
-        if (!discard && frames >= MIN_FRAMES) {
+        if (!discard && frames >= MIN_FRAMES &&
+            sleep_rec_keep_clip(frames, MIN_FRAMES, loud_chunks, SLEEP_REC_MIN_LOUD_CHUNKS)) {
             uint8_t hdr[44];
             sleep_rec_wav_header(hdr, (uint32_t)frames * 2u);
             if (fseek(s_fp, 0, SEEK_SET) == 0) {
@@ -419,11 +468,16 @@ static void finish_clip(bool discard)
     }
     if (saved) {
         s_clips_today++;
-        sd_log("SLEEP", "잠꼬대 클립 저장 %s (%d.%d초 · %uB)", s_clip_rel, frames / SLEEP_REC_RATE,
-               (frames % SLEEP_REC_RATE) * 10 / SLEEP_REC_RATE, (unsigned)(frames * 2 + 44));
+        sd_log("SLEEP", "잠꼬대 클립 저장 %s (%d.%d초 · loud %d조각 · %uB)", s_clip_rel, frames / SLEEP_REC_RATE,
+               (frames % SLEEP_REC_RATE) * 10 / SLEEP_REC_RATE, loud_chunks, (unsigned)(frames * 2 + 44));
     } else if (s_clip_path[0] != '\0') {
         remove(s_clip_path);
-        sd_log("SLEEP", "잠꼬대 클립 버림 %s (%d프레임 — 1초 미만)", s_clip_rel, frames);
+        if (!discard && frames >= MIN_FRAMES) {
+            sd_log("SLEEP", "짧은 잡음 버림 %s (%d조각 < %d조각 · %d프레임)", s_clip_rel, loud_chunks,
+                   SLEEP_REC_MIN_LOUD_CHUNKS, frames);
+        } else {
+            sd_log("SLEEP", "잠꼬대 클립 버림 %s (%d프레임 — 1초 미만)", s_clip_rel, frames);
+        }
     }
     s_recording = false;
     s_loud_run = 0;
@@ -433,6 +487,7 @@ static void finish_clip(bool discard)
     s_clip_rel[0] = '\0';
     s_clip_path[0] = '\0';
     s_clip_written = 0;
+    s_clip_loud_chunks = 0;
 }
 
 /* 클립 파일 열기 + 44B 헤더 자리 + 프리롤 링(가장 오래된 것부터 = 방금 들린 조각 포함) 기록 */
@@ -522,6 +577,7 @@ static bool start_clip(int64_t now_epoch)
     snprintf(s_clip_rel, sizeof(s_clip_rel), "%s", rel);
     snprintf(s_clip_path, sizeof(s_clip_path), "%s", path);
     s_clip_written = written;
+    s_clip_loud_chunks = 0;
     s_recording = true;
     sd_log("SLEEP", "잠꼬대 클립 시작 %s (프리롤 %.1f초 · 문턱 %d)", rel, (double)written / (double)SLEEP_REC_RATE,
            sleep_rec_thr_for_sens(s_sens));
@@ -559,16 +615,21 @@ static void process_chunk(int avg, int frames)
             s_loud_run = 0; /* 다음 클립도 다시 0.2초 연속부터 */
             if (now > 0 && start_clip(now)) {
                 /* start_clip 이 링(프리롤 + 방금 조각)을 파일에 썼다 — s_clip_written == s_sm.clip_frames */
+                s_clip_loud_chunks = loud ? 1 : 0; /* v2.0.12: 시작을 확정한 방금 조각부터 loud 누적 */
             } else {
                 s_sm.state = SLEEP_REC_SM_IDLE; /* 파일 못 열면 다음 조각부터 다시 */
                 s_sm.clip_frames = 0;
                 s_sm.quiet_frames = 0;
+                s_clip_loud_chunks = 0;
             }
         }
         return;
     }
 
-    /* 이미 기록 중 — 이 조각을 파일에 붙인다 (뒤 2초 조용한 꼬리도 클립에 포함) */
+    /* 이미 기록 중 — 이 조각을 파일에 붙인다 (뒤 6초 조용한 꼬리도 클립에 포함) */
+    if (loud) {
+        s_clip_loud_chunks++; /* v2.0.12: 문턱 이상(loud) 조각 누적 — 50조각(1.0초) 미만이면 마감 때 폐기 */
+    }
     if (s_fp != NULL) {
         if (fwrite(s_chunk, sizeof(int16_t), (size_t)frames, s_fp) == (size_t)frames) {
             s_clip_written += frames;
@@ -736,6 +797,7 @@ void sleep_rec_init(void)
     s_armed = false;
     s_recording = false;
     s_mic_err = false;
+    s_clip_loud_chunks = 0;
 
     /* v2.0.7: PSRAM 스택 우선 — SD 파일 쓰기(FATFS/SDMMC)·I2S 마이크 읽기만 하고 NVS·SPI 플래시 쓰기는 없다.
      *  실패하면 내부 SRAM 스택으로 폴백. */

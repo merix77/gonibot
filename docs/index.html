@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.11</div>
+    <div class="tag" id="ver">v2.0.12</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.12 — 잠꼬대 재생 %2F 수정 · 이어 녹음 6초 마감 · 단발 잡음 폐기 · 전체 연속 듣기</h2>
+    <ul>
+      <li><b>잠꼬대 클립 재생 %2F 버그 수정</b>(<code>sleep_rec.c</code> · <code>web_server.c</code> · <code>web/index.html</code>): <code>encodeURIComponent</code> 가 <code>/</code> 를 <code>%2F</code> 로 보내 경로 검증이 실패하고 HTTP 200 JSON <code>bad path</code> 가 돌아오던 문제를 고쳤습니다. 서버 <code>sleep_rec_decode_rel()</code> 이 <code>%2F</code>/<code>%2f</code> 만 <code>/</code> 로 안전하게 디코딩하고(<code>..</code>·이중 슬래시·다른 <code>%XX</code> 는 계속 거부), 실패 시 HTTP 400/404/503 상태 코드를 함께 보냅니다. 웹은 경로의 <code>/</code> 를 그대로 보내고, 응답 <code>Content-Type</code> 이 <code>audio/wav</code> 가 아니거나 첫 헤더가 <code>RIFF....WAVE</code> 가 아니면 파형·<code>&lt;audio&gt;</code> 로 넘기지 않고 실제 오류 문구를 제목·토스트에 표시합니다.</li>
+      <li><b>이어 녹음 대기시간 연장</b>: <code>SLEEP_REC_POST_SEC</code> <b>2 → 6초</b> — 잠깐 끊긴 연속 잠꼬대를 한 클립으로 병합합니다. 최대 60초·프리롤 2초 유지.</li>
+      <li><b>단발 잡음 자동 폐기</b>: <code>SLEEP_REC_MIN_LOUD_CHUNKS 50</code>(20ms × 50 = <b>1.0초</b>) — 클립 시작 뒤 문턱 이상 조각 누적 <code>s_clip_loud_chunks</code> 가 49조각이면 버리고 50조각부터 저장(<code>sleep_rec_keep_clip</code>). 미만이면 파일을 지우고 <b>“짧은 잡음 버림”</b> 로그. 기존 25조각 폐기·10조각 연속 감지 유지.</li>
+      <li><b>전체 연속 듣기</b>: 잠꼬대 녹음 카드에 <b>전체 연속 듣기</b>(재생 중엔 <b>연속 재생 중지</b>) 버튼 — 선택된 클립부터 시간순으로 계속 재생, <code>&lt;audio&gt;</code> <code>ended</code> 와 Web Audio 폴백 <code>onended</code> 둘 다 다음 클립으로 이어 재생, 마지막 클립 뒤 연속 모드 종료·버튼·아이콘 복구. 수동 중지·일시정지·삭제 때 깔끔하게 중지.</li>
+      <li><b>검증</b>: <code>check.sh</code>(21소스 경고 0) + <code>v212_test.py</code> 신규(C 단위 · <code>%2F</code> 디코딩 · 경계 49/50 · RIFF/JSON 오류 판별 · 연속 듣기 JS 상태 · esprima · gzip 일치) + v202~v211 회귀. 핸들러 31개 유지.</li>
     </ul>
   </div>
 
@@ -602,7 +613,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.11 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.12 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

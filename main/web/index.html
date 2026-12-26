@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>고니봇 v2.0.11</title>
+<title>고니봇 v2.0.12</title>
 <style>
   :root{
     --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
@@ -144,7 +144,7 @@
     <div class="brand">
       <div class="dot" id="dot"></div>
       <div class="title">고니봇</div>
-      <div class="ver" id="ver">v2.0.11</div>
+      <div class="ver" id="ver">v2.0.12</div>
     </div>
     <div class="pill">
       <span>Wi-Fi <b id="hdrRssi">-</b></span>
@@ -282,7 +282,8 @@
         </div>
         <audio id="recAudio" preload="auto" style="display:none"></audio>
       </div>
-      <div class="btn-row">
+      <div class="btn-row tri">
+        <button class="btn pri" id="recPlayAll" onclick="recToggleAll()">전체 연속 듣기</button>
         <button class="btn" onclick="recReload(true)">목록 새로고침</button>
         <button class="btn red" onclick="recDelAll()">오늘 클립 전체 삭제</button>
       </div>
@@ -414,7 +415,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t">아리 구데이터 정리 · 업데이트</div>
-        <div class="badge blue" id="otaBadge">최신 v2.0.11</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.12</div>
       </div>
       <div class="row">
         <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
@@ -445,7 +446,7 @@
     </div>
   </div>
 
-  <div class="hint">고니봇 v2.0.11 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
+  <div class="hint">고니봇 v2.0.12 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -454,6 +455,8 @@ let S=null, toastT=0, uploading=false, fwSel=null, wfOpen=false, recClipsSig='';
 let recClips=[], recSel=null, recSelPath='', recDur=0, recPeaks=null, recPeakN=0, recUrl=null, recTok=0, recPending=null, recRaf=0, recDragging=false;
 /* v2.0.11 잠꼬대 클립 재생 오류 개선 — <audio>.play() 실패 시 실제 오류 표시 + Web Audio(decodeAudioData) 폴백 상태 */
 let recAb=null, recWaCtx=null, recWaBuf=null, recWaSrc=null, recWaMode=false, recWaPlaying=false, recWaOffset=0, recWaStart=0;
+/* v2.0.12 전체 연속 듣기 — recAllOn(연속 모드) · recAllIdx(현재 클립 인덱스) */
+let recAllOn=false, recAllIdx=-1;
 const $=id=>document.getElementById(id);
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2200)}
 async function api(path,opt){const r=await fetch(path,Object.assign({cache:'no-store'},opt||{}));return r.json()}
@@ -904,7 +907,7 @@ function recWaStartAt(t){
   try{
     const src=recWaCtx.createBufferSource();src.buffer=recWaBuf;src.connect(recWaCtx.destination);
     const tok=recTok;
-    src.onended=()=>{if(tok!==recTok||recWaSrc!==src||!recWaPlaying)return;recWaPlaying=false;recWaSrc=null;recWaOffset=0;recSetPlayIcon(false);recPaint(0);recDraw()};
+    src.onended=()=>{if(tok!==recTok||recWaSrc!==src||!recWaPlaying)return;recWaPlaying=false;recWaSrc=null;recWaOffset=0;recSetPlayIcon(false);recPaint(0);recDraw();if(recAllOn)recAllNext()};
     src.start(0,t);
     recWaSrc=src;recWaOffset=t;recWaStart=recWaCtx.currentTime;recWaPlaying=true;
   }catch(e){recWaPlaying=false;recWaSrc=null;toast('대체 재생 실패: '+recErrDetail(e));return false}
@@ -913,6 +916,7 @@ function recWaStartAt(t){
 }
 function recWaPause(){
   if(!recWaPlaying)return;
+  if(recAllOn)recAllExit();
   recWaOffset=recWaNow();recWaPlaying=false;
   recWaStopSrc();
   recSetPlayIcon(false);recPaint(recWaOffset);recDraw();
@@ -947,6 +951,7 @@ async function recPlayFail(e,tok,startAt){
     }
   }
   recSetPlayIcon(false);
+  if(recAllOn)recAllExit();
   toast('재생 실패: '+detail.slice(0,80));
 }
 function recTogglePlay(){
@@ -960,10 +965,52 @@ function recTogglePlay(){
     const tok=recTok;
     const p=recAudio.play();
     if(p&&p.catch)p.catch(e=>{recPlayFail(e,tok,null)});
-  }else recAudio.pause();
+  }else{if(recAllOn)recAllExit();recAudio.pause()}
 }
 function recMarkSel(){
   document.querySelectorAll('#recList .clip').forEach(d=>{d.classList.toggle('sel',!!recSelPath&&d.dataset.path===recSelPath)});
+}
+/* ---- v2.0.12 전체 연속 듣기 ----
+ * 현재 선택된 클립(없으면 0번)부터 시간순으로 차례로 재생한다.
+ * <audio> 의 ended 이벤트와 Web Audio 폴백 onended 둘 다 recAllNext() 로 이어진다.
+ * 수동 중지 버튼·recStopSel·일시정지·삭제 때는 recAllExit/recAllStop 으로 상태를 깔끔하게 되돌린다. */
+function recAllBtn(on){
+  const b=$('recPlayAll');if(!b)return;
+  b.textContent=on?'연속 재생 중지':'전체 연속 듣기';
+  b.classList.toggle('amber',!!on);b.classList.toggle('pri',!on);
+  b.setAttribute('aria-label',on?'연속 재생 중지':'전체 연속 듣기');
+}
+function recAllExit(){
+  recAllOn=false;recAllIdx=-1;recAllBtn(false);
+}
+function recAllStop(){
+  const was=recAllOn;
+  recAllExit();
+  if(!was)return;
+  if(recWaMode){if(recWaPlaying)recWaPause()}
+  try{recAudio.pause()}catch(e){}
+  recSetPlayIcon(false);
+}
+function recAllNext(){
+  if(!recAllOn)return;
+  const next=recAllIdx+1;
+  if(next<0||next>=(recClips||[]).length){recAllExit();recSetPlayIcon(false);return}
+  recAllPlay(next);
+}
+function recAllPlay(i){
+  if(!recAllOn)return;
+  if(i<0||i>=(recClips||[]).length){recAllExit();recSetPlayIcon(false);return}
+  recAllIdx=i;
+  recLoadClip(recClips[i],true);
+}
+function recToggleAll(){
+  if(recAllOn){recAllStop();toast('연속 듣기를 멈췄어요');return}
+  const clips=recClips||[];
+  if(!clips.length){toast('연속으로 들을 클립이 없어요');return}
+  let i=clips.findIndex(c=>c.path===recSelPath);
+  if(i<0)i=0;
+  recAllOn=true;recAllIdx=i;recAllBtn(true);
+  recLoadClip(clips[i],true);
 }
 function recStopSel(){
   recTok++;
@@ -972,9 +1019,26 @@ function recStopSel(){
   if(recUrl){try{URL.revokeObjectURL(recUrl)}catch(e){}recUrl=null}
   recSel=null;recSelPath='';recPeaks=null;recPeakN=0;recDur=0;recPending=null;
   recWaReset();
+  recAllExit();
   recSetPlayIcon(false);
   const p=$('recPlayer');if(p)p.classList.remove('on');
   recMarkSel();
+}
+/* v2.0.12: 경로의 '/' 는 그대로 두고 조각만 encodeURIComponent — f=YYYY-MM-DD/HHMMSS.wav (서버는 %2F 도 디코딩) */
+function recClipUrl(p){return '/api/sleep_rec/file?f='+String(p||'').split('/').map(encodeURIComponent).join('/')}
+/* v2.0.12: JSON 오류 응답·비-WAV 응답에서 실제 error 문구를 꺼낸다 (Content-Type·RIFF 검사와 함께 사용) */
+function recRespError(ab,ct){
+  let msg='';
+  if(ab&&ab.byteLength){
+    try{
+      const u=new Uint8Array(ab,0,Math.min(ab.byteLength,4096));
+      const s=(typeof TextDecoder!=='undefined')?(new TextDecoder('utf-8').decode(u)):String.fromCharCode.apply(null,u);
+      const j=JSON.parse(s);
+      if(j&&j.error)msg=String(j.error);
+    }catch(e){}
+  }
+  if(!msg)msg=(ct&&ct.indexOf('json')>=0)?'서버 오류':'WAV 파일이 아님'+(ct?' ('+ct+')':'');
+  return msg;
 }
 async function recLoadClip(c,autoplay){
   if(!c)return;
@@ -991,10 +1055,15 @@ async function recLoadClip(c,autoplay){
   $('rpTitle').textContent=c.time+' · '+(c.ms/1000).toFixed(1)+'초';
   recPaint(0);recMarkSel();recDraw();
   try{
-    const r=await fetch('/api/sleep_rec/file?f='+encodeURIComponent(c.path),{cache:'no-store'});
-    if(!r.ok)throw new Error('HTTP '+r.status);
+    const r=await fetch(recClipUrl(c.path),{cache:'no-store'});
+    const ct=((r.headers&&r.headers.get)?(r.headers.get('content-type')||''):'').toLowerCase();
     const ab=await r.arrayBuffer();
     if(tok!==recTok)return;
+    if(!r.ok)throw new Error(recRespError(ab,ct)||('HTTP '+r.status));
+    /* v2.0.12: Content-Type 이 audio/wav 가 아니거나(JSON 오류 포함) 첫 4바이트가 RIFF 가 아니면 파형·<audio> 로 넘기지 않는다 */
+    const u0=new Uint8Array(ab,0,Math.min(12,ab.byteLength));
+    const riff=u0.length>=12&&u0[0]===0x52&&u0[1]===0x49&&u0[2]===0x46&&u0[3]===0x46&&u0[8]===0x57&&u0[9]===0x41&&u0[10]===0x56&&u0[11]===0x45;
+    if(ct.indexOf('audio/wav')<0||!riff)throw new Error(recRespError(ab,ct));
     recAb=ab; /* v2.0.11: <audio> 재생 실패 시 Web Audio 폴백에 쓴다 */
     const w=recParseWav(ab);
     if(w&&w.dur>0){
@@ -1009,20 +1078,23 @@ async function recLoadClip(c,autoplay){
     if(autoplay){const p=recAudio.play();if(p&&p.catch)p.catch(e=>{recPlayFail(e,tok,null)})}
   }catch(e){
     if(tok!==recTok)return;
-    $('rpTitle').textContent=c.time+' · 불러오기 실패';
+    const detail=recErrDetail(e);
+    $('rpTitle').textContent=c.time+' · 오류: '+detail;
     recPeaks=null;recPeakN=0;recDraw();
-    toast('클립을 불러오지 못했어요');
+    toast('클립을 불러오지 못했어요 — '+detail.slice(0,80));
+    if(recAllOn)recAllExit();
   }
 }
 function recPick(path){
   const c=(recClips||[]).find(x=>x.path===path);
   if(!c)return;
   if(recSelPath===path&&recUrl){recTogglePlay();return}
+  if(recAllOn)recAllExit();
   recLoadClip(c,true);
 }
 recAudio.addEventListener('play',()=>{if(recWaMode)return;recSetPlayIcon(true);recKick()});
 recAudio.addEventListener('pause',()=>{if(recWaMode)return;recSetPlayIcon(false);recPaint(recNow());recDraw()});
-recAudio.addEventListener('ended',()=>{if(recWaMode)return;recSetPlayIcon(false);recPending=null;try{recAudio.currentTime=0}catch(e){}recPaint(0);recDraw()});
+recAudio.addEventListener('ended',()=>{if(recWaMode)return;recSetPlayIcon(false);recPending=null;try{recAudio.currentTime=0}catch(e){}recPaint(0);recDraw();if(recAllOn)recAllNext()});
 recAudio.addEventListener('loadedmetadata',()=>{if(recPending!=null){try{recAudio.currentTime=recPending}catch(e){}recPending=null}recPaint(recNow());recDraw()});
 recAudio.addEventListener('timeupdate',()=>{if(recAudio.paused){recPaint(recNow());recDraw()}});
 (function(){
@@ -1057,6 +1129,7 @@ async function recReload(force){
     const sig=(j.date||'')+'|'+clips.map(c=>c.path).join(',');
     if(!force&&sig===recClipsSig)return;
     recClipsSig=sig;recClips=clips;
+    if(recAllOn){const k=clips.findIndex(c=>c.path===recSelPath);if(k<0)recAllStop();else recAllIdx=k}
     const box=$('recList');box.innerHTML='';
     if(!clips.length){
       box.innerHTML='<div class="hint" style="text-align:left;padding-top:8px">'+(j.sd?'오늘 저장된 잠꼬대 클립이 없어요.':'SD카드가 없어요.')+'</div>';
@@ -1085,6 +1158,7 @@ async function recDel(path){
     const r=await post('/api/sleep_rec/delete',{f:path});
     toast(r&&r.ok?'삭제됨':'삭제 실패'+(r&&r.error?' — '+r.error:''));
     if(r&&r.ok&&recSelPath===path)recStopSel();
+    if(r&&r.ok&&recAllOn)recAllStop();
     recClipsSig='';await recReload(true);refresh();
   }catch(e){toast('삭제 실패 — 네트워크 오류')}
 }

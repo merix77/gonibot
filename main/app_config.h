@@ -1,7 +1,10 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.11 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 우상 배터리 · SD 별)
+ * 고니봇 v2.0.12 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 우상 배터리 · SD 별)
+ *  - v2.0.12: 잠꼬대 클립 재생 %2F 오류 수정(서버 디코딩 + 클라이언트 응답 검사) · 이어 녹음 마감 2초 → 6초 ·
+ *             문턱 이상 1초(50조각) 미만 단발 잡음 버림(sleep_rec_keep_clip) · 전체 연속 듣기 버튼.
+ *             나머지 기능은 v2.0.11 그대로.
  *  - v2.0.11: 잠꼬대 녹음 오감지 차단(마이크 열기 직후 25조각 폐기 · 0.2초 연속 감지) · 수면 해제(기상) 버튼 ·
  *             귀가 환영 20:00~23:59 · 자동 수면 진입 00:00~05:59 · 아침 기상 30초 멈춤 허용 ·
  *             수면 밝기 1~100% · 수면 중 터치/버튼 10초 밝기 부스트 · 충전선 연결 표시 · 무드등 제거 ·
@@ -28,7 +31,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.11"
+#define FW_VERSION "2.0.12"
 #endif
 
 #define FW_NAME "고니봇"
@@ -176,11 +179,11 @@
 
 /* ---------- v2.0.7 잠꼬대 자동 녹음 (sleep_rec.c · /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav) ----------
  *  - 잠듬 감지(enter_sleep) 때부터 기상 판정(finalize_report_at_wake)까지, 소리가 문턱 이상이면 클립을 저장한다.
- *  - 16kHz 16-bit mono PCM WAV · 앞 2초 프리롤(PSRAM 링) · 뒤 2초 조용하면 마감 · 최대 60초 · 1초 미만 무시.
+ *  - 16kHz 16-bit mono PCM WAV · 앞 2초 프리롤(PSRAM 링) · 뒤 6초 조용하면 마감 · 최대 60초 · 문턱 이상 1초 미만 잡음 버림.
  *  - 보관은 하루치(오늘 날짜 폴더)만 — 새 잠듬 시작/부팅 후 날짜 유효 시 오래된 날짜 폴더 삭제. */
 #define SLEEP_REC_RATE         16000            /* 샘플레이트 Hz (16kHz 16-bit mono = 32,000 B/s) */
 #define SLEEP_REC_PREROLL_SEC  2                /* 앞 2초 프리롤 (PSRAM 링 버퍼) */
-#define SLEEP_REC_POST_SEC     2                /* 소리가 잦아든 뒤 2초 조용하면 클립 마감 */
+#define SLEEP_REC_POST_SEC     6                /* v2.0.12: 소리가 잦아든 뒤 6초 조용하면 클립 마감 (잠깐 끊긴 잠꼬대 병합) */
 #define SLEEP_REC_MAX_SEC      60               /* 클립 1개 최대 60초 */
 #define SLEEP_REC_MIN_SEC      1                /* 1초 미만 클립은 버림 */
 #define SLEEP_REC_MAX_FILES    200              /* 날짜 폴더당 클립 안전 상한 */
@@ -190,6 +193,7 @@
 #define SLEEP_REC_CHUNK_FRAMES 320              /* 20ms @16kHz 조각 (640B) */
 #define SLEEP_REC_DISCARD_CHUNKS 25             /* v2.0.11: ES7210 마이크 열기 직후 0.5초(25조각) 팝 노이즈 폐기 */
 #define SLEEP_REC_LOUD_CHUNKS  10               /* v2.0.11: 문턱 이상이 0.2초(10조각) 연속일 때만 녹음 START */
+#define SLEEP_REC_MIN_LOUD_CHUNKS 50            /* v2.0.12: 클립 저장 최소 문턱 이상 1.0초(50조각) — 단발 잡음 자동 폐기 */
 #define SLEEP_REC_GAIN_DB      33.0f            /* ES7210 입력 게인 (v0.4.7 검증값) */
 #define SLEEP_REC_STACK        8192             /* 녹음 태스크 스택 — PSRAM 우선, 실패 시 내부 SRAM 폴백 */
 
