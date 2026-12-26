@@ -16,6 +16,8 @@ void ui_init(void);
 /* 상태: 0 = Wi-Fi 설정 필요(SoftAP), 1 = 연결 중, 2 = 연결됨 */
 void ui_set_link(int state);
 void ui_set_battery(int percent, bool charging, bool vbus);
+/* v2.0.10: 마지막 배터리 잔량(0~100, 모르면 -1) — 아날로그 시계 우상 배터리 아이콘·% 라벨이 읽는다 */
+int ui_battery_percent(void);
 void ui_set_ip(const char *ip);
 void ui_set_note(const char *note);
 

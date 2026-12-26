@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.9</div>
+    <div class="tag" id="ver">v2.0.10</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.10 — 우상단 배터리 아이콘(+%) · SD 표시는 아래 작은 별(★)</h2>
+    <ul>
+      <li><b>우상단 배터리</b>(<code>clock_hud.c</code> · <code>clock_hud_draw_battery</code>): v2.0.9의 <code>SD</code> 카드 아이콘 자리를 <b>가로형 배터리 윤곽선 + 양극 돌기 + 잔량 막대</b>로 바꿨습니다(좌상 Wi-Fi와 수평 줄). 바로 아래 FreeSansBold 12px(<code>gonibot_font_bat12</code>) <code>%</code> 라벨 — <code>91%</code>·<code>18%</code>·<code>100%</code>, 수치를 못 읽으면 <code>--%</code>.</li>
+      <li><b>색 규칙</b>: 평소 <b>21~100% 샴페인 골드 <code>#D4AE5F</code></b> · 저전력 <b>20% 이하 빨강 <code>#FF453A</code></b> · 수치 없음 <b>회색 <code>#666666</code> 빈 막대</b>. 잔량은 기존 1초 상태 타이머의 AXP2101 <code>power_read()</code> 값을 <code>ui_battery_percent()</code>로 그대로 읽어 추가 I2C 읽기 없이 표시합니다.</li>
+      <li><b>SD 별 ★</b>(<code>clock_hud_draw_sd_star</code>): 배터리 아래 순수 검정 여백 중심 <code>(431.5, 92.5)</code> · 바깥 반지름 6.4 · 5각 채움 별. <b>정상 마운트 → 골드 <code>#D4AE5F</code></b>, <b>미인식 → 회색 <code>#666666</code></b>. 베젤·용두·오른쪽 금색 선(<code>x=455..457</code>)과 겹치지 않습니다.</li>
+      <li><b>그대로 유지</b>: 36mm 스윕 시계·날짜창 <code>(330, 226)</code>·양옆 18K 금색 움직임 선·Wi-Fi·온도·날씨 그림·자동 회전·잠꼬대 녹음·파형 플레이어·부팅 딩동·귀가 환영. 핸들러 31개(<code>max_uri_handlers 32</code> 이내).</li>
+      <li><b>검증</b>: <code>check.sh</code>(21소스 경고 0) + <code>v210_test.py</code> 신규(배터리 20% 경계·색 분기·잔량 폭·SD 별 상태·4영역 비충돌·gzip 일치·esprima) + v202~v209 회귀.</li>
     </ul>
   </div>
 
@@ -576,7 +587,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.9 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.10 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

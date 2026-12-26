@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>고니봇 v2.0.9</title>
+<title>고니봇 v2.0.10</title>
 <style>
   :root{
     --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
@@ -144,7 +144,7 @@
     <div class="brand">
       <div class="dot" id="dot"></div>
       <div class="title">고니봇</div>
-      <div class="ver" id="ver">v2.0.9</div>
+      <div class="ver" id="ver">v2.0.10</div>
     </div>
     <div class="pill">
       <span>Wi-Fi <b id="hdrRssi">-</b></span>
@@ -366,7 +366,7 @@
           <button class="btn pri" id="btnClkDialUpload" onclick="clkDialUpload()" disabled>선택한 다이얼 올리기</button>
           <button class="btn red" onclick="clkDialClear()">기본 다이얼로 복귀</button>
         </div>
-        <div class="hint" id="clkDialMsg" style="text-align:left;padding-top:6px">기본 다이얼은 고니봇에 내장된 무로고 블랙·골드 다이얼입니다. 다이얼 위에는 좌상 Wi-Fi · 우상 SD · 좌하 온도 · 우하 날씨 아이콘과 양옆 금색 움직임 선이 겹쳐 그려집니다.</div>
+        <div class="hint" id="clkDialMsg" style="text-align:left;padding-top:6px">기본 다이얼은 고니봇에 내장된 무로고 블랙·골드 다이얼입니다. 다이얼 위에는 좌상 Wi-Fi · 우상 배터리(%·20% 이하 빨강) · 그 아래 SD 별(★·미인식 회색) · 좌하 온도 · 우하 날씨 아이콘과 양옆 금색 움직임 선이 겹쳐 그려집니다.</div>
       </div>
       <div style="margin-top:12px;padding-top:12px;border-top:1px solid #1c2029">
         <div class="range-hd" style="margin-bottom:2px"><span>날짜 위치 미세조정 X</span><b id="clkDxLbl">0 px</b></div>
@@ -415,7 +415,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t">아리 구데이터 정리 · 업데이트</div>
-        <div class="badge blue" id="otaBadge">최신 v2.0.9</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.10</div>
       </div>
       <div class="row">
         <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
@@ -446,7 +446,7 @@
     </div>
   </div>
 
-  <div class="hint">고니봇 v2.0.9 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
+  <div class="hint">고니봇 v2.0.10 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
 <div class="toast" id="toast"></div>
 

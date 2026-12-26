@@ -61,6 +61,14 @@ if [ -f "$FREE" ]; then
         --chars "0123456789" --out "$OUT/gonibot_font_date29.c"
     python3 tools/gen_font.py --ttf "$FREE" --size 26 --name gonibot_font_temp26 \
         --chars "0123456789-°" --out "$OUT/gonibot_font_temp26.c"
+    # 7) v2.0.10 아날로그 시계 우상 배터리 % 라벨 — FreeSansBold 12px 숫자·%·- (예: 91% · 18% · --%)
+    FREE_BOLD="/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"
+    if [ -f "$FREE_BOLD" ]; then
+        python3 tools/gen_font.py --ttf "$FREE_BOLD" --size 12 --name gonibot_font_bat12 \
+            --chars "0123456789%-" --out "$OUT/gonibot_font_bat12.c"
+    else
+        echo "건너뜀: $FREE_BOLD 없음 (gonibot_font_bat12.c 는 저장소에 커밋되어 있음)" >&2
+    fi
 else
-    echo "건너뜀: $FREE 없음 (gonibot_font_date29.c · gonibot_font_temp26.c 는 저장소에 커밋되어 있음)" >&2
+    echo "건너뜀: $FREE 없음 (gonibot_font_date29.c · gonibot_font_temp26.c · gonibot_font_bat12.c 는 저장소에 커밋되어 있음)" >&2
 fi

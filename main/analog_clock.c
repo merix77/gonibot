@@ -1,21 +1,23 @@
 /*
- * 고니봇 v2.0.9 — 아날로그 36mm 스윕 시계 모드 (LVGL 레이어 · NVS 설정 · SD 다이얼 교체 · HUD)
+ * 고니봇 v2.0.10 — 아날로그 36mm 스윕 시계 모드 (LVGL 레이어 · NVS 설정 · SD 다이얼 교체 · HUD)
  *
  *  화면 구성 (480×480 AMOLED):
  *    s_root   480×480  아날로그 모드에서만 보이는 레이어 (디지털 모드면 숨김)
  *      s_canvas 466×466 @ (7,7) — 정중앙. 모서리가 둥근 정사각형 전체(원형 마스크 없음)
- *        s_dial_img  RGB565 466×466 다이얼 — SD 업로드본(base) 위에 HUD(양옆 움직임 선 + 3코너 아이콘)를
+ *        s_dial_img  RGB565 466×466 다이얼 — SD 업로드본(base) 위에 HUD(양옆 움직임 선 + 코너 아이콘)를
  *                    합성한 버퍼(dial_buf). 원본은 dial_base 에 따로 보관해 다시 그릴 때 복원한다.
  *        s_date_lbl  3시 사이클로프스 날짜 (FreeSans 29px Regular 숫자 0~9 · 검정) — 자정 즉시 갱신
  *        s_temp_lbl  좌하 현재 온도 (FreeSans 26px Regular · 샴페인 골드 #E8C67A · 예: -14°)
- *        s_hand_img  ARGB8888 바늘 레이어 (시→분→초 + 중앙 캡) — 날짜·온도 라벨 위에 합성된다
+ *        s_bat_lbl   v2.0.10 우상 배터리 아래 % (FreeSansBold 12px · 골드/빨강/회색 · 예: 91% · 18% · --%)
+ *        s_hand_img  ARGB8888 바늘 레이어 (시→분→초 + 중앙 캡) — 날짜·온도·배터리% 라벨 위에 합성된다
  *
  *  바늘·움직임 선 갱신: 40ms(25fps) LVGL 타이머.
  *    gettimeofday() 의 소수초(s = tm_sec + tv_usec/1e6)로 연속 각도를 계산하고,
  *    CSI 모션 점수(0~100)로 양옆 금색 선 길이(half = 6 + 132×score/100)를 부드럽게 늘리고 줄인다.
  *    바뀐 영역만 lv_obj_invalidate_area() 로 다시 그린다. 수면 중(ui_sleeping) 또는 알림 팝업 중
  *    (ui_popup_active)에는 정수 초만(1fps 절전).
- *  HUD 아이콘: Wi-Fi 연결(mode>0) · SD 삽입 · 날씨 코드(WMO)가 바뀔 때만 다시 그린다.
+ *  HUD 아이콘: Wi-Fi 연결(mode>0) · 배터리 잔량(ui_battery_percent) · SD 마운트 · 날씨 코드(WMO)가
+ *              바뀔 때만 다시 그린다. v2.0.10: 우상 SD 아이콘 → 배터리 아이콘, SD 는 그 아래 작은 별(★).
  */
 #include "analog_clock.h"
 
@@ -55,12 +57,19 @@ static const char *TAG = "analog";
 /* 좌하 온도 라벨 위치(캔버스 기준 · 글리프 잉크 왼쪽 위 ~ (34, 403)) */
 #define TEMP_LBL_X     34
 #define TEMP_LBL_Y     400
+/* v2.0.10 우상 배터리 % 라벨 — 배터리 아이콘(397..426) 아래 가운데 · 잉크 중심 y=61.5 (줄 상자 중심과 잉크 1px 차이 보정) */
+#define BAT_TXT_CX        411 /* 아이콘 가운데 x */
+#define BAT_TXT_CY        62  /* 라벨 줄 상자 중심 y → 잉크 중심 61 */
+#define BAT_COLOR_NORMAL  0xD4AE5F /* 21~100% 샴페인 골드 */
+#define BAT_COLOR_LOW     0xFF453A /* 0~20% 빨강 경고 */
+#define BAT_COLOR_UNKNOWN 0x666666 /* 수치 없음(--%) 회색 */
 
 static lv_obj_t *s_root;
 static lv_obj_t *s_canvas;
 static lv_obj_t *s_dial_img;
 static lv_obj_t *s_date_lbl;
 static lv_obj_t *s_temp_lbl;
+static lv_obj_t *s_bat_lbl; /* v2.0.10: 우상 배터리 아래 % 라벨 */
 static lv_obj_t *s_hand_img;
 static lv_timer_t *s_timer;
 
@@ -92,6 +101,8 @@ static int s_slow_sec = -1;
 /* HUD 상태 */
 static clock_hud_state_t s_hud;
 static char s_temp_txt[16];
+static char s_bat_txt[8]; /* v2.0.10: 마지막으로 라벨에 쓴 배터리 글자 (예: 91% · --%) */
+static uint32_t s_bat_color; /* v2.0.10: 마지막으로 라벨에 쓴 배터리 색 */
 static float s_half = CLOCK_HUD_SIDE_HALF_MIN;     /* 화면에 그릴 움직임 선 반길이 (부드럽게 따라감) */
 static float s_drawn_half = -1.0f;                  /* 마지막으로 그린 half (0 이하 = 아직 없음) */
 
@@ -203,7 +214,16 @@ static void render_hands_locked(float hr, float mn, float sc)
     s_force_full = false;
 }
 
-/* ---------- HUD: 3코너 아이콘 + 좌하 온도 라벨 ---------- */
+/* ---------- v2.0.10 배터리 % 라벨 배치 (466×466 캔버스 중심 233,233 기준 가운데 정렬) ---------- */
+static void place_bat_label_locked(void)
+{
+    if (s_bat_lbl == NULL) {
+        return;
+    }
+    lv_obj_align(s_bat_lbl, LV_ALIGN_CENTER, BAT_TXT_CX - (int)CLOCK_PIVOT_CX, BAT_TXT_CY - (int)CLOCK_PIVOT_CY);
+}
+
+/* ---------- HUD: 코너 아이콘 + 좌하 온도 라벨 + 우상 배터리 % 라벨 ---------- */
 static void sync_status_locked(bool force)
 {
     if (!s_inited || s_dial_buf == NULL || s_dial_base == NULL) {
@@ -215,6 +235,7 @@ static void sync_status_locked(bool force)
     const bool wok = weather_get(&temp_c, &code);
     const int kind = wok ? clock_hud_weather_kind(code) : -1;
     const int k = (kind < 0) ? CLOCK_WX_SUN : kind;
+    const int bat = ui_battery_percent(); /* v2.0.10: 1초 상태 타이머가 캐시한 AXP2101 잔량 (모르면 -1) */
     char tbuf[16];
     if (wok) {
         snprintf(tbuf, sizeof(tbuf), "%d°", temp_c);
@@ -224,17 +245,47 @@ static void sync_status_locked(bool force)
 
     const bool icons_changed = force || wifi != s_hud.wifi_connected || sd != s_hud.sd_ready ||
                                wok != s_hud.weather_valid || k != s_hud.weather_kind;
-    if (icons_changed) {
+    const bool bat_changed = force || bat != s_hud.battery_percent;
+    if (icons_changed || bat_changed) {
         s_hud.wifi_connected = wifi;
         s_hud.sd_ready = sd;
         s_hud.weather_valid = wok;
         s_hud.weather_kind = k;
-        clock_rect_t rc[3];
-        clock_hud_draw_icons((uint16_t *)s_dial_buf, (const uint16_t *)s_dial_base, &s_hud, rc);
-        for (int i = 0; i < 3; i++) {
-            invalidate_canvas_rect(s_dial_img, &rc[i]);
+        s_hud.battery_percent = bat;
+        if (icons_changed) {
+            clock_rect_t rc[4];
+            clock_hud_draw_icons((uint16_t *)s_dial_buf, (const uint16_t *)s_dial_base, &s_hud, rc);
+            for (int i = 0; i < 4; i++) {
+                invalidate_canvas_rect(s_dial_img, &rc[i]);
+            }
+        } else {
+            /* 배터리 잔량만 바뀌면 배터리 아이콘 영역만 base 에서 복원 후 다시 그린다 */
+            const clock_rect_t rc = {CLOCK_HUD_BAT_X1, CLOCK_HUD_BAT_Y1, CLOCK_HUD_BAT_X2, CLOCK_HUD_BAT_Y2};
+            clock_hud_restore((uint16_t *)s_dial_buf, (const uint16_t *)s_dial_base, &rc);
+            clock_hud_draw_battery((uint16_t *)s_dial_buf, bat);
+            invalidate_canvas_rect(s_dial_img, &rc);
         }
     }
+
+    /* v2.0.10 배터리 % 라벨 — 글자·색이 바뀔 때만 갱신 (수치 모르면 --% 회색) */
+    char bbuf[8];
+    if (bat < 0 || bat > 100) {
+        snprintf(bbuf, sizeof(bbuf), "--%%");
+    } else {
+        snprintf(bbuf, sizeof(bbuf), "%d%%", bat);
+    }
+    const int level = clock_hud_battery_level(bat);
+    const uint32_t bcol = (level == CLOCK_BAT_LOW) ? BAT_COLOR_LOW
+                          : ((level == CLOCK_BAT_NORMAL) ? BAT_COLOR_NORMAL : BAT_COLOR_UNKNOWN);
+    if (s_bat_lbl != NULL && (strcmp(bbuf, s_bat_txt) != 0 || bcol != s_bat_color)) {
+        snprintf(s_bat_txt, sizeof(s_bat_txt), "%s", bbuf);
+        s_bat_color = bcol;
+        lv_label_set_text(s_bat_lbl, bbuf);
+        lv_obj_set_style_text_color(s_bat_lbl, lv_color_hex(bcol), 0);
+        place_bat_label_locked(); /* 100% ↔ 91% 처럼 폭이 바뀌어도 가운데 정렬 유지 */
+        lv_obj_invalidate(s_bat_lbl);
+    }
+
     if (strcmp(tbuf, s_temp_txt) != 0) {
         snprintf(s_temp_txt, sizeof(s_temp_txt), "%s", tbuf);
         if (s_temp_lbl != NULL) {
@@ -428,7 +479,10 @@ void analog_clock_init(lv_obj_t *parent)
     s_dx = 0;
     s_dy = 0;
     memset(&s_hud, 0, sizeof(s_hud));
+    s_hud.battery_percent = -1; /* v2.0.10: 첫 읽기 전까지 --% */
     s_temp_txt[0] = '\0';
+    s_bat_txt[0] = '\0';
+    s_bat_color = 0;
     s_half = CLOCK_HUD_SIDE_HALF_MIN;
     s_drawn_half = -1.0f;
 
@@ -536,6 +590,15 @@ void analog_clock_init(lv_obj_t *parent)
     lv_obj_set_clickable(s_temp_lbl, false);
     lv_label_set_text(s_temp_lbl, "--°");
     lv_obj_set_pos(s_temp_lbl, TEMP_LBL_X, TEMP_LBL_Y);
+
+    /* v2.0.10 우상 배터리 % 라벨 — FreeSansBold 12px (gonibot_font_bat12: 숫자·%·-) · 골드/빨강/회색 */
+    s_bat_lbl = lv_label_create(s_canvas);
+    lv_obj_set_style_text_font(s_bat_lbl, &gonibot_font_bat12, 0);
+    lv_obj_set_style_text_color(s_bat_lbl, lv_color_hex(BAT_COLOR_UNKNOWN), 0);
+    lv_obj_set_style_text_letter_space(s_bat_lbl, 0, 0);
+    lv_obj_set_clickable(s_bat_lbl, false);
+    lv_label_set_text(s_bat_lbl, "--%");
+    place_bat_label_locked();
 
     /* 바늘 레이어 (ARGB8888 · straight alpha · B,G,R,A 바이트 순) */
     memset(&s_hand_dsc, 0, sizeof(s_hand_dsc));

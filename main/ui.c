@@ -49,6 +49,7 @@ static lv_obj_t *s_lbl_sd;
 static char s_last_link[40];
 static char s_last_bat[40];
 static uint32_t s_last_bat_color = 0;
+static int s_bat_percent = -1; /* v2.0.10: 마지막 배터리 잔량(0~100, 모르면 -1) — 아날로그 시계 배터리 아이콘·% 라벨이 읽는다 */
 static int8_t s_sd_lbl_on = -1;
 
 static bool s_ui_inited = false;
@@ -765,6 +766,7 @@ void ui_set_link(int state)
 
 void ui_set_battery(int percent, bool charging, bool vbus)
 {
+    s_bat_percent = percent; /* v2.0.10: 상태줄 라벨과 별개로 항상 캐시 */
     if (s_lbl_bat == NULL) {
         return;
     }
@@ -803,6 +805,12 @@ void ui_set_battery(int percent, bool charging, bool vbus)
     s_last_bat_color = color;
     lv_label_set_text(s_lbl_bat, buf);
     lv_obj_set_style_text_color(s_lbl_bat, lv_color_hex(color), 0);
+}
+
+/* v2.0.10: 마지막으로 읽은 배터리 잔량 — LVGL 태스크의 1초 상태 타이머가 ui_set_battery 로 채운다. 모르면 -1. */
+int ui_battery_percent(void)
+{
+    return s_bat_percent;
 }
 
 void ui_set_ip(const char *ip)

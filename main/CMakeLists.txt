@@ -31,6 +31,7 @@ idf_component_register(
         "fonts/gonibot_font_alert22.c"
         "fonts/gonibot_font_date29.c"
         "fonts/gonibot_font_temp26.c"
+        "fonts/gonibot_font_bat12.c"
     INCLUDE_DIRS "."
     EMBED_FILES "web/index.html" "web/index.html.gz"
     REQUIRES

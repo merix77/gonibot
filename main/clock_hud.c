@@ -1,8 +1,11 @@
 /*
- * 고니봇 v2.0.9 — 아날로그 시계 HUD 순수 렌더러 (LVGL 비의존 · PC 단위 시험 가능)
+ * 고니봇 v2.0.10 — 아날로그 시계 HUD 순수 렌더러 (LVGL 비의존 · PC 단위 시험 가능)
  *
  *  [1] 양옆 18K 금색 그라데이션 움직임 감지 선 (clock_hud_sidelines)
- *  [2] 4코너 샴페인 골드 아이콘 — Wi-Fi(좌상) · SD(우상) · 날씨 그림(우하)
+ *  [2] 코너 아이콘 — Wi-Fi(좌상) · 배터리(우상) · SD 별 ★(우상 배터리 아래) · 날씨 그림(우하)
+ *
+ *  v2.0.10: 우상단 SD카드 아이콘 자리를 배터리(가로 윤곽선 + 양극 돌기 + 잔량 막대)로 바꾸고
+ *           SD 표시는 배터리 아래 순수 검정 여백의 작은 5각 별로 내렸다. 배터리 % 숫자 라벨은 analog_clock.c.
  *
  *  모든 그리기는 466×466 RGB565 LE 버퍼(dst)에 알파 합성으로 직접 그린다.
  *  SD 다이얼 원본(base)은 따로 두고, 다시 그릴 영역을 base 에서 복원한 뒤 새로 칠한다.
@@ -303,7 +306,41 @@ static bool point_in_poly(const float *px, const float *py, int n, float x, floa
     return in;
 }
 
-static void hud_fill_poly(uint16_t *dst, const float *px, const float *py, int n, int cr, int cg, int cb, float alpha)
+static float sd_circle(float dx, float dy, float r)
+{
+    return sqrtf(dx * dx + dy * dy) - r;
+}
+
+static float sd_roundbox(float dx, float dy, float hx, float hy, float rad)
+{
+    const float qx = fabsf(dx) - (hx - rad);
+    const float qy = fabsf(dy) - (hy - rad);
+    const float ox = fmaxf(qx, 0.0f), oy = fmaxf(qy, 0.0f);
+    return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0.0f) - rad;
+}
+
+/* 둥근 사각형 — outline=true 면 윤곽선(|sd|≤half_w), false 면 채움(sd≤0) */
+static void hud_roundbox(uint16_t *dst, float cx, float cy, float hx, float hy, float rad, bool outline,
+                         float half_w, int cr, int cg, int cb, float alpha)
+{
+    const float reach = (outline ? half_w : 0.0f) + 2.0f;
+    const int x1 = (int)floorf(cx - hx - reach), x2 = (int)ceilf(cx + hx + reach);
+    const int y1 = (int)floorf(cy - hy - reach), y2 = (int)ceilf(cy + hy + reach);
+    for (int y = y1; y <= y2; y++) {
+        const float dy = (float)y + 0.5f - cy;
+        for (int x = x1; x <= x2; x++) {
+            const float dx = (float)x + 0.5f - cx;
+            const float sd = sd_roundbox(dx, dy, hx, hy, rad);
+            const float cov = outline ? clampf(half_w + 0.5f - fabsf(sd), 0.0f, 1.0f) : clampf(0.5f - sd, 0.0f, 1.0f);
+            if (cov > 0.0f) {
+                blend_px(dst, x, y, (float)cr, (float)cg, (float)cb, alpha * cov);
+            }
+        }
+    }
+}
+
+/* 볼록 다각형 채움 4×4 슈퍼샘플 (작은 별용 매끄러운 안티앨리어싱) */
+static void hud_fill_poly4(uint16_t *dst, const float *px, const float *py, int n, int cr, int cg, int cb, float alpha)
 {
     float fx1 = px[0], fx2 = px[0], fy1 = py[0], fy2 = py[0];
     for (int i = 1; i < n; i++) {
@@ -314,17 +351,19 @@ static void hud_fill_poly(uint16_t *dst, const float *px, const float *py, int n
     }
     const int x1 = (int)floorf(fx1) - 1, x2 = (int)ceilf(fx2) + 1;
     const int y1 = (int)floorf(fy1) - 1, y2 = (int)ceilf(fy2) + 1;
-    static const float sub[4][2] = {{0.25f, 0.25f}, {0.75f, 0.25f}, {0.25f, 0.75f}, {0.75f, 0.75f}};
     for (int y = y1; y <= y2; y++) {
         for (int x = x1; x <= x2; x++) {
             int hit = 0;
-            for (int s = 0; s < 4; s++) {
-                if (point_in_poly(px, py, n, (float)x + sub[s][0], (float)y + sub[s][1])) {
-                    hit++;
+            for (int sy = 0; sy < 4; sy++) {
+                for (int sx = 0; sx < 4; sx++) {
+                    if (point_in_poly(px, py, n, (float)x + (0.125f + 0.25f * (float)sx),
+                                      (float)y + (0.125f + 0.25f * (float)sy))) {
+                        hit++;
+                    }
                 }
             }
             if (hit > 0) {
-                blend_px(dst, x, y, (float)cr, (float)cg, (float)cb, alpha * (float)hit * 0.25f);
+                blend_px(dst, x, y, (float)cr, (float)cg, (float)cb, alpha * (float)hit / 16.0f);
             }
         }
     }
@@ -344,54 +383,106 @@ void clock_hud_draw_wifi(uint16_t *dst, bool connected)
     hud_disc(dst, cx, cy + 1.0f, 2.6f, CLOCK_HUD_GOLD_R, CLOCK_HUD_GOLD_G, CLOCK_HUD_GOLD_B, alpha);
 }
 
-/* ---------- 우상: SD카드 ('SD' 윤곽선 + 삽입 여부) ---------- */
-static const uint8_t s_glyph_s[7] = {0x1E, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}; /* .#### #.... #.... .###. ....# ....# ####. */
-static const uint8_t s_glyph_d[7] = {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}; /* ####. #...# x5 ####. */
+/* ---------- v2.0.10 우상: 배터리 (가로형 윤곽선 + 양극 돌기 + 잔량 막대) ----------
+ *  시안 bat_top_sd_star_v2.png 비율 그대로 — 외형 397..421 × 39.5..53.5 (가로 24 · 세로 14, 획 2px),
+ *  양극 돌기 422.5..426.5 × 43..50, 안쪽 잔량 막대 399.5..419.5 × 41.5..51.5 (가로 20).
+ *  % 숫자 텍스트는 FreeSans Bold 12px LVGL 라벨(analog_clock.c · gonibot_font_bat12)이 바로 아래에 그린다. */
+#define BAT_CX         409.25f
+#define BAT_CY         46.5f
+#define BAT_HX         12.0f
+#define BAT_HY         7.0f
+#define BAT_RAD        2.5f
+#define BAT_STROKE     1.0f /* 반두께 1.0 → 2px 획 */
+#define BAT_NUB_CX     424.5f
+#define BAT_NUB_CY     46.5f
+#define BAT_NUB_HX     2.0f
+#define BAT_NUB_HY     3.5f
+#define BAT_NUB_RAD    1.0f
+#define BAT_IN_X0      399.5f /* 잔량 막대 왼쪽 끝 */
+#define BAT_IN_Y0      41.5f
+#define BAT_IN_H       10.0f
+#define BAT_IN_W       20.0f /* 100% 일 때 최대 가로 길이 */
 
-static void hud_glyph5x7(uint16_t *dst, int x0, int y0, const uint8_t g[7], int cr, int cg, int cb, float alpha)
+int clock_hud_battery_level(int percent)
 {
-    for (int row = 0; row < 7; row++) {
-        for (int col = 0; col < 5; col++) {
-            if (g[row] & (uint8_t)(1u << (4 - col))) {
-                blend_px(dst, x0 + col, y0 + row, (float)cr, (float)cg, (float)cb, alpha);
-            }
-        }
+    if (percent < 0 || percent > 100) {
+        return CLOCK_BAT_UNKNOWN;
     }
+    return (percent <= CLOCK_HUD_BAT_LOW_PCT) ? CLOCK_BAT_LOW : CLOCK_BAT_NORMAL;
 }
 
-void clock_hud_draw_sd(uint16_t *dst, bool inserted)
+int clock_hud_battery_fill_w(int percent, int inner_w)
+{
+    if (inner_w <= 0 || percent < 0 || percent > 100) {
+        return 0;
+    }
+    int w = (inner_w * percent + 50) / 100; /* 반올림 */
+    if (percent > 0 && w < 1) {
+        w = 1; /* 1% 라도 빈 막대로 보이지 않게 최소 1px */
+    }
+    if (w > inner_w) {
+        w = inner_w;
+    }
+    return w;
+}
+
+void clock_hud_draw_battery(uint16_t *dst, int percent)
 {
     if (dst == NULL) {
         return;
     }
-    const float alpha = inserted ? 0.92f : 0.30f;
-    const float px[5] = {400.5f, 407.5f, 420.5f, 420.5f, 400.5f};
-    const float py[5] = {47.5f, 40.5f, 40.5f, 65.5f, 65.5f};
-    if (inserted) {
-        hud_fill_poly(dst, px, py, 5, CLOCK_HUD_GOLD_R, CLOCK_HUD_GOLD_G, CLOCK_HUD_GOLD_B, 0.11f);
+    const int level = clock_hud_battery_level(percent);
+    int cr, cg, cb;
+    if (level == CLOCK_BAT_LOW) {
+        cr = CLOCK_HUD_BAT_RED_R;
+        cg = CLOCK_HUD_BAT_RED_G;
+        cb = CLOCK_HUD_BAT_RED_B;
+    } else if (level == CLOCK_BAT_NORMAL) {
+        cr = CLOCK_HUD_BAT_GOLD_R;
+        cg = CLOCK_HUD_BAT_GOLD_G;
+        cb = CLOCK_HUD_BAT_GOLD_B;
+    } else {
+        cr = CLOCK_HUD_DIM_R;
+        cg = CLOCK_HUD_DIM_G;
+        cb = CLOCK_HUD_DIM_B;
     }
-    for (int i = 0; i < 5; i++) {
-        const int j = (i + 1) % 5;
-        hud_line(dst, px[i], py[i], px[j], py[j], 1.0f, CLOCK_HUD_GOLD_R, CLOCK_HUD_GOLD_G, CLOCK_HUD_GOLD_B, alpha);
+    /* 1) 양극 돌기 (오른쪽) */
+    hud_roundbox(dst, BAT_NUB_CX, BAT_NUB_CY, BAT_NUB_HX, BAT_NUB_HY, BAT_NUB_RAD, false, 0.0f, cr, cg, cb, 1.0f);
+    /* 2) 잔량 막대 — 왼쪽부터 percent 비율만큼 (모르면 빈 막대) */
+    const int fw = clock_hud_battery_fill_w(percent, (int)BAT_IN_W);
+    if (fw > 0) {
+        hud_roundbox(dst, BAT_IN_X0 + (float)fw * 0.5f, BAT_IN_Y0 + BAT_IN_H * 0.5f, (float)fw * 0.5f, BAT_IN_H * 0.5f,
+                     1.0f, false, 0.0f, cr, cg, cb, 1.0f);
     }
-    hud_glyph5x7(dst, 405, 50, s_glyph_s, CLOCK_HUD_GOLD_R, CLOCK_HUD_GOLD_G, CLOCK_HUD_GOLD_B, alpha);
-    hud_glyph5x7(dst, 411, 50, s_glyph_d, CLOCK_HUD_GOLD_R, CLOCK_HUD_GOLD_G, CLOCK_HUD_GOLD_B, alpha);
+    /* 3) 윤곽선 (둥근 사각형 테두리 2px) */
+    hud_roundbox(dst, BAT_CX, BAT_CY, BAT_HX, BAT_HY, BAT_RAD, true, BAT_STROKE, cr, cg, cb, 1.0f);
+}
+
+/* ---------- v2.0.10 SD 별(★) — 배터리 아래 순수 검정 여백 (중심 431.5, 92.5 · 바깥 반지름 6.4 · 안쪽 2.7) ---------- */
+#define STAR_CX     431.5f
+#define STAR_CY     92.5f
+#define STAR_R_OUT  6.4f
+#define STAR_R_IN   2.7f
+
+void clock_hud_draw_sd_star(uint16_t *dst, bool ready)
+{
+    if (dst == NULL) {
+        return;
+    }
+    const int cr = ready ? CLOCK_HUD_BAT_GOLD_R : CLOCK_HUD_DIM_R;
+    const int cg = ready ? CLOCK_HUD_BAT_GOLD_G : CLOCK_HUD_DIM_G;
+    const int cb = ready ? CLOCK_HUD_BAT_GOLD_B : CLOCK_HUD_DIM_B;
+    float px[10], py[10];
+    for (int i = 0; i < 10; i++) {
+        const float ang = (-90.0f + 36.0f * (float)i) * (HUD_PI / 180.0f);
+        const float r = ((i & 1) == 0) ? STAR_R_OUT : STAR_R_IN;
+        px[i] = STAR_CX + r * cosf(ang);
+        py[i] = STAR_CY + r * sinf(ang);
+    }
+    hud_fill_poly4(dst, px, py, 10, cr, cg, cb, 1.0f);
 }
 
 /* ---------- 우하: 날씨 그림 (해 / 구름 / 비 / 눈) ---------- */
-static float sd_circle(float dx, float dy, float r)
-{
-    return sqrtf(dx * dx + dy * dy) - r;
-}
-
-static float sd_roundbox(float dx, float dy, float hx, float hy, float rad)
-{
-    const float qx = fabsf(dx) - (hx - rad);
-    const float qy = fabsf(dy) - (hy - rad);
-    const float ox = fmaxf(qx, 0.0f), oy = fmaxf(qy, 0.0f);
-    return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0.0f) - rad;
-}
-
 /* 구름 합집합 SDF — (dx, dy) 는 구름 중심 기준 */
 static float cloud_sdf(float dx, float dy)
 {
@@ -474,26 +565,28 @@ void clock_hud_draw_weather(uint16_t *dst, int kind)
     }
 }
 
-int clock_hud_draw_icons(uint16_t *dst, const uint16_t *base, const clock_hud_state_t *st, clock_rect_t out[3])
+int clock_hud_draw_icons(uint16_t *dst, const uint16_t *base, const clock_hud_state_t *st, clock_rect_t out[4])
 {
     if (dst == NULL || base == NULL || st == NULL) {
         return 0;
     }
-    const clock_rect_t rc[3] = {
+    const clock_rect_t rc[4] = {
         {CLOCK_HUD_WIFI_X1, CLOCK_HUD_WIFI_Y1, CLOCK_HUD_WIFI_X2, CLOCK_HUD_WIFI_Y2},
-        {CLOCK_HUD_SD_X1, CLOCK_HUD_SD_Y1, CLOCK_HUD_SD_X2, CLOCK_HUD_SD_Y2},
+        {CLOCK_HUD_BAT_X1, CLOCK_HUD_BAT_Y1, CLOCK_HUD_BAT_X2, CLOCK_HUD_BAT_Y2},
+        {CLOCK_HUD_STAR_X1, CLOCK_HUD_STAR_Y1, CLOCK_HUD_STAR_X2, CLOCK_HUD_STAR_Y2},
         {CLOCK_HUD_WX_X1, CLOCK_HUD_WX_Y1, CLOCK_HUD_WX_X2, CLOCK_HUD_WX_Y2},
     };
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         clock_hud_restore(dst, base, &rc[i]);
         if (out != NULL) {
             out[i] = rc[i];
         }
     }
     clock_hud_draw_wifi(dst, st->wifi_connected);
-    clock_hud_draw_sd(dst, st->sd_ready);
+    clock_hud_draw_battery(dst, st->battery_percent);
+    clock_hud_draw_sd_star(dst, st->sd_ready);
     if (st->weather_valid) {
         clock_hud_draw_weather(dst, st->weather_kind);
     }
-    return 3;
+    return 4;
 }
