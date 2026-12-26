@@ -236,6 +236,8 @@ static void sync_status_locked(bool force)
     const int kind = wok ? clock_hud_weather_kind(code) : -1;
     const int k = (kind < 0) ? CLOCK_WX_SUN : kind;
     const int bat = ui_battery_percent(); /* v2.0.10: 1초 상태 타이머가 캐시한 AXP2101 잔량 (모르면 -1) */
+    const bool chg = ui_battery_charging(); /* v2.0.11: 충전 중 캐시 (추가 I2C 없음) */
+    const bool vbus = ui_battery_vbus();     /* v2.0.11: USB 전원 연결 캐시 */
     char tbuf[16];
     if (wok) {
         snprintf(tbuf, sizeof(tbuf), "%d°", temp_c);
@@ -245,13 +247,15 @@ static void sync_status_locked(bool force)
 
     const bool icons_changed = force || wifi != s_hud.wifi_connected || sd != s_hud.sd_ready ||
                                wok != s_hud.weather_valid || k != s_hud.weather_kind;
-    const bool bat_changed = force || bat != s_hud.battery_percent;
+    const bool bat_changed = force || bat != s_hud.battery_percent || chg != s_hud.charging || vbus != s_hud.vbus;
     if (icons_changed || bat_changed) {
         s_hud.wifi_connected = wifi;
         s_hud.sd_ready = sd;
         s_hud.weather_valid = wok;
         s_hud.weather_kind = k;
         s_hud.battery_percent = bat;
+        s_hud.charging = chg;
+        s_hud.vbus = vbus;
         if (icons_changed) {
             clock_rect_t rc[4];
             clock_hud_draw_icons((uint16_t *)s_dial_buf, (const uint16_t *)s_dial_base, &s_hud, rc);
@@ -259,10 +263,10 @@ static void sync_status_locked(bool force)
                 invalidate_canvas_rect(s_dial_img, &rc[i]);
             }
         } else {
-            /* 배터리 잔량만 바뀌면 배터리 아이콘 영역만 base 에서 복원 후 다시 그린다 */
+            /* 배터리 잔량·충전 상태만 바뀌면 배터리 아이콘 영역만 base 에서 복원 후 다시 그린다 */
             const clock_rect_t rc = {CLOCK_HUD_BAT_X1, CLOCK_HUD_BAT_Y1, CLOCK_HUD_BAT_X2, CLOCK_HUD_BAT_Y2};
             clock_hud_restore((uint16_t *)s_dial_buf, (const uint16_t *)s_dial_base, &rc);
-            clock_hud_draw_battery((uint16_t *)s_dial_buf, bat);
+            clock_hud_draw_battery_state((uint16_t *)s_dial_buf, bat, chg, vbus);
             invalidate_canvas_rect(s_dial_img, &rc);
         }
     }

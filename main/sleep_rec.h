@@ -7,6 +7,8 @@
 /*
  * v2.0.7 — 잠꼬대 자동 녹음 (잠듬 감지 → 소리 감지 클립 → SD 하루치 보관)
  *
+ *  - v2.0.11: ES7210 마이크를 연 직후 0.5초(25조각) 팝 노이즈는 링버퍼에도 넣지 않고 버리며,
+ *             문턱 이상이 0.2초(10조각) 연속일 때만 클립을 시작한다(loud_sustained/discard_chunk).
  *  - csi_motion 의 enter_sleep()(잠듬 감지) 때 sleep_rec_on_sleep() 으로 무장,
  *    finalize_report_at_wake()(기상 판정) 때 sleep_rec_on_wake() 로 정지한다.
  *  - 보드 내장 ES7210 듀얼 마이크(bsp_audio_codec_microphone_init, 16kHz 16-bit mono, 게인 33dB)
@@ -70,3 +72,5 @@ bool sleep_rec_date_ok(const char *date);      /* "YYYY-MM-DD" 형식 */
 bool sleep_rec_old_date_folder(const char *name, const char *keep_date); /* keep_date 가 아니면 정리 대상 */
 int sleep_rec_sm_step(sleep_rec_sm_t *sm, bool loud, int frames, int preroll_frames, int post_frames, int max_frames,
                       int min_frames);
+bool sleep_rec_loud_sustained(int *run, bool loud, int need); /* v2.0.11: need 조각 연속 문턱 이상 */
+bool sleep_rec_discard_chunk(int *remain);                     /* v2.0.11: 마이크 열기 직후 초기 조각 폐기 */

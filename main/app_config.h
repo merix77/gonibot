@@ -1,7 +1,11 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.10 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 우상 배터리 · SD 별)
+ * 고니봇 v2.0.11 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 우상 배터리 · SD 별)
+ *  - v2.0.11: 잠꼬대 녹음 오감지 차단(마이크 열기 직후 25조각 폐기 · 0.2초 연속 감지) · 수면 해제(기상) 버튼 ·
+ *             귀가 환영 20:00~23:59 · 자동 수면 진입 00:00~05:59 · 아침 기상 30초 멈춤 허용 ·
+ *             수면 밝기 1~100% · 수면 중 터치/버튼 10초 밝기 부스트 · 충전선 연결 표시 · 무드등 제거 ·
+ *             status BODY_MAX 8192. 나머지 기능은 v2.0.10 그대로.
  *  - v2.0.10: 우상단 SD카드 아이콘 → 배터리 아이콘(가로 윤곽선 + 양극 돌기 + 잔량 막대 + % 라벨,
  *             평소 샴페인 골드 #D4AE5F · 20% 이하 빨강 #FF453A · 수치 없음 --% 회색 #666666),
  *             SD 표시는 배터리 아래 작은 5각 별(★ · 정상 골드 / 미인식 회색). 나머지 기능은 v2.0.9 그대로.
@@ -24,7 +28,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.10"
+#define FW_VERSION "2.0.11"
 #endif
 
 #define FW_NAME "고니봇"
@@ -69,7 +73,7 @@
 #define NVS_KEY_CSI_SENS    "csi_sens"
 #define NVS_KEY_V2OPT       "v2opt"      /* u32 비트마스크: bit0 mood(무드등) bit1 home(귀가 환영) bit2 wake_boost bit3 show_summary bit4 brief_wake */
 #define NVS_KEY_BR_DAY      "br_day"     /* 평소 백라이트 % (10~100, 기본 100) */
-#define NVS_KEY_BR_SLEEP    "br_sleep"   /* 수면 중 백라이트 % (1~20, 기본 5) */
+#define NVS_KEY_BR_SLEEP    "br_sleep"   /* 수면 중 백라이트 % (v2.0.11: 1~100 확장 · 기본 5) */
 #define NVS_KEY_BRIEF_PLAY  "brief_play" /* 마지막으로 기상 브리핑을 읽은 날짜 "YYYY-MM-DD" */
 #define NVS_KEY_REC_EN      "rec_en"     /* v2.0.7: 잠꼬대 녹음 ON/OFF (u8, 기본 1) — 아리 정리 대상 아님 */
 #define NVS_KEY_REC_THR     "rec_thr"    /* v2.0.7: 잠꼬대 녹음 소리 감지 민감도 10~100 (u8, 기본 70) */
@@ -83,7 +87,8 @@
 #define V2OPT_WAKE_BOOST    (1u << 2) /* #8 큰 움직임 피크 시 화면 5초 30% */
 #define V2OPT_SHOW_SUMMARY  (1u << 3) /* 기상 후 시계에 수면 점수 요약 표시 */
 #define V2OPT_BRIEF_WAKE    (1u << 4) /* 기상 시 오늘 브리핑 1회 자동 낭독 */
-#define V2OPT_DEFAULT       (V2OPT_MOOD | V2OPT_HOME | V2OPT_WAKE_BOOST | V2OPT_SHOW_SUMMARY | V2OPT_BRIEF_WAKE)
+/* v2.0.11: 야간 화장실 케어 무드등(V2OPT_MOOD) 제거 — 기본값에서 빼고 csi_motion.c 에서는 기존 NVS bit0 가 켜져 있어도 무시 */
+#define V2OPT_DEFAULT       (V2OPT_HOME | V2OPT_WAKE_BOOST | V2OPT_SHOW_SUMMARY | V2OPT_BRIEF_WAKE)
 
 /* ---------- 자동 회전 (QMI8658 6축 IMU, 주소 0x6B, 공유 I2C GPIO14/15) ---------- */
 #define IMU_I2C_ADDR       0x6B
@@ -123,7 +128,10 @@
 #define BRIGHT_SLEEP_DEFAULT 5
 #define BRIGHT_NIGHT_PCT     18  /* 자동 야간모드 23:00~07:00 (0% 금지) */
 #define BRIGHT_WAKE_BOOST    30  /* #8 큰 움직임 피크 부스트 30% */
-#define BRIGHT_MOOD_PCT      10  /* #2 화장실 케어 주황빛 10% */
+#define BRIGHT_MOOD_PCT      10  /* #2 화장실 케어 주황빛 10% (v2.0.11 무드등 제거 — csi_motion 에서 더 이상 켜지 않음) */
+#define BRIGHT_TOUCH_BOOST_MIN 70 /* v2.0.11: 수면 중·아침 조작 밝기 부스트 최소 70% (기본 밝기가 더 밝으면 기본 밝기) */
+#define TOUCH_BOOST_MS       10000 /* v2.0.11: 수면 중 화면 터치·옆 버튼 입력 → 10초 동안 기본 밝기(최소 70%) 부스트 */
+#define CHARGING_POPUP_MS    3000  /* v2.0.11: 충전선 새 연결 순간 '충전 연결' 짧은 팝업 (수면 중에는 무음) */
 
 /* ---------- Wi-Fi CSI 모션·수면 (csi_motion.c) ---------- */
 #define CSI_BOOT_DELAY_MS     15000   /* v2.0.1: 부팅 후 이만큼 지나야 CSI 하드웨어를 켠다 — 웹 UI·OTA·AP 설정 통로 확보 */
@@ -136,11 +144,12 @@
 
 #define SLEEP_QUIET_SCORE     12      /* 이 점수 아래 = 조용함 */
 #define SLEEP_QUIET_MIN       15      /* 밤에 이만큼 연속 조용하면 잠든 것으로 판정 (분) */
-#define SLEEP_START_HOUR      20      /* 취침 판정 시작 시각 */
-#define SLEEP_START_END_HOUR  6       /* 취침 판정 끝 시각 (다음 날) */
+#define SLEEP_START_HOUR      0       /* v2.0.11: 취침 판정 시작 시각 00:00 (밤새 20~23시에도 수면 모드로 빠지지 않는다) */
+#define SLEEP_START_END_HOUR  6       /* 취침 판정 끝 시각 06:00 (00:00~05:59) — 반드시 (h >= START && h < END) 로 검사 */
 #define WAKE_START_HOUR       4       /* 기상 판정 시작 시각 */
 #define WAKE_END_HOUR         13      /* 기상 판정 끝 시각 */
-#define WAKE_MOTION_MIN       3       /* 아침에 이만큼 연속 움직임 → 기상 (분) */
+#define WAKE_MOTION_MIN       3       /* 아침에 이만큼 누적 활성 움직임 → 기상 (분) */
+#define WAKE_PAUSE_MAX_S      30      /* v2.0.11: 기상 판정 중 30초 이하 짧은 멈춤은 리셋하지 않고 허용 (초과 시 리셋) */
 #define TOSS_SCORE            25      /* 뒤척임 점수 문턱 */
 #define TOSS_GAP_MIN          5       /* 뒤척임 간 최소 간격 (분) */
 #define AWAKEN_MOTION_MIN     2       /* 수면 중 이만큼 연속 움직임 = 중간 각성 (분) */
@@ -148,6 +157,8 @@
 #define MOOD_LAMP_HOLD_S      60      /* 무드등이 마지막 움직임 뒤 켜져 있는 시간 (초) */
 #define HOME_EMPTY_MIN        30      /* 이만큼 무움직임이면 빈 방 (분) */
 #define HOME_WELCOME_SCORE    45      /* 빈 방 첫 큰 움직임 문턱 */
+#define HOME_WELCOME_START_HOUR 20    /* v2.0.11: 귀가 환영 20:00~23:59 KST (h >= 20 && h < 24) */
+#define HOME_WELCOME_END_HOUR   24
 #define HOME_COOLDOWN_MIN     10      /* 귀가 환영 재발동 최소 간격 (분) */
 /* v2.0.6 귀가 환영 팝업 유지 시간 (ms) — 팝업 본문에 마감 안내·매출 분석·내일 날씨 표시 */
 #define WELCOME_POPUP_MS      30000
@@ -177,6 +188,8 @@
 #define SLEEP_REC_SENS_MIN     10
 #define SLEEP_REC_SENS_MAX     100
 #define SLEEP_REC_CHUNK_FRAMES 320              /* 20ms @16kHz 조각 (640B) */
+#define SLEEP_REC_DISCARD_CHUNKS 25             /* v2.0.11: ES7210 마이크 열기 직후 0.5초(25조각) 팝 노이즈 폐기 */
+#define SLEEP_REC_LOUD_CHUNKS  10               /* v2.0.11: 문턱 이상이 0.2초(10조각) 연속일 때만 녹음 START */
 #define SLEEP_REC_GAIN_DB      33.0f            /* ES7210 입력 게인 (v0.4.7 검증값) */
 #define SLEEP_REC_STACK        8192             /* 녹음 태스크 스택 — PSRAM 우선, 실패 시 내부 SRAM 폴백 */
 

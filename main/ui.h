@@ -6,8 +6,9 @@
 /*
  * v2.0.0 화면 UI — 탁상시계 한 화면 + 오버레이(알림 팝업 / 무드등 / 볼륨 OSD)
  *  - 큰 눈(eye)·알림 상세(alerts)·마감 체크(closing)·알람(alarm) 화면 제거
- *  - 밝기: 평소(day_bright, 기본 100%) · 자동 야간(23~07시 18%) · 수면 중(sleep_bright, 기본 5%)
- *          · #2 수면 중 움직임 → 주황빛 무드등 10% · #8 큰 움직임 피크 → 5초 30% · 팝업/부스트 중 최소 30%
+ *  - 밝기: 평소(day_bright, 기본 100%) · 자동 야간(23~07시 18%) · 수면 중(sleep_bright, 기본 5% · v2.0.11 1~100%)
+ *          · #8 큰 움직임 피크 → 5초 30% · 팝업/부스트 중 최소 30% · 수면 중/아침 조작 10초 기본 밝기(최소 70%)
+ *          · v2.0.11: #2 무드등은 csi_motion 에서 더 이상 켜지지 않는다
  *  - 다른 태스크에서 부르는 함수는 모두 안전(뮤텍스/플래그 → LVGL 타이머가 처리, LVGL 직접 호출 금지)
  */
 
@@ -18,6 +19,9 @@ void ui_set_link(int state);
 void ui_set_battery(int percent, bool charging, bool vbus);
 /* v2.0.10: 마지막 배터리 잔량(0~100, 모르면 -1) — 아날로그 시계 우상 배터리 아이콘·% 라벨이 읽는다 */
 int ui_battery_percent(void);
+/* v2.0.11: 마지막 충전 중·USB 전원(vbus) 캐시 — ui_set_battery 가 채우고 아날로그 HUD 가 읽는다 (추가 I2C 없음) */
+bool ui_battery_charging(void);
+bool ui_battery_vbus(void);
 void ui_set_ip(const char *ip);
 void ui_set_note(const char *note);
 
@@ -44,6 +48,8 @@ bool ui_sleeping(void);
 void ui_sleep_motion_lamp(bool on);
 /* #8 큰 움직임 피크: ms 동안 최소 30% 밝기 */
 void ui_wake_boost_pulse(uint32_t ms);
+/* v2.0.11: 수면 중/아침 화면 터치·옆 버튼 입력 → ms(0이면 TOUCH_BOOST_MS=10초) 동안 기본 밝기(최소 70%) 부스트 */
+void ui_touch_boost(uint32_t ms);
 /* 기상 후 시계 하단에 수면 요약 표시 */
 void ui_show_sleep_summary(const char *text, uint32_t ms);
 

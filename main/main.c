@@ -154,6 +154,8 @@ static bool playback_active_now(void)
 
 static void stop_playback_from_button(const char *src)
 {
+    /* v2.0.11: 옆 버튼(PWR·+/KEY long·AXP2101 PKEY) 입력 → 수면 중/아침이면 10초 기본 밝기(최소 70%) 부스트 */
+    ui_touch_boost(TOUCH_BOOST_MS);
     if (!playback_active_now()) {
         return; /* 재생 중인 알림·브리핑이 없으면 아무것도 안 한다 (잠꼬대 녹음은 버튼과 무관) */
     }
@@ -165,6 +167,8 @@ static void stop_playback_from_button(const char *src)
 
 static void volume_step(int delta)
 {
+    /* v2.0.11: 옆 버튼(+/-) 입력 → 수면 중/아침이면 10초 기본 밝기(최소 70%) 부스트 */
+    ui_touch_boost(TOUCH_BOOST_MS);
     if (playback_active_now()) {
         stop_playback_from_button((delta > 0) ? "+/KEY" : "BOOT/-");
         return;

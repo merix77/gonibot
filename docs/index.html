@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.10</div>
+    <div class="tag" id="ver">v2.0.11</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,21 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.11 — 잠꼬대 오감지 차단 · 수면 해제 버튼 · 귀가 환영 20~23시 · 자동 수면 00~05시 · 수면 밝기 부스트 · 충전 표시 · 무드등 제거</h2>
+    <ul>
+      <li><b>잠꼬대 녹음 오감지 차단</b>(<code>sleep_rec.c</code>): ES7210 마이크를 연 직후 0.5초(25조각) 팝 노이즈는 링버퍼에도 넣지 않고 폐기하고, 문턱 이상이 0.2초(10조각) 연속으로 들어왔을 때만 녹음 START(<code>SLEEP_REC_DISCARD_CHUNKS 25</code> · <code>SLEEP_REC_LOUD_CHUNKS 10</code>). 최대 60초·프리롤 2초·마감 2초·1초 미만 삭제·하루치 보관·반이중 버스 게이트 그대로.</li>
+      <li><b>파형 스파이크 보정 · 재생 오류 개선</b>(<code>web/index.html</code>): <code>recComputePeaks()</code>를 상위 97% 퍼센타일(바닥값 0.004) 정규화 + 1.0 clamp로 바꿔 순간 최댓값 1개에 납작해지지 않게 했습니다. <code>recAudio.play()</code> 실패 시 실제 오류(<code>e.name</code>/<code>e.message</code>)를 토스트로 보여 주고, 받아 둔 ArrayBuffer로 <code>AudioContext.decodeAudioData</code> Web Audio 폴백 재생(일시정지·5초 이동·시크 호환).</li>
+      <li><b>수면 해제 (기상 처리)</b>: 웹 <code>모션 · 수면</code> 탭 수면 카드의 버튼 → <code>POST /api/cfg {"action":"wake"}</code> → <code>csi_motion_wake_manual()</code>. 수면 중이면 즉시 CSV 저장·밝기 복귀·잠꼬대 녹음 정지, 아니면 안내. 수면 CSV 없음은 raw JSON 대신 “아직 기상 저장 전” 토스트. 핸들러 31개 유지.</li>
+      <li><b>시간 구간</b>: 귀가 환영 <b>20:00~23:59</b>(<code>HOME_WELCOME_START_HOUR 20</code>~<code>24</code>), 자동 수면 진입 <b>00:00~05:59</b>(<code>SLEEP_START_HOUR 0</code> · <code>SLEEP_START_END_HOUR 6</code> · <code>csi_is_night_hour()</code>가 <code>&amp;&amp;</code> 로 검사). 귀가 환영 미마감 폴백은 “다녀오셨어요! 오늘도 고생 많으셨습니다.” + 캐시 날씨/온도 + 딩동.</li>
+      <li><b>아침 기상 판정</b>: <code>csi_wake_run_step()</code> — 30초 이하(<code>WAKE_PAUSE_MAX_S 30</code>) 짧은 멈춤은 리셋하지 않고 누적 활성 움직임 3분 도달 시 기상, 30초 넘게 조용하면 리셋.</li>
+      <li><b>수면 중·아침 밝기 부스트</b>: 수면 중이거나 04:00~13:00에 화면 터치·옆 버튼(+/-/PWR) 입력 시 <code>ui_touch_boost()</code>로 10초(<code>TOUCH_BOOST_MS 10000</code>) 동안 기본 밝기(최소 70%, <code>BRIGHT_TOUCH_BOOST_MIN 70</code>) 부스트 후 수면 밝기 복귀. <code>수면 중 밝기 (최저)</code> 슬라이더·clamp <b>1~100%</b>(기본 5%).</li>
+      <li><b>충전선 연결 표시</b>: <code>ui_battery_charging()</code>·<code>ui_battery_vbus()</code> 캐시 getter(추가 I2C 없음) → 우상단 배터리가 충전 중이면 <b>초록 <code>#30D158</code> + 작은 번개(⚡)</b>, <code>vbus &amp;&amp; !charging</code> 이면 <b>초록 테두리</b>. 충전선 새 연결 순간 “충전 연결” 짧은 팝업(수면 중에는 무음).</li>
+      <li><b>기타</b>: <code>status_client</code> <code>BODY_MAX 4096 → 8192</code>(PSRAM) · <b>야간 화장실 케어 무드등 제거</b>(<code>V2OPT_DEFAULT</code> 에서 <code>V2OPT_MOOD</code> 제외, 기존 NVS bit0 무시, 웹 스위치 행 제거 — API JSON <code>mood</code> 필드는 호환 유지).</li>
+      <li><b>검증</b>: <code>check.sh</code>(21소스 경고 0) + <code>v211_test.py</code> 신규(0~23시 night/welcome 경계 · 연속 0.2초 감지 &amp; 초기 25조각 폐기 · 30초 멈춤 허용 · BODY_MAX 8192 · sleep_bright 1~100% · 충전 HUD 렌더) + v202~v210 회귀. 핸들러 31개.</li>
     </ul>
   </div>
 
@@ -587,7 +602,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.10 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.11 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

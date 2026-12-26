@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>고니봇 v2.0.10</title>
+<title>고니봇 v2.0.11</title>
 <style>
   :root{
     --bg:#000000;--card:#111317;--card2:#171a21;--line:#242934;--text:#f2f4f8;--muted:#8a93a4;
@@ -144,7 +144,7 @@
     <div class="brand">
       <div class="dot" id="dot"></div>
       <div class="title">고니봇</div>
-      <div class="ver" id="ver">v2.0.10</div>
+      <div class="ver" id="ver">v2.0.11</div>
     </div>
     <div class="pill">
       <span>Wi-Fi <b id="hdrRssi">-</b></span>
@@ -209,6 +209,9 @@
         <div class="bd-item"><div class="bd-k">각성(20)</div><div class="bd-v" id="pAwake">-</div></div>
         <div class="bd-item"><div class="bd-k">규칙성(10)</div><div class="bd-v" id="pReg">-</div></div>
       </div>
+      <div class="btn-row" style="grid-template-columns:1fr;margin-top:12px">
+        <button class="btn amber" id="btnWake" onclick="sleepWake()">수면 해제 (기상 처리)</button>
+      </div>
     </div>
 
     <div class="card">
@@ -221,7 +224,7 @@
         <div class="tl-legend"><span>00시</span><span>06시</span><span>12시</span><span>18시</span><span>24시</span></div>
         <div class="tl-tags">
           <span><i style="background:#2dd4bf"></i>수면</span>
-          <span><i style="background:#ffb020"></i>각성·무드등</span>
+          <span><i style="background:#ffb020"></i>각성</span>
           <span><i style="background:#ff5a5f"></i>기상</span>
         </div>
       </div>
@@ -230,7 +233,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t" id="wkTitle">최근 7일 수면 점수</div>
-        <button class="btn sm" onclick="location.href='/api/sleep/csv?dl=1'">CSV 받기</button>
+        <button class="btn sm" id="btnCsv" onclick="sleepCsv()">CSV 받기</button>
       </div>
       <div class="week-row" id="weekRow"></div>
     </div>
@@ -289,11 +292,7 @@
     <div class="card">
       <div class="card-hd"><div class="card-t">자동화 옵션</div></div>
       <div class="row">
-        <div class="row-l"><b>야간 화장실 케어 무드등</b><span>수면 중 움직임 → 주황빛 10% 점등</span></div>
-        <label class="sw amber"><input type="checkbox" id="opMood" onchange="setOpt('mood',this.checked)"><span class="sl"></span></label>
-      </div>
-      <div class="row">
-        <div class="row-l"><b>귀가 환영 모드</b><span>빈방 첫 움직임 → 마감 안내·매출 분석·내일 날씨</span></div>
+        <div class="row-l"><b>귀가 환영 모드</b><span>빈방 첫 움직임 → 마감 안내·매출 분석·내일 날씨 (20:00~23:59)</span></div>
         <label class="sw"><input type="checkbox" id="opHome" onchange="setOpt('home',this.checked)"><span class="sl"></span></label>
       </div>
       <div class="row">
@@ -321,7 +320,7 @@
       </div>
       <div class="range-box" style="margin-top:8px">
         <div class="range-hd"><span>수면 중 밝기 (최저)</span><b id="slBrLbl">5%</b></div>
-        <input type="range" id="slBr" min="1" max="20" value="5" onchange="setRange('sleep_bright',this.value,'slBrLbl','%')">
+        <input type="range" id="slBr" min="1" max="100" value="5" onchange="setRange('sleep_bright',this.value,'slBrLbl','%')">
       </div>
       <div class="range-box" style="margin-top:8px">
         <div class="range-hd"><span>스피커 볼륨</span><b id="volLbl">70%</b></div>
@@ -415,7 +414,7 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-t">아리 구데이터 정리 · 업데이트</div>
-        <div class="badge blue" id="otaBadge">최신 v2.0.10</div>
+        <div class="badge blue" id="otaBadge">최신 v2.0.11</div>
       </div>
       <div class="row">
         <div class="row-l"><b>아리 전용 SD 폴더 · NVS 키 정리</b><span>집 Wi-Fi·회전·시각·수면 기록은 유지</span></div>
@@ -446,13 +445,15 @@
     </div>
   </div>
 
-  <div class="hint">고니봇 v2.0.10 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
+  <div class="hint">고니봇 v2.0.11 · 오프라인 내장 웹 UI (외부 CDN 없음)</div>
 </div>
 <div class="toast" id="toast"></div>
 
 <script>
 let S=null, toastT=0, uploading=false, fwSel=null, wfOpen=false, recClipsSig='';
 let recClips=[], recSel=null, recSelPath='', recDur=0, recPeaks=null, recPeakN=0, recUrl=null, recTok=0, recPending=null, recRaf=0, recDragging=false;
+/* v2.0.11 잠꼬대 클립 재생 오류 개선 — <audio>.play() 실패 시 실제 오류 표시 + Web Audio(decodeAudioData) 폴백 상태 */
+let recAb=null, recWaCtx=null, recWaBuf=null, recWaSrc=null, recWaMode=false, recWaPlaying=false, recWaOffset=0, recWaStart=0;
 const $=id=>document.getElementById(id);
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2200)}
 async function api(path,opt){const r=await fetch(path,Object.assign({cache:'no-store'},opt||{}));return r.json()}
@@ -597,7 +598,6 @@ function renderFull(s){
 
   $('sens').value=s.motion.sens;
   $('sensLbl').textContent=(s.motion.sens<=40?'낮음':(s.motion.sens<=70?'중간':'높음'))+' ('+s.motion.sens+')';
-  $('opMood').checked=!!s.opts.mood;
   $('opHome').checked=!!s.opts.home;
   $('opBoost').checked=!!s.opts.wake_boost;
   $('opSummary').checked=!!s.opts.show_summary;
@@ -801,12 +801,16 @@ function recComputePeaks(w,n){
     }
     out[i]=m/32768;
   }
-  let mx=0;for(let i=0;i<n;i++)if(out[i]>mx)mx=out[i];
-  const norm=mx>0.004?mx:0.004;
-  for(let i=0;i<n;i++)out[i]=Math.pow(Math.min(1,out[i]/norm),0.65);
+  /* v2.0.11: 순간 최댓값 1개(기침·탁탁 소리 등)에 맞춰 전체가 납작해지지 않도록 상위 97% 퍼센타일 기준으로 정규화.
+   *  바닥값 0.004 미만이면 0.004 — 결과는 항상 1.0 이하로 clamp. */
+  const sorted=Array.prototype.slice.call(out).sort((a,b)=>a-b);
+  const pct=sorted[Math.min(n-1,Math.floor(0.97*(n-1)))]||0;
+  const norm=pct>0.004?pct:0.004;
+  for(let i=0;i<n;i++)out[i]=Math.min(1,Math.pow(Math.min(1,out[i]/norm),0.65));
   return out;
 }
 function recNow(){
+  if(recWaMode)return recWaNow();
   if(recAudio&&recAudio.readyState>=1){const t=recAudio.currentTime||0;return Math.min(t,recDur||t)}
   return recPending!=null?recPending:0;
 }
@@ -862,21 +866,100 @@ function recFrame(){
   recRaf=0;
   if(!recSel)return;
   recPaint(recNow());recDraw();
-  if(recAudio&&!recAudio.paused&&!recAudio.ended)recKick();
+  if(recWaMode){if(recWaPlaying)recKick()}
+  else if(recAudio&&!recAudio.paused&&!recAudio.ended)recKick();
 }
 function recSeekTo(t){
   if(!recSel)return;
   t=Math.max(0,Math.min(recDur||0,+t||0));
-  if(recAudio.readyState>=1){try{recAudio.currentTime=t}catch(e){}recPending=null}
+  if(recWaMode&&recWaBuf){
+    recWaOffset=t;recPending=null;
+    if(recWaPlaying)recWaStartAt(t);
+  }
+  else if(recAudio.readyState>=1){try{recAudio.currentTime=t}catch(e){}recPending=null}
   else recPending=t;
   recPaint(t);recDraw();
 }
 function recSeekBy(d){if(recSel)recSeekTo(recNow()+d)}
+/* ---- v2.0.11 Web Audio 폴백 (이미 받아 둔 ArrayBuffer → AudioContext.decodeAudioData) ----
+ * <audio>.play() 가 실패(예: 디코딩/지원 형식 문제)하면 실제 오류(e.name/e.message)를 토스트로 보여 주고
+ * 받아 둔 recAb 가 있으면 decodeAudioData 로 디코딩해 AudioBufferSourceNode 로 재생한다.
+ * 일시정지·5초 전후 이동·파형 시크는 같은 recNow()/recSeekTo() 위에서 recWaOffset/recWaStart 로 위치를 추적한다. */
+function recErrDetail(e){const n=(e&&e.name)?e.name:'';const m=(e&&e.message)?e.message:'';return (n&&m)?(n+' · '+m):(n||m||'알 수 없는 오류');}
+function recWaStopSrc(){if(recWaSrc){try{recWaSrc.onended=null;recWaSrc.stop()}catch(e){}recWaSrc=null}}
+function recWaReset(){
+  recWaMode=false;recWaPlaying=false;recWaOffset=0;recWaStart=0;recWaBuf=null;recAb=null;
+  recWaStopSrc();
+}
+function recWaNow(){
+  if(!recWaPlaying)return recWaOffset;
+  const t=recWaOffset+(recWaCtx?(recWaCtx.currentTime-recWaStart):0);
+  return Math.max(0,Math.min(recDur>0?recDur:t,t));
+}
+function recWaStartAt(t){
+  if(!recWaBuf||!recWaCtx)return false;
+  const dur=recWaBuf.duration||recDur||0;
+  t=Math.max(0,Math.min(dur>0?dur-0.01:t,+t||0));
+  recWaStopSrc();
+  try{
+    const src=recWaCtx.createBufferSource();src.buffer=recWaBuf;src.connect(recWaCtx.destination);
+    const tok=recTok;
+    src.onended=()=>{if(tok!==recTok||recWaSrc!==src||!recWaPlaying)return;recWaPlaying=false;recWaSrc=null;recWaOffset=0;recSetPlayIcon(false);recPaint(0);recDraw()};
+    src.start(0,t);
+    recWaSrc=src;recWaOffset=t;recWaStart=recWaCtx.currentTime;recWaPlaying=true;
+  }catch(e){recWaPlaying=false;recWaSrc=null;toast('대체 재생 실패: '+recErrDetail(e));return false}
+  recSetPlayIcon(true);recKick();
+  return true;
+}
+function recWaPause(){
+  if(!recWaPlaying)return;
+  recWaOffset=recWaNow();recWaPlaying=false;
+  recWaStopSrc();
+  recSetPlayIcon(false);recPaint(recWaOffset);recDraw();
+}
+function recWaDecode(ab){
+  return new Promise(resolve=>{
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC||!ab){resolve(false);return}
+    try{
+      if(!recWaCtx)recWaCtx=new AC();
+      if(recWaCtx.state==='suspended'){try{recWaCtx.resume()}catch(e){}}
+      const ctx=recWaCtx;
+      if(!ctx.decodeAudioData){resolve(false);return}
+      const done=buf=>{if(buf&&buf.duration>0){recWaBuf=buf;resolve(true)}else resolve(false)};
+      const p=ctx.decodeAudioData(ab.slice(0),done,()=>resolve(false));
+      if(p&&p.then)p.then(done).catch(()=>resolve(false));
+    }catch(e){resolve(false)}
+  });
+}
+async function recPlayFail(e,tok,startAt){
+  /* <audio>.play() 실패 — 실제 오류를 토스트로 보여 주고 받아 둔 ArrayBuffer 가 있으면 Web Audio 로 이어 재생 */
+  const detail=recErrDetail(e);
+  const t=(startAt!=null)?startAt:recNow();
+  if(recAb&&tok===recTok){
+    if(!recWaBuf){await recWaDecode(recAb);if(tok!==recTok)return}
+    if(recWaBuf&&tok===recTok){
+      try{recAudio.pause()}catch(err){}
+      recWaMode=true;
+      toast('기본 재생 오류 ('+detail.slice(0,60)+') — 대체 재생으로 재생합니다');
+      recWaStartAt(t);
+      return;
+    }
+  }
+  recSetPlayIcon(false);
+  toast('재생 실패: '+detail.slice(0,80));
+}
 function recTogglePlay(){
   if(!recSel||!recUrl){toast('클립을 먼저 선택하세요');return}
+  if(recWaMode){
+    if(recWaPlaying){recWaPause();return}
+    const t=recNow();recWaStartAt((recDur>0&&t>=recDur-0.05)?0:t);
+    return;
+  }
   if(recAudio.paused||recAudio.ended){
+    const tok=recTok;
     const p=recAudio.play();
-    if(p&&p.catch)p.catch(()=>{recSetPlayIcon(false);toast('재생 버튼을 다시 눌러 주세요')});
+    if(p&&p.catch)p.catch(e=>{recPlayFail(e,tok,null)});
   }else recAudio.pause();
 }
 function recMarkSel(){
@@ -888,6 +971,7 @@ function recStopSel(){
   try{recAudio.removeAttribute('src');recAudio.load()}catch(e){}
   if(recUrl){try{URL.revokeObjectURL(recUrl)}catch(e){}recUrl=null}
   recSel=null;recSelPath='';recPeaks=null;recPeakN=0;recDur=0;recPending=null;
+  recWaReset();
   recSetPlayIcon(false);
   const p=$('recPlayer');if(p)p.classList.remove('on');
   recMarkSel();
@@ -895,6 +979,7 @@ function recStopSel(){
 async function recLoadClip(c,autoplay){
   if(!c)return;
   const tok=++recTok;
+  recWaReset();
   recSel=c;recSelPath=c.path;
   recDur=Math.max(0.1,(+c.ms||0)/1000);
   recPeaks=null;recPeakN=0;recPending=null;
@@ -910,6 +995,7 @@ async function recLoadClip(c,autoplay){
     if(!r.ok)throw new Error('HTTP '+r.status);
     const ab=await r.arrayBuffer();
     if(tok!==recTok)return;
+    recAb=ab; /* v2.0.11: <audio> 재생 실패 시 Web Audio 폴백에 쓴다 */
     const w=recParseWav(ab);
     if(w&&w.dur>0){
       recDur=w.dur;
@@ -920,7 +1006,7 @@ async function recLoadClip(c,autoplay){
     recUrl=URL.createObjectURL(new Blob([ab],{type:'audio/wav'}));
     recAudio.src=recUrl;
     recPaint(recNow());recDraw();
-    if(autoplay){const p=recAudio.play();if(p&&p.catch)p.catch(()=>{})}
+    if(autoplay){const p=recAudio.play();if(p&&p.catch)p.catch(e=>{recPlayFail(e,tok,null)})}
   }catch(e){
     if(tok!==recTok)return;
     $('rpTitle').textContent=c.time+' · 불러오기 실패';
@@ -934,9 +1020,9 @@ function recPick(path){
   if(recSelPath===path&&recUrl){recTogglePlay();return}
   recLoadClip(c,true);
 }
-recAudio.addEventListener('play',()=>{recSetPlayIcon(true);recKick()});
-recAudio.addEventListener('pause',()=>{recSetPlayIcon(false);recPaint(recNow());recDraw()});
-recAudio.addEventListener('ended',()=>{recSetPlayIcon(false);recPending=null;try{recAudio.currentTime=0}catch(e){}recPaint(0);recDraw()});
+recAudio.addEventListener('play',()=>{if(recWaMode)return;recSetPlayIcon(true);recKick()});
+recAudio.addEventListener('pause',()=>{if(recWaMode)return;recSetPlayIcon(false);recPaint(recNow());recDraw()});
+recAudio.addEventListener('ended',()=>{if(recWaMode)return;recSetPlayIcon(false);recPending=null;try{recAudio.currentTime=0}catch(e){}recPaint(0);recDraw()});
 recAudio.addEventListener('loadedmetadata',()=>{if(recPending!=null){try{recAudio.currentTime=recPending}catch(e){}recPending=null}recPaint(recNow());recDraw()});
 recAudio.addEventListener('timeupdate',()=>{if(recAudio.paused){recPaint(recNow());recDraw()}});
 (function(){
@@ -1102,6 +1188,29 @@ async function ariCleanup(){
 async function sleepClear(){
   if(!confirm('수면 기록(CSV + 7일 추이)을 모두 지울까요?'))return;
   const r=await post('/api/sleep/clear',{});toast(r.ok?'수면 기록 초기화 완료':'실패');refresh();
+}
+/* ---- v2.0.11 수면 해제(기상 처리) 버튼 — 기존 POST /api/cfg 에 {action:'wake'} 로 통합(핸들러 31개 유지) ---- */
+async function sleepWake(){
+  if(!confirm('수면 상태를 해제하고 기상 처리할까요?\n수면 기록(CSV)이 저장되고 화면 밝기가 돌아옵니다.'))return;
+  try{
+    const r=await post('/api/cfg',{action:'wake'});
+    if(r&&r.ok&&r.woke){toast('수면 해제 — 기상 처리 완료');}
+    else if(r&&r.ok&&r.sleeping===false){toast('지금은 수면 중이 아니에요');}
+    else{toast('수면 해제 실패'+(r&&r.error?' — '+r.error:''));}
+    refresh();
+  }catch(e){toast('수면 해제 실패 — 네트워크 오류')}
+}
+/* ---- v2.0.11 수면 CSV — 기상 저장 전에는 raw JSON 대신 "아직 기상 저장 전" 안내 ---- */
+async function sleepCsv(){
+  try{
+    const r=await fetch('/api/sleep/csv',{cache:'no-store'});
+    const txt=await r.text();
+    let j=null;try{j=JSON.parse(txt)}catch(e){}
+    if(r.ok&&(!j||j.ok!==false)){location.href='/api/sleep/csv?dl=1';return}
+    const err=(j&&j.error)?j.error:('HTTP '+r.status);
+    if(err==='no sleep csv'){toast('아직 기상 저장 전 — 잠에서 깨어 기상 처리되면 수면 CSV가 만들어져요');}
+    else{toast('CSV 없음 — '+err)}
+  }catch(e){toast('CSV 확인 실패 — 네트워크 오류')}
 }
 async function otaGithub(){
   if(!confirm('GitHub 최신 릴리스를 확인하고 OTA 업데이트할까요?'))return;

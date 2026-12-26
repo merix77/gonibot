@@ -1,3 +1,19 @@
+## 고니봇 v2.0.11 — 잠꼬대 오감지 차단 · 수면 해제 버튼 · 귀가 환영 20~23시 · 자동 수면 00~05시 · 수면 중 밝기 부스트 · 충전 표시 · 무드등 제거
+
+- **잠꼬대 녹음 오감지 차단 (`main/sleep_rec.c` · `main/app_config.h`)**: `ES7210` 마이크를 연 직후 **0.5초(25조각, `SLEEP_REC_DISCARD_CHUNKS 25`)** 팝 노이즈 프레임은 링버퍼에도 넣지 않고 폐기하고, 문턱 이상이 **0.2초(10조각, `SLEEP_REC_LOUD_CHUNKS 10`)** 연속으로 들어왔을 때만 `START`(`sleep_rec_loud_sustained`·`sleep_rec_discard_chunk`). 최대 60초·앞 2초 프리롤·뒤 2초 마감·1초 미만 삭제·하루치 보관·반이중 오디오 버스 게이트는 그대로.
+- **잠꼬대 파형 스파이크 보정 (`main/web/index.html`)**: `recComputePeaks()`가 순간 최댓값 1개에 맞춰 납작해지지 않도록 **상위 97% 퍼센타일**(바닥값 `0.004`) 기준으로 정규화하고 결과를 `1.0`으로 clamp.
+- **잠꼬대 클립 재생 오류 개선 (`main/web/index.html`)**: `recAudio.play()` 실패 시 실제 오류(`e.name`/`e.message`)를 토스트로 표시. 이미 받아 둔 `ArrayBuffer`가 있으면 **Web Audio API(`AudioContext.decodeAudioData`)** 폴백 재생 — 일시정지·5초 전후 이동·파형 시크·타임코드 호환, `recWaReset()`으로 클립 전환 충돌 방지.
+- **수동 수면 해제(기상 처리) (`main/csi_motion.c/.h` · `main/web_server.c` · `main/web/index.html`)**: `모션 · 수면` 탭 수면 카드에 **`수면 해제 (기상 처리)`** 버튼. 기존 `POST /api/cfg` 에 `{"action":"wake"}` 로 통합(핸들러 **31개** 유지) → `csi_motion_wake_manual()`이 수면 중(`s_state == 1`)이면 즉시 `finalize_report_at_wake()`(CSV 저장·밝기 복귀·잠꼬대 녹음 정지), 아니면 안전하게 무시(응답 `woke`·`sleeping`).
+- **수면 CSV 빈 상태 안내 (`main/web/index.html`)**: 기상 저장 전 `/api/sleep/csv` 가 `{"ok":false,"error":"no sleep csv"}` 일 때 raw JSON 대신 **`아직 기상 저장 전`** 안내 토스트.
+- **귀가 환영 20:00~23:59 · 자동 수면 진입 00:00~05:59 (`main/app_config.h` · `main/csi_motion.c`)**: 귀가 환영은 `HOME_WELCOME_START_HOUR 20` ~ `HOME_WELCOME_END_HOUR 24`, 자동 수면은 `SLEEP_START_HOUR 0` · `SLEEP_START_END_HOUR 6` + **`csi_is_night_hour()`가 `(h >= SLEEP_START_HOUR && h < SLEEP_START_END_HOUR)` 로 정확히 검사**(`||` 24시간 버그 금지 — 0~23시 전 시간 단위 시험). 20~23시 저녁 외출 중에는 수면 모드로 빠지지 않는다.
+- **귀가 환영 미마감 폴백 개선 (`main/csi_motion.c`)**: 오늘자 `welcome_date` 가 없으면 매출 마감 문구 대신 **`다녀오셨어요! 오늘도 고생 많으셨습니다.`** + 캐시된 현재 날씨/온도(`weather_get` — 네트워크 요청 없음, `지금 공릉동 N도 · 맑음`) + 딩동.
+- **아침 기상 판정 짧은 멈춤 허용 (`main/csi_motion.c`)**: `csi_wake_run_step()` — `active == false` 여도 **30초 이하(`WAKE_PAUSE_MAX_S 30`)** 짧은 멈춤은 리셋하지 않고 누적 활성 움직임을 이어 세어 `WAKE_MOTION_MIN`(3분=180초) 도달 시 기상 처리, 30초 넘게 조용하면 리셋(그 전 누적 2분 이상은 중간 각성).
+- **아침 조작 밝기 연동 · 자다 깨서 볼 때 밝기 부스트 (`main/ui.c/.h` · `main/csi_motion.c` · `main/main.c`)**: 수면 중이거나 아침(`04:00~13:00`, `csi_motion_morning_hours()`)에 **화면 터치 또는 옆 버튼(`+`/`-`/`PWR`)** 입력이 들어오면 `ui_touch_boost()`가 **10초(`TOUCH_BOOST_MS 10000`)** 동안 **기본 밝기(최소 `70%`, `BRIGHT_TOUCH_BOOST_MIN 70`)**로 즉시 부스트 후 수면 밝기로 복귀. 재생 중이면 기존 중단 동작과 공존. **`수면 중 밝기 (최저)` 슬라이더·`ui.c` clamp `1~20%` → `1~100%`**(기본값 `5%` 유지).
+- **`status_client` `BODY_MAX` 확장 (`main/status_client.c`)**: `4096` → **`8192`** (`s_fbuf` PSRAM 할당, 실패 시 내부 폴백).
+- **충전선 연결 표시 (`main/ui.c/.h` · `main/analog_clock.c` · `main/clock_hud.c/.h`)**: `ui_battery_charging()`·`ui_battery_vbus()` 캐시 getter(추가 I2C 없음) → 아날로그 HUD 우상단 배터리가 `charging` → **초록 `#30D158` + 작은 번개(⚡)**, `vbus && !charging` → **초록 테두리**(잔량 막대는 잔량 색), `clock_hud_draw_battery_state()`. 충전선이 새로 연결되는 순간(`!prev_vbus && vbus`) **`충전 연결`** 짧은 팝업(`CHARGING_POPUP_MS 3000`) — 수면 중에는 소리 없이 조용히.
+- **`야간 화장실 케어 무드등` 제거 (`main/app_config.h` · `main/csi_motion.c` · `main/web/index.html`)**: `V2OPT_DEFAULT` 에서 `V2OPT_MOOD` 제외, `csi_motion.c` 는 기존 NVS bit0 가 켜져 있어도 무드등을 켜지 않고(`get_opts().mood=false`, `set_opt` 무시) 웹에서 스위치 행을 제거(API JSON `mood` 필드는 호환용으로 유지).
+- **검증**: `check.sh` 21소스 경고 0 · 신규 `v211_test.py`(C 단위 시험 — 0~23시 night/welcome 경계 · 연속 0.2초 감지 & 초기 25조각 폐기 · 30초 멈춤 허용 기상 누적 · `BODY_MAX == 8192` · `sleep_bright` 1~100% clamp · 충전 HUD 렌더) · v202~v210 회귀 · 핸들러 31개(≤32) · esprima · gzip 일치 · 상표 이미지 0.
+
 ## 고니봇 v2.0.10 — 우상단 배터리 아이콘(+%) · SD 표시는 아래 작은 별(★)
 
 - **사용자 확정 (2026-12-26 10:49)**: 시안 `bat_top_sd_star_v2.png`("sd는 그냥 별표시로 바꾸고 배터리랑 위아래 바꿔")를 확인하고 **"빌드해"**로 승인. v2.0.9의 우상단 `SD` 카드 아이콘 자리를 **배터리 아이콘 + `%`**로 바꾸고, SD 표시는 그 아래 **작은 5각 별(★)**로 내렸습니다. 나머지 기능(36mm 스윕 시계·날짜창 `(330, 226)`·양옆 18K 금색 움직임 선·좌상 Wi-Fi·좌하 온도·우하 날씨 그림·자동 회전·잠꼬대 녹음·파형 플레이어·부팅 딩동·귀가 환영·Wi-Fi 안정화)은 **v2.0.9 그대로**입니다.

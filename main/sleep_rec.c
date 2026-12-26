@@ -1,4 +1,6 @@
 /* v2.0.7 — 잠꼬대 자동 녹음 (잠듬 감지 → 소리 감지 클립 WAV → SD 하루치 보관)
+ *  - v2.0.11: 오감지 차단 — ES7210 마이크를 연 직후 0.5초(25조각) 팝 노이즈 프레임은 링버퍼에도 넣지 않고 폐기하고,
+ *             문턱 이상이 0.2초(10조각) 연속으로 들어왔을 때만 클립을 시작한다(sleep_rec_loud_sustained · sleep_rec_discard_chunk).
  *
  *  - csi_motion enter_sleep() → sleep_rec_on_sleep() : 무장 + 오래된 날짜 폴더 정리 요청
  *    finalize_report_at_wake() → sleep_rec_on_wake() : 진행 중 클립을 정상 마감(헤더 크기 기록)하고 정지
@@ -54,6 +56,8 @@ static volatile int s_clips_today = 0;
 static volatile bool s_cleanup_req = false;
 static volatile bool s_stop_req = false;
 static bool s_inited = false;
+static int s_loud_run = 0;     /* v2.0.11: IDLE 에서 문턱 이상이 연속으로 들어온 조각 수 */
+static int s_warmup_chunks = 0; /* v2.0.11: 마이크를 연 직후 버릴 남은 팝 노이즈 조각 수 */
 
 /* ---------- 큰 버퍼 (PSRAM, 녹음 태스크 시작 때 할당) ---------- */
 static int16_t *s_ring = NULL;  /* 앞 2초 프리롤 링 (32,000프레임 = 64,000B) */
@@ -311,6 +315,34 @@ int sleep_rec_sm_step(sleep_rec_sm_t *sm, bool loud, int frames, int preroll_fra
     return SLEEP_REC_EV_NONE;
 }
 
+/* v2.0.11: 문턱 이상 조각이 need 조각 연속으로 들어왔을 때만 true (순수 함수).
+ *  loud 가 false 이면 연속 카운터를 0으로 되돌린다. need=10 → 20ms×10 = 0.2초. */
+bool sleep_rec_loud_sustained(int *run, bool loud, int need)
+{
+    if (run == NULL || need <= 0) {
+        return false;
+    }
+    if (!loud) {
+        *run = 0;
+        return false;
+    }
+    if (*run < need) {
+        (*run)++;
+    }
+    return *run >= need;
+}
+
+/* v2.0.11: 마이크 열기 직후 초기 조각(remain)을 버릴지 판단 (순수 함수).
+ *  남은 폐기 조각이 있으면 하나 줄이고 true(이 조각은 링버퍼에도 넣지 않고 버림). */
+bool sleep_rec_discard_chunk(int *remain)
+{
+    if (remain == NULL || *remain <= 0) {
+        return false;
+    }
+    (*remain)--;
+    return true;
+}
+
 /* ================================================================ 녹음 (SD·마이크) */
 
 static void epoch_kst(int64_t epoch, struct tm *t)
@@ -394,6 +426,7 @@ static void finish_clip(bool discard)
         sd_log("SLEEP", "잠꼬대 클립 버림 %s (%d프레임 — 1초 미만)", s_clip_rel, frames);
     }
     s_recording = false;
+    s_loud_run = 0;
     s_sm.state = SLEEP_REC_SM_IDLE;
     s_sm.clip_frames = 0;
     s_sm.quiet_frames = 0;
@@ -501,6 +534,8 @@ static void process_chunk(int avg, int frames)
     const int thr = sleep_rec_thr_for_sens(s_sens);
     const bool loud = (avg >= thr);
     const bool was_rec = (s_sm.state == SLEEP_REC_SM_REC);
+    /* v2.0.11: 잠듦 감지 뒤 클립 시작은 문턱 이상이 0.2초(10조각) 연속일 때만 — 짧은 기침·뒤척임 소리로 녹음이 시작되지 않는다 */
+    const bool start_loud = was_rec ? loud : sleep_rec_loud_sustained(&s_loud_run, loud, SLEEP_REC_LOUD_CHUNKS);
 
     if (s_ring != NULL) {
         for (int i = 0; i < frames; i++) {
@@ -516,11 +551,12 @@ static void process_chunk(int avg, int frames)
         }
     }
 
-    const int ev = sleep_rec_sm_step(&s_sm, loud, frames, s_ring_fill, POST_FRAMES, MAX_FRAMES, MIN_FRAMES);
+    const int ev = sleep_rec_sm_step(&s_sm, start_loud, frames, s_ring_fill, POST_FRAMES, MAX_FRAMES, MIN_FRAMES);
 
     if (!was_rec) {
         if (ev == SLEEP_REC_EV_START) {
             const int64_t now = timesync_valid() ? (int64_t)time(NULL) : 0;
+            s_loud_run = 0; /* 다음 클립도 다시 0.2초 연속부터 */
             if (now > 0 && start_clip(now)) {
                 /* start_clip 이 링(프리롤 + 방금 조각)을 파일에 썼다 — s_clip_written == s_sm.clip_frames */
             } else {
@@ -646,6 +682,9 @@ static void sleep_rec_task(void *arg)
                 sd_log("SLEEP", "잠꼬대 녹음 마이크 정상 — 녹음 재개");
             }
             s_mic_err = false;
+            /* v2.0.11: 마이크를 열면 ES7210 팝 노이즈 0.5초(25조각)는 버리고 다시 0.2초 연속부터 센다 */
+            s_warmup_chunks = SLEEP_REC_DISCARD_CHUNKS;
+            s_loud_run = 0;
         }
         const int r = esp_codec_dev_read(s_mic, s_chunk, (int)(SLEEP_REC_CHUNK_FRAMES * sizeof(int16_t)));
         if (r != ESP_CODEC_DEV_OK) {
@@ -662,8 +701,11 @@ static void sleep_rec_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
-        const int avg = sleep_rec_abs_avg(s_chunk, SLEEP_REC_CHUNK_FRAMES);
-        process_chunk(avg, SLEEP_REC_CHUNK_FRAMES);
+        /* v2.0.11: 마이크 열기 직후 0.5초(25조각) 팝 노이즈는 링버퍼에도 넣지 않고 버린다 */
+        if (!sleep_rec_discard_chunk(&s_warmup_chunks)) {
+            const int avg = sleep_rec_abs_avg(s_chunk, SLEEP_REC_CHUNK_FRAMES);
+            process_chunk(avg, SLEEP_REC_CHUNK_FRAMES);
+        }
         /* 조각 끝에서도 스피커 대기 확인 — 마이크를 닫고 버스를 내놓는다 */
         if (brief_player_bus_wanted()) {
             if (s_sm.state == SLEEP_REC_SM_REC) {

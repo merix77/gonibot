@@ -1,4 +1,7 @@
 /* v2.0.2 — Wi-Fi CSI 모션·수면·기상 감지 (ESP-IDF 기본 CSI API, espectre 방식)
+ *  - v2.0.11: 자동 수면 진입 00:00~05:59(SLEEP_START_HOUR 0 · SLEEP_START_END_HOUR 6 · && 검사) ·
+ *             귀가 환영 20:00~23:59 · 미마감 폴백 기본 환영 문구(+캐시 날씨) · 아침 기상 판정 30초 멈춤 허용 ·
+ *             수동 수면 해제(기상) 버튼 · 야간 화장실 케어 무드등 제거(기존 NVS bit0 무시).
  *  - v2.0.2: CSI 태스크 스택을 PSRAM 으로 (NVS·플래시 쓰기 없음 확인; 실패 시 내부 SRAM 폴백).
  *  - v2.0.1: csi_rx_cb() 안의 float/fabsf 를 전부 걷어 내고 순수 int32 고정소수점(Q8, ×256)만 쓴다.
  *            Wi-Fi 드라이버 콜백에서 FPU 를 쓰면 Coprocessor/FPU 패닉으로 즉시 재부팅(부트루프)이 난다.
@@ -35,6 +38,7 @@
 #include "status_client.h"
 #include "timesync.h"
 #include "ui.h"
+#include "weather.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "csi";
@@ -135,9 +139,17 @@ static uint32_t s_slot_sum = 0;
 static uint32_t s_slot_cnt = 0;
 
 /* ---------- 수면 세션 ---------- */
-static int64_t s_sleep_start = 0;    /* epoch sec — 잠든 시각 */
-static int64_t s_quiet_since = 0;    /* epoch sec — 조용해지기 시작한 시각 */
-static int64_t s_motion_run_start = 0; /* 현재 연속 움직임 시작 (epoch) */
+/* v2.0.11: 아침 기상 판정용 누적 활성 움직임 상태 (csi_wake_run_step 참고) */
+typedef struct {
+    int64_t run_start; /* 움직임 누적 시도 시작 시각 (기상 시각으로 기록) */
+    int64_t acc_s;     /* 누적 활성 움직임 (초) */
+    int64_t last_on;   /* 마지막으로 active 가 참이었던 시각 */
+    int64_t pause_s;   /* active 가 거짓으로 바뀐 시각 (0 = 지금 active) */
+} csi_wake_run_t;
+
+static int64_t s_sleep_start = 0;      /* epoch sec — 잠든 시각 */
+static int64_t s_quiet_since = 0;      /* epoch sec — 조용해지기 시작한 시각 */
+static csi_wake_run_t s_wake_run;      /* v2.0.11: 아침 기상 판정용 누적 활성 움직임 상태 */
 static int s_toss_cnt = 0;
 static int64_t s_last_toss = 0;
 static int s_awake_cnt = 0;
@@ -244,6 +256,8 @@ static void config_load(void)
     if (nvs_get_u32(h, NVS_KEY_V2OPT, &u32) == ESP_OK) {
         s_opt = u32;
     }
+    /* v2.0.11: 야간 화장실 케어 무드등 제거 — 기존 NVS bit0(V2OPT_MOOD) 이 켜져 있어도 무시한다 */
+    s_opt &= ~V2OPT_MOOD;
     nvs_close(h);
 }
 
@@ -325,6 +339,65 @@ int csi_calc_reg_pts(int sleep_mod, const int *prev_sleep_mods, int n)
     return 2;
 }
 /* ==== SLEEP_SCORE_PURE_END ==== */
+
+/* ==== SLEEP_WINDOW_PURE_BEGIN ==== */
+/* v2.0.11: 시간 구간 판정 (KST 시 h — 순수 함수)
+ *  - 자동 수면 진입: 00:00~05:59 (SLEEP_START_HOUR 0 · SLEEP_START_END_HOUR 6)
+ *    반드시 && 로 검사한다. (h >= 0 || h < 6) 처럼 || 를 쓰면 24시간 내내 참이 되는 치명적 버그가 난다.
+ *  - 귀가 환영: 20:00~23:59 · 기상 판정: 04:00~13:00 */
+int csi_is_night_hour(int h)
+{
+    return (h >= SLEEP_START_HOUR && h < SLEEP_START_END_HOUR) ? 1 : 0;
+}
+
+int csi_is_welcome_hour(int h)
+{
+    return (h >= HOME_WELCOME_START_HOUR && h < HOME_WELCOME_END_HOUR) ? 1 : 0;
+}
+
+int csi_is_wake_hour(int h)
+{
+    return (h >= WAKE_START_HOUR && h < WAKE_END_HOUR) ? 1 : 0;
+}
+/* ==== SLEEP_WINDOW_PURE_END ==== */
+
+/* ==== WAKE_RUN_PURE_BEGIN ==== */
+/* v2.0.11: 아침 기상 판정 — 30초 이하 짧은 멈춤은 리셋하지 않고 누적 활성 움직임(acc_s)을 그대로 이어 간다.
+ *  active 가 30초(pause_max_s) 넘게 계속 거짓이면 1(리셋)을 돌려준다. 그 외에는 0.
+ *  멈춰 있던 시간은 acc_s 에 더하지 않는다. 반환 1 일 때는 호출측이 run_start·acc_s 로 중간 각성을 판정한 뒤 지운다. */
+int csi_wake_run_step(csi_wake_run_t *r, bool active, int64_t now, int pause_max_s)
+{
+    if (r == NULL) {
+        return 0;
+    }
+    if (active) {
+        if (r->run_start == 0) {
+            r->run_start = now;
+            r->acc_s = 0;
+            r->last_on = now;
+            r->pause_s = 0;
+        } else if (r->pause_s != 0) {
+            r->pause_s = 0; /* 30초 이하 짧은 멈춤 뒤 재개 — 멈춘 시간은 누적하지 않는다 */
+            r->last_on = now;
+        } else if (now > r->last_on) {
+            r->acc_s += now - r->last_on;
+            r->last_on = now;
+        }
+        return 0;
+    }
+    if (r->run_start == 0) {
+        return 0;
+    }
+    if (r->pause_s == 0) {
+        /* 방금 active 가 거짓이 됨 — 그 순간부터 멈춤 시간을 세고, 누적 활성 시간은 그대로 둔다 */
+        r->pause_s = now;
+    }
+    if ((now - r->pause_s) > (int64_t)pause_max_s) {
+        return 1; /* 30초 초과 조용 → 리셋 */
+    }
+    return 0;
+}
+/* ==== WAKE_RUN_PURE_END ==== */
 
 static void report_points(sleep_report_t *r)
 {
@@ -564,7 +637,7 @@ static void enter_sleep(int64_t now, int64_t quiet_since)
     s_awake_cnt = 0;
     memset(s_awake_times, 0, sizeof(s_awake_times));
     s_last_awaken = 0;
-    s_motion_run_start = 0;
+    memset(&s_wake_run, 0, sizeof(s_wake_run));
     s_lamp_on = false;
     s_lamp_until = 0;
     char sa[8];
@@ -620,7 +693,16 @@ static bool welcome_present(int64_t now, int score, bool arm_cooldown)
     if (have_text) {
         ui_show_popup("귀가 환영", st->welcome_text, WELCOME_POPUP_MS);
     } else {
-        ui_show_popup("귀가 환영", "다녀오셨어요! 오늘 매출 마감 확인해 주세요.", WELCOME_POPUP_MS);
+        /* v2.0.11: 오늘자 welcome_date 가 없을 때는 매출 마감 문구 대신 매출 없는 기본 환영 문구를 보여 준다.
+         *  현재 캐시된 날씨·온도(weather_get — 네트워크 요청 없음)가 있으면 함께 표시한다. */
+        char fb[192];
+        int tc = 0, wc = -1;
+        if (weather_get(&tc, &wc) && wc >= 0) {
+            snprintf(fb, sizeof(fb), "다녀오셨어요! 오늘도 고생 많으셨습니다.\n지금 공릉동 %d도 · %s", tc, weather_code_kr(wc));
+        } else {
+            snprintf(fb, sizeof(fb), "다녀오셨어요! 오늘도 고생 많으셨습니다.");
+        }
+        ui_show_popup("귀가 환영", fb, WELCOME_POPUP_MS);
     }
     if (have_audio) {
         brief_player_play_welcome(st->welcome_audio_url);
@@ -664,8 +746,8 @@ static void sleep_engine_tick(int64_t now, int score)
     struct tm kt;
     epoch_kst(now, &kt);
     const int h = kt.tm_hour;
-    const bool night = (h >= SLEEP_START_HOUR || h < SLEEP_START_END_HOUR);
-    const bool morning = (h >= WAKE_START_HOUR && h < WAKE_END_HOUR);
+    const bool night = csi_is_night_hour(h) != 0;     /* v2.0.11: 00:00~05:59 (&& 검사) */
+    const bool morning = csi_is_wake_hour(h) != 0;    /* 04:00~13:00 */
     const bool active = s_active;
 
     if (s_state == 0) {
@@ -683,9 +765,9 @@ static void sleep_engine_tick(int64_t now, int score)
             s_quiet_since = 0;
         }
 
-        /* #7 귀가 환영: 장시간 무움직임(빈 방) 뒤 첫 큰 움직임 */
+        /* #7 귀가 환영: 장시간 무움직임(빈 방) 뒤 첫 큰 움직임 — v2.0.11 20:00~23:59 KST */
         if (active || score >= 20) {
-            if (s_empty && score >= HOME_WELCOME_SCORE && (s_opt & V2OPT_HOME) != 0 && h >= 7 && h < 24 &&
+            if (s_empty && score >= HOME_WELCOME_SCORE && (s_opt & V2OPT_HOME) != 0 && csi_is_welcome_hour(h) != 0 &&
                 now >= s_welcome_cooldown_until) {
                 trigger_welcome(now, score);
             }
@@ -705,40 +787,40 @@ static void sleep_engine_tick(int64_t now, int score)
     }
 
     /* ----- 수면 중 ----- */
+    if (s_state != 1) {
+        return; /* v2.0.11: 같은 순간 웹 수동 수면 해제(기상 처리)가 상태를 바꿨으면 아무것도 하지 않는다 */
+    }
     /* 뒤척임 */
     if (score >= TOSS_SCORE && (now - s_last_toss) >= (int64_t)TOSS_GAP_MIN * 60 &&
         (now - s_sleep_start) >= 600) {
         s_toss_cnt++;
         s_last_toss = now;
     }
-    /* #2 야간 화장실 케어 — 수면 중 움직임 → 주황빛 무드등 10% (마지막 움직임 뒤 60초 유지) */
-    if (score >= TOSS_SCORE) {
-        s_lamp_until = now + MOOD_LAMP_HOLD_S;
-        if ((s_opt & V2OPT_MOOD) != 0 && !s_lamp_on) {
-            s_lamp_on = true;
-            ui_sleep_motion_lamp(true);
-            char t[8];
-            fmt_hhmm(now, t);
-            sd_log("SLEEP", "수면 중 움직임 %s (score=%d) → 주황빛 무드등 10%%", t, score);
-        }
-    } else if (s_lamp_on && now >= s_lamp_until) {
-        s_lamp_on = false;
-        ui_sleep_motion_lamp(false);
-    }
+    /* v2.0.11: #2 야간 화장실 케어 무드등 제거 — 수면 중 움직임은 뒤척임만 세고 화면을 켜지 않는다.
+     *  (기존 NVS bit0(V2OPT_MOOD)이 켜져 있어도 무드등을 켜지 않도록 이 블록을 지웠다) */
 
-    /* 연속 움직임 추적: 아침 3분 이상 → 기상 */
-    if (active) {
-        if (s_motion_run_start == 0) {
-            s_motion_run_start = now;
-        }
-        if ((morning && (now - s_motion_run_start) >= (int64_t)WAKE_MOTION_MIN * 60) ||
-            (h >= WAKE_END_HOUR && (now - s_motion_run_start) >= 60)) {
+    /* 연속 움직임 추적: 아침 3분 이상 → 기상
+     *  v2.0.11: active 가 잠깐(30초 이하) 거짓이 돼도 리셋하지 않고 누적 활성 움직임을 이어 센다.
+     *  30초 넘게 조용하면 리셋(그 전 누적이 2분 이상이면 중간 각성으로 기록). */
+    if (active || s_wake_run.run_start != 0) {
+        const int ev = csi_wake_run_step(&s_wake_run, active, now, WAKE_PAUSE_MAX_S);
+        if (ev == 1) {
+            if (s_wake_run.acc_s >= (int64_t)AWAKEN_MOTION_MIN * 60 && (s_wake_run.run_start - s_sleep_start) >= 10 * 60 &&
+                (s_wake_run.run_start - s_last_awaken) >= (int64_t)AWAKEN_GAP_MIN * 60) {
+                record_awaken(s_wake_run.run_start);
+                char t[8];
+                fmt_hhmm(s_wake_run.run_start, t);
+                sd_log("SLEEP", "중간 각성 %s (누적 %d초, score=%d, %d회째)", t, (int)s_wake_run.acc_s, score, s_awake_cnt);
+            }
+            memset(&s_wake_run, 0, sizeof(s_wake_run));
+        } else if (active && s_state == 1 && ((morning && s_wake_run.acc_s >= (int64_t)WAKE_MOTION_MIN * 60) ||
+                              (h >= WAKE_END_HOUR && s_wake_run.acc_s >= 60))) {
             /* 정해진 아침 시간(04~13시)을 지나 깨어난 경우에도 화면·기록이 수면 상태로 남지 않게 기상으로 처리 */
-            const int64_t wake_at = s_motion_run_start;
+            const int64_t wake_at = s_wake_run.run_start;
             s_last_wake_epoch = now;
             finalize_report_at_wake(now, wake_at);
             s_quiet_since = 0;
-            s_motion_run_start = 0;
+            memset(&s_wake_run, 0, sizeof(s_wake_run));
             s_last_motion = now;
             s_empty = false;
             s_toss_cnt = 0;
@@ -746,16 +828,6 @@ static void sleep_engine_tick(int64_t now, int score)
             memset(s_awake_times, 0, sizeof(s_awake_times));
             return;
         }
-    } else if (s_motion_run_start != 0) {
-        const int64_t dur = now - s_motion_run_start;
-        if (dur >= (int64_t)AWAKEN_MOTION_MIN * 60 && (s_motion_run_start - s_sleep_start) >= 10 * 60 &&
-            (s_motion_run_start - s_last_awaken) >= (int64_t)AWAKEN_GAP_MIN * 60) {
-            record_awaken(s_motion_run_start);
-            char t[8];
-            fmt_hhmm(s_motion_run_start, t);
-            sd_log("SLEEP", "중간 각성 %s (연속 %d분, score=%d, %d회째)", t, (int)(dur / 60), score, s_awake_cnt);
-        }
-        s_motion_run_start = 0;
     }
 }
 
@@ -1214,7 +1286,7 @@ bool csi_motion_set_sens(int sens)
 csi_opts_t csi_motion_get_opts(void)
 {
     csi_opts_t o;
-    o.mood = (s_opt & V2OPT_MOOD) != 0;
+    o.mood = false; /* v2.0.11: 야간 화장실 케어 무드등 제거 — API JSON 호환용 필드는 항상 false */
     o.home = (s_opt & V2OPT_HOME) != 0;
     o.wake_boost = (s_opt & V2OPT_WAKE_BOOST) != 0;
     o.show_summary = (s_opt & V2OPT_SHOW_SUMMARY) != 0;
@@ -1242,6 +1314,9 @@ static const char *opt_name(unsigned bit)
 
 bool csi_motion_set_opt(unsigned bit, bool on)
 {
+    if (bit == V2OPT_MOOD) {
+        on = false; /* v2.0.11: 무드등 제거 — 기존 NVS bit0 나 웹의 mood:true 를 받아도 항상 꺼짐 유지 */
+    }
     if (on) {
         s_opt |= bit;
     } else {
@@ -1300,4 +1375,42 @@ void csi_motion_sleep_clear(void)
 bool csi_motion_sleeping(void)
 {
     return s_state == 1;
+}
+
+/* v2.0.11: 지금이 아침 기상 시간(04:00~13:00 KST)인지 — ui.c 수면 밝기 잠금 해제(조작 부스트) 판단용 */
+bool csi_motion_morning_hours(void)
+{
+    if (!timesync_valid()) {
+        return false;
+    }
+    struct tm kt;
+    memset(&kt, 0, sizeof(kt));
+    timesync_kst_tm(&kt);
+    return csi_is_wake_hour(kt.tm_hour) != 0;
+}
+
+/* v2.0.11: 수동 수면 해제(기상 처리) — 웹 [수면 해제 (기상 처리)] 버튼(POST /api/cfg {"action":"wake"}).
+ *  수면 중(s_state == 1)이고 시각이 유효하면 지금 시각으로 즉시 finalize_report_at_wake() 를 불러
+ *  수면 CSV 저장·밝기 복귀(ui_set_sleeping(false))·잠꼬대 녹음 정지(sleep_rec_on_wake)를 수행하고 true.
+ *  수면 중이 아니면 아무것도 하지 않고 false. */
+bool csi_motion_wake_manual(void)
+{
+    if (s_state != 1 || !timesync_valid()) {
+        return false;
+    }
+    const int64_t now = (int64_t)time(NULL);
+    const int64_t wake_at = (s_wake_run.run_start > 0 && s_wake_run.run_start <= now) ? s_wake_run.run_start : now;
+    s_state = 0; /* csi 태스크가 같은 순간 기상 처리에 다시 들어가지 않게 먼저 깨어 있음으로 */
+    s_last_wake_epoch = now;
+    finalize_report_at_wake(now, wake_at);
+    s_quiet_since = 0;
+    memset(&s_wake_run, 0, sizeof(s_wake_run));
+    s_last_motion = now;
+    s_empty = false;
+    s_toss_cnt = 0;
+    s_awake_cnt = 0;
+    memset(s_awake_times, 0, sizeof(s_awake_times));
+    sd_log("SLEEP", "수면 해제(기상 처리) — 웹 버튼");
+    ESP_LOGI(TAG, "수동 수면 해제(기상 처리)");
+    return true;
 }

@@ -1,5 +1,7 @@
 /* v2.0.0 화면 UI — 탁상시계 한 화면 + 오버레이(알림 팝업 / 무드등 / 볼륨 OSD)
- *  - v2.0.2: 상단 왼쪽 link·SD 라벨을 둥근 AMOLED 모서리 안쪽(40,24)/(104,26)으로 이동. */
+ *  - v2.0.2: 상단 왼쪽 link·SD 라벨을 둥근 AMOLED 모서리 안쪽(40,24)/(104,26)으로 이동.
+ *  - v2.0.11: 수면 중 밝기 1~100% 확장 · 수면 중/아침(04~13시) 화면 터치·옆 버튼 → 10초 기본 밝기(최소 70%) 부스트 ·
+ *             ui_battery_charging()/ui_battery_vbus() 캐시 getter · 충전선 새 연결 순간 '충전 연결' 짧은 팝업. */
 #include "ui.h"
 
 #include <stdio.h>
@@ -50,6 +52,9 @@ static char s_last_link[40];
 static char s_last_bat[40];
 static uint32_t s_last_bat_color = 0;
 static int s_bat_percent = -1; /* v2.0.10: 마지막 배터리 잔량(0~100, 모르면 -1) — 아날로그 시계 배터리 아이콘·% 라벨이 읽는다 */
+static bool s_bat_charging = false; /* v2.0.11: 마지막 충전 중 여부 캐시 — ui_battery_charging() */
+static bool s_bat_vbus = false;     /* v2.0.11: 마지막 USB 전원 연결 여부 캐시 — ui_battery_vbus() */
+static bool s_bat_seen = false;     /* v2.0.11: 첫 배터리 읽기 전에는 충전 연결 팝업을 띄우지 않는다 */
 static int8_t s_sd_lbl_on = -1;
 
 static bool s_ui_inited = false;
@@ -80,6 +85,7 @@ static volatile bool s_sleeping_req = false;
 static volatile bool s_lamp_req = false;
 static volatile int64_t s_lamp_until_us = 0;
 static volatile int64_t s_boost_until_us = 0;
+static volatile int64_t s_touch_boost_until_us = 0; /* v2.0.11: 수면 중·아침 조작 밝기 부스트 만료 시각 */
 
 static bool s_sleeping = false;
 static bool s_night_mode = true;
@@ -117,7 +123,7 @@ static void bright_cfg_load(void)
         }
         v = BRIGHT_SLEEP_DEFAULT;
         if (nvs_get_u8(h, NVS_KEY_BR_SLEEP, &v) == ESP_OK) {
-            s_sleep_bright = (v < 1) ? 1 : ((v > 20) ? 20 : (int)v);
+            s_sleep_bright = (v < 1) ? 1 : ((v > 100) ? 100 : (int)v); /* v2.0.11: 1~20 → 1~100 */
         }
         nvs_close(h);
     }
@@ -168,8 +174,8 @@ bool ui_sleep_bright_set(int pct)
     if (pct < 1) {
         pct = 1;
     }
-    if (pct > 20) {
-        pct = 20;
+    if (pct > 100) {
+        pct = 100;
     }
     s_sleep_bright = pct;
     s_bright_dirty = true;
@@ -212,6 +218,7 @@ static void brightness_apply(void)
     const int64_t t = now_us();
     const bool lamp = s_sleeping && s_lamp_req && t < s_lamp_until_us;
     const bool boost = (t < s_boost_until_us) || s_popup_shown;
+    const bool touch_boost = (t < s_touch_boost_until_us); /* v2.0.11: 수면 중·아침 조작 10초 부스트 */
 
     int target;
     if (s_sleeping) {
@@ -230,6 +237,13 @@ static void brightness_apply(void)
         }
         target = (s_night_mode && synced && night_hour(hour)) ? BRIGHT_NIGHT_PCT : s_day_bright;
     }
+    if (touch_boost) {
+        /* v2.0.11: 수면 중(또는 아침 조작) 밝기 잠금 해제 — 기본 밝기(최소 70%)로 즉시 켠다 */
+        const int tb = (s_day_bright > BRIGHT_TOUCH_BOOST_MIN) ? s_day_bright : BRIGHT_TOUCH_BOOST_MIN;
+        if (target < tb) {
+            target = tb;
+        }
+    }
     if (boost && target < BRIGHT_WAKE_BOOST) {
         target = BRIGHT_WAKE_BOOST;
     }
@@ -239,8 +253,8 @@ static void brightness_apply(void)
     if (target != s_bright || s_bright_dirty) {
         if (bsp_display_brightness_set(target) == ESP_OK) {
             if (s_bright != target) {
-                ESP_LOGI(TAG, "백라이트 %d%% → %d%% (수면=%d 무드등=%d 부스트=%d)", (s_bright < 0) ? 100 : s_bright, target,
-                         s_sleeping ? 1 : 0, lamp ? 1 : 0, boost ? 1 : 0);
+                ESP_LOGI(TAG, "백라이트 %d%% → %d%% (수면=%d 무드등=%d 부스트=%d 터치=%d)", (s_bright < 0) ? 100 : s_bright, target,
+                         s_sleeping ? 1 : 0, lamp ? 1 : 0, boost ? 1 : 0, touch_boost ? 1 : 0);
             }
             s_bright = target;
         }
@@ -285,6 +299,17 @@ void ui_wake_boost_pulse(uint32_t ms)
         ms = WAKE_BOOST_MS;
     }
     s_boost_until_us = now_us() + (int64_t)ms * 1000;
+    s_bright_dirty = true;
+}
+
+/* v2.0.11: 수면 중 화면 터치·옆 버튼(+/-/PWR) 입력 → ms 동안 화면 밝기를 기본 밝기(최소 70%)로 즉시 부스트.
+ *  만료되면 brightness_apply() 가 수면 밝기로 되돌린다. 어느 태스크에서 불러도 안전(값+플래그만). */
+void ui_touch_boost(uint32_t ms)
+{
+    if (ms == 0) {
+        ms = TOUCH_BOOST_MS;
+    }
+    s_touch_boost_until_us = now_us() + (int64_t)ms * 1000;
     s_bright_dirty = true;
 }
 
@@ -464,6 +489,10 @@ static void screen_pressed_cb(lv_event_t *e)
 {
     if (lv_event_get_target(e) != lv_screen_active()) {
         return;
+    }
+    /* v2.0.11: 수면 중이거나 아침(04:00~13:00) 조작이면 수면 밝기 잠금을 풀고 10초 동안 기본 밝기(최소 70%)로 켠다 */
+    if (s_sleeping || csi_motion_morning_hours()) {
+        ui_touch_boost(TOUCH_BOOST_MS);
     }
     if (playback_should_abort()) {
         brief_player_abort(); /* 플래그만 세운다 (재생 태스크가 빠져나옴) */
@@ -767,6 +796,18 @@ void ui_set_link(int state)
 void ui_set_battery(int percent, bool charging, bool vbus)
 {
     s_bat_percent = percent; /* v2.0.10: 상태줄 라벨과 별개로 항상 캐시 */
+    const bool prev_vbus = s_bat_vbus;
+    s_bat_charging = charging; /* v2.0.11: 아날로그 HUD 충전 표시용 캐시 (추가 I2C 읽기 없음) */
+    s_bat_vbus = vbus;
+    if (s_bat_seen && !prev_vbus && vbus) {
+        /* v2.0.11: 충전선이 새로 연결되는 순간 짧은 '충전 연결' 팝업 — 수면 중에는 소리 없이 조용히 표시 */
+        ui_show_popup("충전 연결", charging ? "충전 중입니다" : "USB 전원 연결됨", CHARGING_POPUP_MS);
+        if (!s_sleeping && !brief_player_is_busy()) {
+            brief_player_play_dingdong();
+        }
+        ESP_LOGI(TAG, "충전선 연결 → '충전 연결' 팝업 (%s)", s_sleeping ? "수면 중 · 무음" : "딩동");
+    }
+    s_bat_seen = true;
     if (s_lbl_bat == NULL) {
         return;
     }
@@ -811,6 +852,18 @@ void ui_set_battery(int percent, bool charging, bool vbus)
 int ui_battery_percent(void)
 {
     return s_bat_percent;
+}
+
+/* v2.0.11: 마지막 충전 중 여부 캐시 — ui_set_battery 가 채우고 아날로그 HUD 가 읽는다 (추가 I2C 없음) */
+bool ui_battery_charging(void)
+{
+    return s_bat_charging;
+}
+
+/* v2.0.11: 마지막 USB 전원(vbus) 연결 여부 캐시 — ui_set_battery 가 채운다 */
+bool ui_battery_vbus(void)
+{
+    return s_bat_vbus;
 }
 
 void ui_set_ip(const char *ip)

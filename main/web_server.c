@@ -11,6 +11,8 @@
  *  - v2.0.9: 아날로그 36mm 스윕 시계 — POST /api/clock/dial (raw 466×466 RGB565 LE 정확히 434,312 B →
  *    /sdcard/clock/dial.rgb565 · tmp→rename 교체 · 즉시 리로드), POST /api/clock/dial_clear (기본 다이얼 복귀),
  *    /api/cfg 에 clk_mode·clk_dx·clk_dy, /api/state display 에 clk_mode·clk_dx·clk_dy·has_dial.
+ *  - v2.0.11: 수동 수면 해제(기상 처리) — 기존 POST /api/cfg 에 {"action":"wake"} 로 통합(핸들러 31개 유지).
+ *             수면 중이면 csi_motion_wake_manual() 로 즉시 CSV 저장·밝기 복귀·잠꼬대 녹음 정지, 응답에 woke·sleeping 추가.
  *  - max_uri_handlers 32, keep-alive·lru_purge 유지 (v2.0.9 핸들러 31개).
  */
 #include "web_server.h"
@@ -693,7 +695,9 @@ static esp_err_t api_state_get(httpd_req_t *req)
     return e;
 }
 
-/* ---------- POST /api/cfg ---------- */
+/* ---------- POST /api/cfg ----------
+ *  v2.0.11: {"action":"wake"} 가 들어오면 설정 저장 대신 수동 수면 해제(기상 처리)를 수행한다
+ *  (새 HTTP 핸들러 없이 기존 핸들러를 그대로 쓰기 위해 action 필드로 통합 — 핸들러 31개 유지). */
 static esp_err_t api_cfg_post(httpd_req_t *req)
 {
     char body[768];
@@ -704,10 +708,21 @@ static esp_err_t api_cfg_post(httpd_req_t *req)
     if (root == NULL) {
         return send_err(req, "bad json");
     }
+    const cJSON *ja = cJSON_GetObjectItemCaseSensitive(root, "action");
+    const bool wake_req = cJSON_IsString(ja) && ja->valuestring != NULL && strcmp(ja->valuestring, "wake") == 0;
+    bool woke = false;
+    if (wake_req) {
+        woke = csi_motion_wake_manual();
+        sd_log("SLEEP", "웹 [수면 해제 (기상 처리)] 요청 (%s)", woke ? "수면 중 → 기상 처리" : "수면 중 아님 · 무시");
+    }
     apply_cfg_json(root);
     cJSON_Delete(root);
     cJSON *o = build_cfg_json();
     cJSON_AddBoolToObject(o, "ok", true);
+    if (wake_req) {
+        cJSON_AddBoolToObject(o, "woke", woke);
+        cJSON_AddBoolToObject(o, "sleeping", csi_motion_sleeping());
+    }
     const esp_err_t e = send_json(req, o);
     cJSON_Delete(o);
     return e;
@@ -1381,7 +1396,7 @@ static esp_err_t api_status_refresh_post(httpd_req_t *req)
 
 static void web_httpd_tune(httpd_config_t *cfg)
 {
-    cfg->max_uri_handlers = 32; /* v2.0.9 실제 핸들러 31개 (v2.0.7 잠꼬대 3개 + v2.0.9 시계 다이얼 2개 · 백색소음 3개 제거) */
+    cfg->max_uri_handlers = 32; /* v2.0.9 실제 핸들러 31개 (v2.0.7 잠꼬대 3개 + v2.0.9 시계 다이얼 2개 · 백색소음 3개 제거 · v2.0.11 수면 해제는 /api/cfg action 통합) */
     cfg->stack_size = 8192;
     cfg->max_open_sockets = WEB_HTTPD_MAX_OPEN_SOCKETS;
     cfg->lru_purge_enable = true;

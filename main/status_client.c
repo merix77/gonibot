@@ -29,7 +29,7 @@ static const char *TAG = "status";
 #define FAST_RETRIES        3
 #define WAIT_WIFI_MS        1000
 #define WAIT_STEP_MS        500
-#define BODY_MAX            4096 /* v2.0.6: welcome_text·welcome_audio_url 추가로 3072 → 4096 */
+#define BODY_MAX            8192 /* v2.0.11: welcome_text(1,280B)·브리핑 텍스트·긴 JSON 여유 — 4096 → 8192 (PSRAM 버퍼 s_fbuf) */
 
 static status_snapshot_t s_snap;
 static SemaphoreHandle_t s_mtx = NULL;

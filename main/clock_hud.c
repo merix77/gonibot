@@ -428,6 +428,22 @@ int clock_hud_battery_fill_w(int percent, int inner_w)
 
 void clock_hud_draw_battery(uint16_t *dst, int percent)
 {
+    clock_hud_draw_battery_state(dst, percent, false, false);
+}
+
+/* ---------- v2.0.11 충전 중 작은 번개(⚡) — 배터리 안쪽 가운데 (405.4..414.0 × 39.9..53.3) ----------
+ *  BAT 영역(394..430 × 36..57) 안에만 그린다. 4×4 슈퍼샘플 even-odd 채움. */
+static void bat_draw_bolt(uint16_t *dst, int cr, int cg, int cb)
+{
+    static const float px[6] = {412.6f, 405.4f, 409.0f, 406.9f, 414.0f, 410.3f};
+    static const float py[6] = {39.9f, 47.4f, 47.4f, 53.3f, 45.6f, 45.6f};
+    hud_fill_poly4(dst, px, py, 6, cr, cg, cb, 1.0f);
+}
+
+/* v2.0.11: charging → 초록(#30D158) + 번개 · vbus && !charging → 초록 테두리(잔량 막대는 잔량 색 그대로).
+ *  charging 중에는 잔량 막대를 옅은 초록(알파 0.42)으로 그려 번개가 항상 잘 보이게 한다. */
+void clock_hud_draw_battery_state(uint16_t *dst, int percent, bool charging, bool vbus)
+{
     if (dst == NULL) {
         return;
     }
@@ -446,16 +462,36 @@ void clock_hud_draw_battery(uint16_t *dst, int percent)
         cg = CLOCK_HUD_DIM_G;
         cb = CLOCK_HUD_DIM_B;
     }
+    int or_r = cr, or_g = cg, or_b = cb; /* 윤곽선·양극 돌기 색 */
+    int fl_r = cr, fl_g = cg, fl_b = cb; /* 잔량 막대 색 */
+    float fl_a = 1.0f;
+    if (charging) {
+        or_r = CLOCK_HUD_BAT_CHG_R;
+        or_g = CLOCK_HUD_BAT_CHG_G;
+        or_b = CLOCK_HUD_BAT_CHG_B;
+        fl_r = or_r;
+        fl_g = or_g;
+        fl_b = or_b;
+        fl_a = 0.42f; /* 번개(초록 100%)가 드러나도록 막대는 옅게 */
+    } else if (vbus) {
+        or_r = CLOCK_HUD_BAT_CHG_R; /* USB 전원 연결(충전 중 아님) → 초록 테두리 유지 */
+        or_g = CLOCK_HUD_BAT_CHG_G;
+        or_b = CLOCK_HUD_BAT_CHG_B;
+    }
     /* 1) 양극 돌기 (오른쪽) */
-    hud_roundbox(dst, BAT_NUB_CX, BAT_NUB_CY, BAT_NUB_HX, BAT_NUB_HY, BAT_NUB_RAD, false, 0.0f, cr, cg, cb, 1.0f);
+    hud_roundbox(dst, BAT_NUB_CX, BAT_NUB_CY, BAT_NUB_HX, BAT_NUB_HY, BAT_NUB_RAD, false, 0.0f, or_r, or_g, or_b, 1.0f);
     /* 2) 잔량 막대 — 왼쪽부터 percent 비율만큼 (모르면 빈 막대) */
     const int fw = clock_hud_battery_fill_w(percent, (int)BAT_IN_W);
     if (fw > 0) {
         hud_roundbox(dst, BAT_IN_X0 + (float)fw * 0.5f, BAT_IN_Y0 + BAT_IN_H * 0.5f, (float)fw * 0.5f, BAT_IN_H * 0.5f,
-                     1.0f, false, 0.0f, cr, cg, cb, 1.0f);
+                     1.0f, false, 0.0f, fl_r, fl_g, fl_b, fl_a);
     }
     /* 3) 윤곽선 (둥근 사각형 테두리 2px) */
-    hud_roundbox(dst, BAT_CX, BAT_CY, BAT_HX, BAT_HY, BAT_RAD, true, BAT_STROKE, cr, cg, cb, 1.0f);
+    hud_roundbox(dst, BAT_CX, BAT_CY, BAT_HX, BAT_HY, BAT_RAD, true, BAT_STROKE, or_r, or_g, or_b, 1.0f);
+    /* 4) 충전 중 — 작은 번개(⚡) */
+    if (charging) {
+        bat_draw_bolt(dst, CLOCK_HUD_BAT_CHG_R, CLOCK_HUD_BAT_CHG_G, CLOCK_HUD_BAT_CHG_B);
+    }
 }
 
 /* ---------- v2.0.10 SD 별(★) — 배터리 아래 순수 검정 여백 (중심 431.5, 92.5 · 바깥 반지름 6.4 · 안쪽 2.7) ---------- */
@@ -583,7 +619,7 @@ int clock_hud_draw_icons(uint16_t *dst, const uint16_t *base, const clock_hud_st
         }
     }
     clock_hud_draw_wifi(dst, st->wifi_connected);
-    clock_hud_draw_battery(dst, st->battery_percent);
+    clock_hud_draw_battery_state(dst, st->battery_percent, st->charging, st->vbus);
     clock_hud_draw_sd_star(dst, st->sd_ready);
     if (st->weather_valid) {
         clock_hud_draw_weather(dst, st->weather_kind);
