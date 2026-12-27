@@ -1,4 +1,7 @@
 /* v2.0.2 — Wi-Fi CSI 모션·수면·기상 감지 (ESP-IDF 기본 CSI API, espectre 방식)
+ *  - v2.0.13: 귀가 환영 s_empty 조기 해제 버그 수정 — 빈 방에서 점수가 20~44 를 먼저 지나가도 s_empty 를 바로 끄지 않고
+ *             후보 창(HOME_WELCOME_WINDOW_S 60초)을 열어 45점 또는 15초 연속 active 면 발동, 아니면 해제
+ *             (순수 함수 csi_welcome_step · WELCOME_EMPTY_PURE). 1틱 노이즈는 후보만 취소하고 빈 방 유지.
  *  - v2.0.11: 자동 수면 진입 00:00~05:59(SLEEP_START_HOUR 0 · SLEEP_START_END_HOUR 6 · && 검사) ·
  *             귀가 환영 20:00~23:59 · 미마감 폴백 기본 환영 문구(+캐시 날씨) · 아침 기상 판정 30초 멈춤 허용 ·
  *             수동 수면 해제(기상) 버튼 · 야간 화장실 케어 무드등 제거(기존 NVS bit0 무시).
@@ -157,9 +160,17 @@ static char s_awake_times[3][8];
 static int64_t s_last_awaken = 0;
 static bool s_lamp_on = false;
 static int64_t s_lamp_until = 0;
-static int64_t s_last_motion = 0;
-static bool s_empty = false;
-static int64_t s_welcome_cooldown_until = 0;
+/* v2.0.13: 빈 방 → 귀가 환영 상태 (csi_welcome_step 참고) */
+typedef struct {
+    bool empty;              /* 빈 방 상태 (HOME_EMPTY_MIN 분 무움직임) */
+    int64_t last_motion;     /* 깨어 있을 때 마지막 움직임 · 빈 방 확정 시각 */
+    int64_t candidate_since; /* 빈 방에서 첫 후보(20~44) 시작 시각 (0 = 없음) */
+    int64_t last_seen;       /* 후보 중 마지막 움직임 시각 */
+    int64_t active_since;    /* 후보 중 연속 active 시작 시각 (0 = 없음) */
+    int64_t cooldown_until;  /* 귀가 환영 재발동 금지 시각 */
+} csi_home_state_t;
+
+static csi_home_state_t s_home;
 static int64_t s_boost_until = 0;
 static int64_t s_last_wake_epoch = 0;
 static bool s_week_loaded = false;
@@ -398,6 +409,120 @@ int csi_wake_run_step(csi_wake_run_t *r, bool active, int64_t now, int pause_max
     return 0;
 }
 /* ==== WAKE_RUN_PURE_END ==== */
+
+/* ==== WELCOME_EMPTY_PURE_BEGIN ==== */
+#define CSI_WELCOME_NONE    0
+#define CSI_WELCOME_TRIGGER 1
+/* v2.0.13: 빈 방 → 귀가 환영 판정 (순수 함수 — 호스트 C 단위 시험용)
+ *  기존 버그: 빈 방(s_home.empty)에서 사람이 들어올 때 점수가 20~44 를 먼저 지나가면 score >= 45 를 못 채운 채
+ *  s_empty = false 가 먼저 실행돼 귀가 환영이 영영 울리지 않았다.
+ *  수정: 빈 방 해제와 '들어오는 중(후보)' 추적을 분리한다.
+ *   - empty == false: motion(active || score >= 20) 이면 last_motion = now,
+ *                     아니면 HOME_EMPTY_MIN(30분) 무움직임일 때 empty = true.
+ *   - empty == true & motion:
+ *       · eligible == false (옵션 OFF · 환영 시간 외 · 쿨다운 중) → 발동 없이 즉시 empty = false, last_motion = now (기존 동작).
+ *       · score >= HOME_WELCOME_SCORE(45) → CSI_WELCOME_TRIGGER, empty = false, last_motion = now, 쿨다운 설정.
+ *       · 20~44 후보 → 후보 창(HOME_WELCOME_WINDOW_S 60초) 시작. 창 안에서
+ *         active 가 HOME_WELCOME_ACTIVE_S(15초) 이상 연속이면 살살 들어와도 CSI_WELCOME_TRIGGER.
+ *         창이 60초를 넘기면 문턱 미달로 보고 empty = false (발동 없음).
+ *   - empty == true & !motion: 후보 중 HOME_WELCOME_CANCEL_S(5초) 조용하면 후보만 취소 —
+ *       empty 는 그대로 두고 last_motion 도 건드리지 않는다 (1틱짜리 전파 노이즈 방어).
+ *  반환: CSI_WELCOME_TRIGGER(1) 이면 호출측이 trigger_welcome(now, score) 를 부른다. 그 외 0. */
+int csi_welcome_step(csi_home_state_t *st, int64_t now, int score, bool active, bool eligible)
+{
+    if (st == NULL) {
+        return CSI_WELCOME_NONE;
+    }
+    const bool motion = active || score >= 20;
+    if (!st->empty) {
+        if (motion) {
+            st->last_motion = now;
+        } else if (st->last_motion > 0 && (now - st->last_motion) >= (int64_t)HOME_EMPTY_MIN * 60) {
+            st->empty = true;
+            st->candidate_since = 0;
+            st->last_seen = 0;
+            st->active_since = 0;
+        }
+        return CSI_WELCOME_NONE;
+    }
+
+    /* ----- 빈 방 ----- */
+    if (!motion) {
+        if (st->candidate_since != 0 && (now - st->last_seen) >= (int64_t)HOME_WELCOME_CANCEL_S) {
+            st->candidate_since = 0; /* 짧은 노이즈 — 빈 방 유지 */
+            st->last_seen = 0;
+            st->active_since = 0;
+        }
+        return CSI_WELCOME_NONE;
+    }
+
+    if (!eligible) {
+        /* 옵션 OFF · 환영 시간 외 · 쿨다운 중 — 발동하지 않고 바로 빈 방 해제 */
+        st->empty = false;
+        st->last_motion = now;
+        st->candidate_since = 0;
+        st->last_seen = 0;
+        st->active_since = 0;
+        return CSI_WELCOME_NONE;
+    }
+
+    if (score >= HOME_WELCOME_SCORE) {
+        st->empty = false;
+        st->last_motion = now;
+        st->candidate_since = 0;
+        st->last_seen = 0;
+        st->active_since = 0;
+        st->cooldown_until = now + (int64_t)HOME_COOLDOWN_MIN * 60;
+        return CSI_WELCOME_TRIGGER;
+    }
+
+    /* 20~44 후보 — 창 안에서 문턱(45) 또는 연속 active 15초를 기다린다 */
+    if (st->candidate_since == 0) {
+        st->candidate_since = now;
+        st->active_since = 0;
+    }
+    st->last_seen = now;
+    if (active) {
+        if (st->active_since == 0) {
+            st->active_since = now;
+        }
+        if ((now - st->active_since) >= (int64_t)HOME_WELCOME_ACTIVE_S) {
+            /* 15초 이상 연속 active — 살살 들어와도 사람이 움직이는 것으로 보고 발동 */
+            st->empty = false;
+            st->last_motion = now;
+            st->candidate_since = 0;
+            st->last_seen = 0;
+            st->active_since = 0;
+            st->cooldown_until = now + (int64_t)HOME_COOLDOWN_MIN * 60;
+            return CSI_WELCOME_TRIGGER;
+        }
+    } else {
+        st->active_since = 0;
+    }
+    if ((now - st->candidate_since) >= (int64_t)HOME_WELCOME_WINDOW_S) {
+        /* 60초 창 만료 — 환영 없이 빈 방 해제 (뒤늦게 큰 움직임이 와도 울리지 않는다) */
+        st->empty = false;
+        st->last_motion = now;
+        st->candidate_since = 0;
+        st->last_seen = 0;
+        st->active_since = 0;
+    }
+    return CSI_WELCOME_NONE;
+}
+
+/* 깨어남(기상 · 수면 해제) · 부팅 초기화 — 빈 방·후보를 지우고 지금을 마지막 움직임으로 */
+void csi_welcome_reset(csi_home_state_t *st, int64_t now)
+{
+    if (st == NULL) {
+        return;
+    }
+    st->empty = false;
+    st->last_motion = now;
+    st->candidate_since = 0;
+    st->last_seen = 0;
+    st->active_since = 0;
+}
+/* ==== WELCOME_EMPTY_PURE_END ==== */
 
 static void report_points(sleep_report_t *r)
 {
@@ -710,7 +835,7 @@ static bool welcome_present(int64_t now, int score, bool arm_cooldown)
         brief_player_play_dingdong();
     }
     if (arm_cooldown) {
-        s_welcome_cooldown_until = now + (int64_t)HOME_COOLDOWN_MIN * 60;
+        s_home.cooldown_until = now + (int64_t)HOME_COOLDOWN_MIN * 60;
     }
     sd_log("CSI", "귀가 환영 모드 — 빈 방 첫 움직임 (score=%d) %s+%s", score, have_text ? "welcome_text" : "fallback",
            have_audio ? "audio" : "ding");
@@ -765,16 +890,17 @@ static void sleep_engine_tick(int64_t now, int score)
             s_quiet_since = 0;
         }
 
-        /* #7 귀가 환영: 장시간 무움직임(빈 방) 뒤 첫 큰 움직임 — v2.0.11 20:00~23:59 KST */
-        if (active || score >= 20) {
-            if (s_empty && score >= HOME_WELCOME_SCORE && (s_opt & V2OPT_HOME) != 0 && csi_is_welcome_hour(h) != 0 &&
-                now >= s_welcome_cooldown_until) {
-                trigger_welcome(now, score);
-            }
-            s_empty = false;
-            s_last_motion = now;
-        } else if (!s_empty && s_last_motion > 0 && (now - s_last_motion) >= (int64_t)HOME_EMPTY_MIN * 60) {
-            s_empty = true;
+        /* #7 귀가 환영 — v2.0.13: 빈 방 해제와 '들어오는 중(20~44)' 후보를 분리한 순수 판정(csi_welcome_step).
+         *  - 빈 방에서 점수가 20~44 를 먼저 지나가도 s_empty 를 바로 끄지 않고 후보 창(60초)을 연다.
+         *    창 안에 score >= HOME_WELCOME_SCORE(45) 또는 15초 연속 active 면 발동, 아니면 해제.
+         *  - 1틱짜리 전파 노이즈는 후보만 취소하고 빈 방·마지막 움직임을 그대로 둔다.
+         *  - 옵션 OFF · 환영 시간 외(20:00~23:59) · 쿨다운 중에는 발동 없이 기존처럼 즉시 해제. */
+        const bool was_empty = s_home.empty;
+        const bool welcome_ok = (s_opt & V2OPT_HOME) != 0 && csi_is_welcome_hour(h) != 0 && now >= s_home.cooldown_until;
+        if (csi_welcome_step(&s_home, now, score, active, welcome_ok) == CSI_WELCOME_TRIGGER) {
+            trigger_welcome(now, score);
+        }
+        if (s_home.empty && !was_empty) {
             sd_log("CSI", "빈 방 감지 — %d분 무움직임", HOME_EMPTY_MIN);
         }
         /* #8 큰 움직임 피크 시 5초 30% (어두운 화면 포함, 깨어 있을 때) */
@@ -821,8 +947,7 @@ static void sleep_engine_tick(int64_t now, int score)
             finalize_report_at_wake(now, wake_at);
             s_quiet_since = 0;
             memset(&s_wake_run, 0, sizeof(s_wake_run));
-            s_last_motion = now;
-            s_empty = false;
+            csi_welcome_reset(&s_home, now);
             s_toss_cnt = 0;
             s_awake_cnt = 0;
             memset(s_awake_times, 0, sizeof(s_awake_times));
@@ -1206,7 +1331,7 @@ void csi_motion_init(void)
     }
     memset(s_tl, 0, sizeof(s_tl));
     memset(&s_report, 0, sizeof(s_report));
-    s_last_motion = (timesync_valid()) ? (int64_t)time(NULL) : 0;
+    csi_welcome_reset(&s_home, (timesync_valid()) ? (int64_t)time(NULL) : 0);
     week_load_from_sd();
     /* v2.0.2: PSRAM 스택 — 내부 SRAM 8,192B 확보.
      *  - csi_task 는 모션·수면 판정, SD 로그(sd_log)·수면 CSV 읽기/쓰기, UDP 유도 패킷, CSI 하드웨어 on/off 만 한다.
@@ -1405,8 +1530,7 @@ bool csi_motion_wake_manual(void)
     finalize_report_at_wake(now, wake_at);
     s_quiet_since = 0;
     memset(&s_wake_run, 0, sizeof(s_wake_run));
-    s_last_motion = now;
-    s_empty = false;
+    csi_welcome_reset(&s_home, now);
     s_toss_cnt = 0;
     s_awake_cnt = 0;
     memset(s_awake_times, 0, sizeof(s_awake_times));

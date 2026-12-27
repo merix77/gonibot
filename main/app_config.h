@@ -1,7 +1,10 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.12 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 우상 배터리 · SD 별)
+ * 고니봇 v2.0.13 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 우상 배터리 · SD 별)
+ *  - v2.0.13: 귀가 환영 s_empty 조기 해제 버그 수정 — 빈 방에서 20~44 점수가 먼저 오면 후보 창(60초)을 열어 s_empty 를
+ *             유지하고, 창 안에 45점 또는 15초 연속 active 면 발동, 아니면 해제(csi_welcome_step 순수 함수).
+ *             나머지 기능은 v2.0.12 그대로.
  *  - v2.0.12: 잠꼬대 클립 재생 %2F 오류 수정(서버 디코딩 + 클라이언트 응답 검사) · 이어 녹음 마감 2초 → 6초 ·
  *             문턱 이상 1초(50조각) 미만 단발 잡음 버림(sleep_rec_keep_clip) · 전체 연속 듣기 버튼.
  *             나머지 기능은 v2.0.11 그대로.
@@ -31,7 +34,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.12"
+#define FW_VERSION "2.0.13"
 #endif
 
 #define FW_NAME "고니봇"
@@ -163,6 +166,10 @@
 #define HOME_WELCOME_START_HOUR 20    /* v2.0.11: 귀가 환영 20:00~23:59 KST (h >= 20 && h < 24) */
 #define HOME_WELCOME_END_HOUR   24
 #define HOME_COOLDOWN_MIN     10      /* 귀가 환영 재발동 최소 간격 (분) */
+/* v2.0.13: 빈 방에서 20~44 점수가 먼저 와도 s_empty 를 바로 끄지 않는 후보 창 (csi_welcome_step) */
+#define HOME_WELCOME_WINDOW_S 60      /* 후보 창 유지 시간 (초) — 이 안에 45점이면 발동, 넘기면 해제 */
+#define HOME_WELCOME_ACTIVE_S 15      /* 후보 창 안에서 active 가 이만큼 연속이면 살살 들어와도 귀가로 본다 (초) */
+#define HOME_WELCOME_CANCEL_S 5       /* 후보 중 이만큼 조용하면 후보 취소 — 빈 방·마지막 움직임 유지 (초) */
 /* v2.0.6 귀가 환영 팝업 유지 시간 (ms) — 팝업 본문에 마감 안내·매출 분석·내일 날씨 표시 */
 #define WELCOME_POPUP_MS      30000
 #define WAKE_BOOST_MS         5000    /* #8 부스트 유지 5초 */

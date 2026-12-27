@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.12</div>
+    <div class="tag" id="ver">v2.0.13</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.13 — 귀가 환영 s_empty 조기 해제 버그 수정 · 빈 방 후보 창(60초) · 연속 active 15초 · 1틱 노이즈 방어</h2>
+    <ul>
+      <li><b>귀가 환영 조기 해제 버그 수정</b>(<code>csi_motion.c</code> · <code>app_config.h</code>): 빈 방에서 들어올 때 모션 점수가 <b>20~44</b> 구간을 먼저 지나가면 <code>score &gt;= HOME_WELCOME_SCORE(45)</code> 조건을 못 채운 채 <code>s_empty = false</code> 가 먼저 실행되어 <b>귀가 환영이 영영 울리지 않던</b> 문제를 고쳤습니다. 빈 방 해제와 <code>s_last_motion</code> 갱신을 분리한 순수 함수 <code>csi_welcome_step()</code>(<code>WELCOME_EMPTY_PURE</code>)으로 판정합니다.</li>
+      <li><b>후보 창 60초 · 연속 active 15초</b>: 빈 방 + 환영 가능(<code>V2OPT_HOME</code> ON · 20:00~23:59 · 쿨다운 아님)에서 점수가 20~44 로 먼저 오면 <code>s_empty</code> 를 유지한 채 <code>HOME_WELCOME_WINDOW_S</code> <b>60초</b> 창을 엽니다. 창 안에 <code>score &gt;= 45</code> 가 오면 즉시 발동, 20~44 라도 <code>active</code> 가 <code>HOME_WELCOME_ACTIVE_S</code> <b>15초</b> 이상 연속이면 살살 들어와도 귀가로 보고 발동합니다. 60초를 넘기면 환영 없이 해제합니다.</li>
+      <li><b>1틱 노이즈 방어</b>: 빈 방에서 <code>score = 22</code> 가 한 틱 스치고 가라앉으면 <code>HOME_WELCOME_CANCEL_S</code> <b>5초</b> 조용한 뒤 후보만 취소 — <code>s_empty</code> 와 <code>s_last_motion</code> 은 그대로 두어 몇 분 뒤 진짜 귀가(<code>score = 60</code>)에도 정상 발동합니다.</li>
+      <li><b>기존 동작 유지</b>: 옵션 OFF · 환영 시간 외 · 쿨다운 중에는 발동 없이 즉시 해제(19:55 움직임이 있어도 20:00 에 갑자기 울리지 않음). 기상·수면 해제·부팅 초기화는 <code>csi_welcome_reset()</code>. 자동 수면(00:00~05:59 · <code>&amp;&amp;</code> 검사) · 아침 기상 30초 멈춤 · 잠꼬대 녹음(<code>%2F</code> 디코딩 · 6초 마감 · 1.0초 필터 · 연속 듣기)은 v2.0.12 그대로입니다.</li>
+      <li><b>검증</b>: <code>check.sh</code>(21소스 경고 0) + <code>v213_test.py</code> 신규(C 단위 시뮬레이션 시나리오 A~G · 정적 계약 · esprima · gzip 일치) + v202~v212 회귀. 핸들러 31개 유지.</li>
     </ul>
   </div>
 
@@ -613,7 +624,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.12 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.13 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

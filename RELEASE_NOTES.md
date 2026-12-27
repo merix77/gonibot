@@ -1,3 +1,13 @@
+## 고니봇 v2.0.13 — 귀가 환영 s_empty 조기 해제 버그 수정 · 빈 방 후보 창(60초) · 연속 active 15초 · 1틱 노이즈 방어
+
+- **귀가 환영 조기 해제 버그 수정 (`main/csi_motion.c` · `main/app_config.h`)**: 빈 방(`s_empty = true`)에서 현관문을 열고 들어올 때 모션 점수가 **`20~44`** 구간을 먼저 지나가면 `score >= HOME_WELCOME_SCORE(45)` 조건을 못 채운 채 다음 줄 `s_empty = false` 가 먼저 실행돼 **빈 방 상태가 풀리고 귀가 환영이 영영 울리지 않던** 문제를 고쳤습니다. 빈 방 해제와 `s_last_motion` 갱신을 분리한 순수 함수 **`csi_welcome_step()`**(`/* ==== WELCOME_EMPTY_PURE_BEGIN ==== */` ~ `END`)으로 판정합니다.
+  - 빈 방 + 환영 가능(`V2OPT_HOME` ON · 20:00~23:59 KST · 쿨다운 아님) 상태에서 점수가 **20~44 후보**로 먼저 오면 `s_empty` 를 유지한 채 **후보 창 `HOME_WELCOME_WINDOW_S` 60초**를 엽니다. 창 안에 **`score >= 45`(`HOME_WELCOME_SCORE`)** 가 오면 그 순간 발동, 20~44 라도 **`active` 가 `HOME_WELCOME_ACTIVE_S` 15초 이상 연속**이면 살살 들어와도 귀가로 보고 발동합니다. 창이 60초를 넘기면 환영 없이 해제합니다.
+  - **1틱 노이즈 방어**: 빈 방에서 `score = 22` 가 한 틱 스치고 가라앉으면 `HOME_WELCOME_CANCEL_S` 5초 조용한 뒤 후보만 취소 — `s_empty` 와 `s_last_motion` 은 그대로 두어 몇 분 뒤 진짜 귀가(`score = 60`)에도 정상 발동합니다.
+  - 옵션 OFF · 환영 시간 외 · 쿨다운 중에는 기존처럼 **발동 없이 즉시 해제**(19:55 에 움직임이 있어도 20:00 에 갑자기 울리지 않음). 기상 · 수면 해제 · 부팅 초기화는 **`csi_welcome_reset()`** 으로 빈 방·후보를 정리합니다.
+  - 상태를 `csi_home_state_t`(empty · last_motion · candidate_since · last_seen · active_since · cooldown_until)로 묶어 `s_empty` · `s_last_motion` · `s_welcome_cooldown_until` 낱개 변수를 대체했습니다. 상수는 `HOME_WELCOME_WINDOW_S 60` · `HOME_WELCOME_ACTIVE_S 15` · `HOME_WELCOME_CANCEL_S 5`.
+- **검증**: `check.sh` 21소스 경고 0 · 신규 **`v213_test.py`**(`csi_welcome_step` C 단위 시뮬레이션 — 시나리오 A 점진적 귀가 5→22→31→42→55 · B 살살 들어온 귀가(연속 active 15초 발동 / 45 미달 지속 시 60초 만료 해제) · C 귀가 시간 외 19:55 · D 옵션 OFF·쿨다운 중·창 만료 · E 1틱 노이즈 후 정상 귀가 · F 발동 후 10분 쿨다운 재발동 금지 · 시나리오 G 자동 수면 `&&` 검사·아침 기상 30초 멈춤·잠꼬대 `%2F` 디코딩·6초 마감·1.0초 필터 회귀 · 정적 계약 · esprima · gzip 일치) · `v202`~`v212` 회귀 통과 · 핸들러 31개(≤32) 유지.
+- **그대로 유지**: v2.0.2~v2.0.12 기능(아날로그 36mm 스윕 시계 · 배터리 충전 초록+⚡ · SD 별 · 귀가 환영 20~23:59 · 자동 수면 00~05:59 · 아침 기상 30초 멈춤 · 잠꼬대 녹음·파형 플레이어·전체 연속 듣기 · 수면 해제 버튼 · 무드등 제거 · 핸들러 31개 ≤ 32 · `nvs_erase_all` 없음 · Wi-Fi 비밀값·상표 이미지 커밋 없음).
+
 ## 고니봇 v2.0.12 — 잠꼬대 재생 %2F 수정 · 이어 녹음 6초 마감 · 단발 잡음 폐기 · 전체 연속 듣기
 
 - **잠꼬대 클립 재생 `%2F` 버그 수정 (`main/sleep_rec.c/.h` · `main/web_server.c` · `main/web/index.html`)**: `fetch('/api/sleep_rec/file?f=' + encodeURIComponent(c.path))` 가 `/` 를 `%2F` 로 보내는데 서버 `query_str()`(`httpd_query_key_value`)가 이를 `/` 로 디코딩하지 않아 `sleep_rec_rel_path_ok()` 가 실패하고 `send_err(req, "bad path")` 가 **HTTP 200 OK JSON** 으로 돌아오던 문제를 고쳤습니다.
