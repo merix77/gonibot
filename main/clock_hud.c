@@ -440,10 +440,13 @@ static void bat_draw_bolt(uint16_t *dst, int cr, int cg, int cb)
     hud_fill_poly4(dst, px, py, 6, cr, cg, cb, 1.0f);
 }
 
-/* v2.0.11: charging → 초록(#30D158) + 번개 · vbus && !charging → 초록 테두리(잔량 막대는 잔량 색 그대로).
- *  charging 중에는 잔량 막대를 옅은 초록(알파 0.42)으로 그려 번개가 항상 잘 보이게 한다. */
+/* v2.0.11: charging → 번개(⚡) · vbus && !charging → USB 연결 표시(색 분기 없음).
+ *  v2.0.14: 충전·USB 연결 배터리 색상 샴페인 골드 통일(초록색 #30D158 제거, 번개 유지) —
+ *  charging 이든 vbus 든 윤곽선·돌기·잔량 막대는 잔량 색(평소 샴페인 골드 #D4AE5F / 20% 이하 빨강 #FF453A /
+ *  값 없음 회색 #666666) 그대로 그리고, charging 이면 잔량 막대만 옅게(알파 0.42) 해서 같은 색 번개가 잘 보이게 한다. */
 void clock_hud_draw_battery_state(uint16_t *dst, int percent, bool charging, bool vbus)
 {
+    (void)vbus; /* v2.0.14: USB 전원 연결도 잔량 색 테두리 그대로 — 별도 색 분기 없음 */
     if (dst == NULL) {
         return;
     }
@@ -462,35 +465,20 @@ void clock_hud_draw_battery_state(uint16_t *dst, int percent, bool charging, boo
         cg = CLOCK_HUD_DIM_G;
         cb = CLOCK_HUD_DIM_B;
     }
-    int or_r = cr, or_g = cg, or_b = cb; /* 윤곽선·양극 돌기 색 */
-    int fl_r = cr, fl_g = cg, fl_b = cb; /* 잔량 막대 색 */
-    float fl_a = 1.0f;
-    if (charging) {
-        or_r = CLOCK_HUD_BAT_CHG_R;
-        or_g = CLOCK_HUD_BAT_CHG_G;
-        or_b = CLOCK_HUD_BAT_CHG_B;
-        fl_r = or_r;
-        fl_g = or_g;
-        fl_b = or_b;
-        fl_a = 0.42f; /* 번개(초록 100%)가 드러나도록 막대는 옅게 */
-    } else if (vbus) {
-        or_r = CLOCK_HUD_BAT_CHG_R; /* USB 전원 연결(충전 중 아님) → 초록 테두리 유지 */
-        or_g = CLOCK_HUD_BAT_CHG_G;
-        or_b = CLOCK_HUD_BAT_CHG_B;
-    }
+    const float fl_a = charging ? 0.42f : 1.0f; /* 충전 중에는 번개(같은 색 100%)가 드러나도록 막대는 옅게 */
     /* 1) 양극 돌기 (오른쪽) */
-    hud_roundbox(dst, BAT_NUB_CX, BAT_NUB_CY, BAT_NUB_HX, BAT_NUB_HY, BAT_NUB_RAD, false, 0.0f, or_r, or_g, or_b, 1.0f);
+    hud_roundbox(dst, BAT_NUB_CX, BAT_NUB_CY, BAT_NUB_HX, BAT_NUB_HY, BAT_NUB_RAD, false, 0.0f, cr, cg, cb, 1.0f);
     /* 2) 잔량 막대 — 왼쪽부터 percent 비율만큼 (모르면 빈 막대) */
     const int fw = clock_hud_battery_fill_w(percent, (int)BAT_IN_W);
     if (fw > 0) {
         hud_roundbox(dst, BAT_IN_X0 + (float)fw * 0.5f, BAT_IN_Y0 + BAT_IN_H * 0.5f, (float)fw * 0.5f, BAT_IN_H * 0.5f,
-                     1.0f, false, 0.0f, fl_r, fl_g, fl_b, fl_a);
+                     1.0f, false, 0.0f, cr, cg, cb, fl_a);
     }
     /* 3) 윤곽선 (둥근 사각형 테두리 2px) */
-    hud_roundbox(dst, BAT_CX, BAT_CY, BAT_HX, BAT_HY, BAT_RAD, true, BAT_STROKE, or_r, or_g, or_b, 1.0f);
-    /* 4) 충전 중 — 작은 번개(⚡) */
+    hud_roundbox(dst, BAT_CX, BAT_CY, BAT_HX, BAT_HY, BAT_RAD, true, BAT_STROKE, cr, cg, cb, 1.0f);
+    /* 4) 충전 중 — 작은 번개(⚡) · v2.0.14 잔량 색과 같은 색(골드/빨강/회색) */
     if (charging) {
-        bat_draw_bolt(dst, CLOCK_HUD_BAT_CHG_R, CLOCK_HUD_BAT_CHG_G, CLOCK_HUD_BAT_CHG_B);
+        bat_draw_bolt(dst, cr, cg, cb);
     }
 }
 

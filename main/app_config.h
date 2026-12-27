@@ -1,7 +1,12 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.13 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 우상 배터리 · SD 별)
+ * 고니봇 v2.0.14 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 우상 배터리 · SD 별)
+ *  - v2.0.14: 수면 진입 1틱 리셋 버그 수정(순수 함수 csi_quiet_step — 0.2초짜리 튐은 유예 10초, 큰 움직임 70+ 3초는 즉시 리셋) ·
+ *             24시간 타임라인 5분 슬롯을 단순 평균 대신 1초(5틱) 창 평균의 최댓값으로 저장(csi_timeline_step) ·
+ *             .log 다운로드 Content-Disposition 스택 댕글링 포인터 수정(send_file_stream hdr 함수 스코프) ·
+ *             충전·USB 연결 배터리 색상 샴페인 골드 통일(초록색 제거, 번개 유지 — clock_hud_draw_battery_state).
+ *             나머지 기능은 v2.0.13 그대로.
  *  - v2.0.13: 귀가 환영 s_empty 조기 해제 버그 수정 — 빈 방에서 20~44 점수가 먼저 오면 후보 창(60초)을 열어 s_empty 를
  *             유지하고, 창 안에 45점 또는 15초 연속 active 면 발동, 아니면 해제(csi_welcome_step 순수 함수).
  *             나머지 기능은 v2.0.12 그대로.
@@ -34,7 +39,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.13"
+#define FW_VERSION "2.0.14"
 #endif
 
 #define FW_NAME "고니봇"
@@ -150,6 +155,9 @@
 
 #define SLEEP_QUIET_SCORE     12      /* 이 점수 아래 = 조용함 */
 #define SLEEP_QUIET_MIN       15      /* 밤에 이만큼 연속 조용하면 잠든 것으로 판정 (분) */
+#define SLEEP_QUIET_GRACE_S   10      /* v2.0.14: 문턱 이상(>=12)이 이만큼 '연속' 이어져야 조용 타이머 리셋 — 짧은 전파 튐·뒤척임 유예 (초) */
+#define SLEEP_QUIET_BIG_RESET_S 3     /* v2.0.14: 큰 움직임(>= CSI_PEAK_BOOST_SCORE 70)이 이만큼 연속이면 즉시 리셋 (초) */
+#define CSI_TL_WIN_TICKS      5       /* v2.0.14: 타임라인 1초 창 = 200ms × 5틱 — 5분 슬롯에는 창 평균의 최댓값을 저장 */
 #define SLEEP_START_HOUR      0       /* v2.0.11: 취침 판정 시작 시각 00:00 (밤새 20~23시에도 수면 모드로 빠지지 않는다) */
 #define SLEEP_START_END_HOUR  6       /* 취침 판정 끝 시각 06:00 (00:00~05:59) — 반드시 (h >= START && h < END) 로 검사 */
 #define WAKE_START_HOUR       4       /* 기상 판정 시작 시각 */

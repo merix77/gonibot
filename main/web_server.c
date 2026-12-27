@@ -982,6 +982,11 @@ static esp_err_t api_clock_dial_clear_post(httpd_req_t *req)
 
 static esp_err_t send_file_stream(httpd_req_t *req, const char *path, const char *ctype, const char *disp_name)
 {
+    /* v2.0.14: httpd_resp_set_hdr() 는 문자열을 복사하지 않고 포인터만 보관한다.
+     *  hdr 을 if 블록 안 지역 변수로 두면 블록이 끝난 뒤 아래 char buf[1024] 가 같은 스택을 덮어써
+     *  Content-Disposition 이 깨지고 (.log 다운로드가 attachment 대신 텍스트로 열림) 헤더가 사라졌다.
+     *  hdr 은 함수 스코프에 두어 while 루프·최종 httpd_resp_send_chunk(NULL, 0) 까지 유효하게 유지한다. */
+    char hdr[128] = {0};
     FILE *fp = fopen(path, "rb");
     if (fp == NULL) {
         return send_err(req, "file not found");
@@ -989,7 +994,6 @@ static esp_err_t send_file_stream(httpd_req_t *req, const char *path, const char
     httpd_resp_set_type(req, ctype);
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (disp_name != NULL && disp_name[0] != '\0') {
-        char hdr[128];
         snprintf(hdr, sizeof(hdr), "attachment; filename=\"%s\"", disp_name);
         httpd_resp_set_hdr(req, "Content-Disposition", hdr);
     }

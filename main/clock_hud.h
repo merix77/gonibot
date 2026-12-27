@@ -11,7 +11,10 @@
  *      좌하 온도(-14° 등)와 배터리 % 숫자는 FreeSans LVGL 라벨(analog_clock.c)이 그린다.
  *  v2.0.10: 우상단 SD카드 아이콘을 배터리 아이콘(가로 윤곽선 + 양극 돌기 + 잔량 막대)으로 바꾸고,
  *           SD 표시는 배터리 아래 순수 검정 여백의 작은 5각 별(★ · 정상 골드 / 미인식 회색)로 내렸다.
- *  v2.0.11: 충전선 연결 표시 — charging → 초록 #30D158 + 작은 번개(⚡), vbus && !charging → 초록 테두리(잔량 막대는 잔량 색).
+ *  v2.0.11: 충전선 연결 표시 — charging → 작은 번개(⚡), vbus && !charging → USB 연결(잔량 막대는 잔량 색).
+ *  v2.0.14: 충전·USB 연결 배터리 색상 샴페인 골드 통일 — 초록 #30D158 제거, 윤곽선·돌기·잔량 막대는 잔량 색
+ *           (평소 샴페인 골드 #D4AE5F / 20% 이하 빨강 #FF453A / 값 없음 회색 #666666) 그대로, charging 번개(⚡)는 같은 색.
+ *           `CLOCK_HUD_BAT_CHG_*` 상수는 v2.0.11 호환을 위해 정의만 남긴다(배터리 색에 쓰지 않음).
  *
  *  dial.rgb565 는 466×466 모서리 둥근 정사각형 전체를 그대로 쓴다(원형 마스크로 모서리를 자르지 않는다).
  *  아이콘·선은 SD 다이얼(base) 위에 합성(dst)하며, 다시 그릴 때는 base 에서 원래 픽셀을 복원한다.
@@ -37,7 +40,7 @@
 #define CLOCK_HUD_DIM_R      102 /* #666666 — 배터리 수치 없음 · SD 미인식 별 */
 #define CLOCK_HUD_DIM_G      102
 #define CLOCK_HUD_DIM_B      102
-#define CLOCK_HUD_BAT_CHG_R  48 /* v2.0.11 #30D158 — 충전 중 배터리 · USB 연결(vbus) 초록 테두리 */
+#define CLOCK_HUD_BAT_CHG_R  48 /* v2.0.11 #30D158 — v2.0.14 배터리 색상 샴페인 골드 통일로 더 이상 사용 안 함 (호환용 상수) */
 #define CLOCK_HUD_BAT_CHG_G  209
 #define CLOCK_HUD_BAT_CHG_B  88
 #define CLOCK_HUD_BAT_LOW_PCT 20 /* 이하 → 빨강 경고 */
@@ -91,8 +94,8 @@ typedef struct {
     bool weather_valid;  /* 날씨 값 있음 */
     int weather_kind;    /* CLOCK_WEATHER_KIND_* */
     int battery_percent; /* v2.0.10: 0~100 (AXP2101), 모르면 -1 */
-    bool charging;       /* v2.0.11: 충전 중 → 초록 #30D158 + 번개 (ui_battery_charging 캐시) */
-    bool vbus;           /* v2.0.11: USB 전원 연결 → 초록 테두리 (ui_battery_vbus 캐시) */
+    bool charging;       /* v2.0.11: 충전 중 → 작은 번개 ⚡ (v2.0.14 잔량 색과 같은 샴페인 골드 · 초록 없음) */
+    bool vbus;           /* v2.0.11: USB 전원 연결 (v2.0.14 색 분기 없음 — 잔량 색 테두리 유지) */
 } clock_hud_state_t;
 
 /* WMO 날씨 코드 → 그림 종류. 코드 < 0 (값 없음) 이면 -1. */
@@ -119,7 +122,7 @@ void clock_hud_draw_wifi(uint16_t *dst, bool connected);
 int clock_hud_battery_level(int percent);
 int clock_hud_battery_fill_w(int percent, int inner_w);
 void clock_hud_draw_battery(uint16_t *dst, int percent);
-/* v2.0.11: 충전 표시 포함 — charging → 초록 #30D158 + 작은 번개, vbus && !charging → 초록 테두리 */
+/* v2.0.11: 충전 표시 포함 — charging → 같은 색 번개 ⚡ + 옅은 잔량 막대, vbus 는 색 분기 없음 (v2.0.14 샴페인 골드 통일) */
 void clock_hud_draw_battery_state(uint16_t *dst, int percent, bool charging, bool vbus);
 /* v2.0.10 SD 별(★): ready → 골드 #D4AE5F, 미인식 → 회색 #666666 */
 void clock_hud_draw_sd_star(uint16_t *dst, bool ready);

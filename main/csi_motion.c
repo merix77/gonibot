@@ -1,4 +1,9 @@
 /* v2.0.2 — Wi-Fi CSI 모션·수면·기상 감지 (ESP-IDF 기본 CSI API, espectre 방식)
+ *  - v2.0.14: 수면 진입 1틱 리셋 버그 수정 — 0.2초짜리 단 1틱 score >= 12 로 15분 조용 타이머(s_quiet_since)가 통째로
+ *             리셋되던 것을 순수 함수 csi_quiet_step() 으로 분리(짧은 튐 유예 SLEEP_QUIET_GRACE_S 10초 · 큰 움직임
+ *             CSI_PEAK_BOOST_SCORE 70+ 3초 연속은 즉시 리셋 · SLEEP_QUIET_PURE). 상태 csi_quiet_state_t · csi_quiet_reset.
+ *             24시간 타임라인 5분 슬롯을 단순 평균 대신 1초(5틱) 창 평균의 최댓값으로 저장(csi_timeline_step · csi_timeline_t ·
+ *             CSI_TL_WIN_TICKS · TIMELINE_PURE) — 0.2초 단발 튐은 5틱 평균으로 완화, 1초 이상 움직임은 0 으로 뭉개지지 않는다.
  *  - v2.0.13: 귀가 환영 s_empty 조기 해제 버그 수정 — 빈 방에서 점수가 20~44 를 먼저 지나가도 s_empty 를 바로 끄지 않고
  *             후보 창(HOME_WELCOME_WINDOW_S 60초)을 열어 45점 또는 15초 연속 active 면 발동, 아니면 해제
  *             (순수 함수 csi_welcome_step · WELCOME_EMPTY_PURE). 1틱 노이즈는 후보만 취소하고 빈 방 유지.
@@ -135,11 +140,19 @@ static bool s_calib = false;
 static uint32_t s_opt = V2OPT_DEFAULT;
 
 /* ---------- 타임라인 (5분 × 288칸 = 24시간) ---------- */
-static uint8_t s_tl[288];
+/* v2.0.14: 5분(1,500틱) 단순 평균은 짧은 75점 피크를 0.25 → 0 으로 뭉개 밤새 그래프가 바닥선으로 평평해졌다.
+ *  슬롯마다 1초(CSI_TL_WIN_TICKS 5틱) 창 평균의 최댓값(slot_max)을 저장한다 — 0.2초 단발 튐 1개는 5틱 평균으로 완화되고,
+ *  1초 이상 움직임은 제 높이로 선명하게 남는다. */
+typedef struct {
+    uint8_t tl[288];   /* 확정된 5분 슬롯 값 (0~100) */
+    int slot_idx;      /* 진행 중인 슬롯 (-1 = 없음) */
+    uint32_t slot_max; /* 진행 중인 슬롯의 1초 창 평균 최댓값 */
+    uint32_t win_sum;  /* 진행 중인 1초 창 합 */
+    uint32_t win_cnt;  /* 진행 중인 1초 창 틱 수 (0..CSI_TL_WIN_TICKS) */
+} csi_timeline_t;
+
+static csi_timeline_t s_tl_state;
 static char s_day_str[12] = "";
-static int s_slot_idx = -1;
-static uint32_t s_slot_sum = 0;
-static uint32_t s_slot_cnt = 0;
 
 /* ---------- 수면 세션 ---------- */
 /* v2.0.11: 아침 기상 판정용 누적 활성 움직임 상태 (csi_wake_run_step 참고) */
@@ -151,7 +164,14 @@ typedef struct {
 } csi_wake_run_t;
 
 static int64_t s_sleep_start = 0;      /* epoch sec — 잠든 시각 */
-static int64_t s_quiet_since = 0;      /* epoch sec — 조용해지기 시작한 시각 */
+/* v2.0.14: 수면 진입 조용 판정 상태 (csi_quiet_step 참고) — 기존 s_quiet_since 낱개 변수를 대체 */
+typedef struct {
+    int64_t quiet_since; /* epoch sec — 조용해지기 시작한 시각 (0 = 없음) */
+    int64_t spike_since; /* epoch sec — 문턱 이상(>= SLEEP_QUIET_SCORE) 연속 시작 (0 = 없음) */
+    int64_t big_since;   /* epoch sec — 큰 움직임(>= CSI_PEAK_BOOST_SCORE) 연속 시작 (0 = 없음) */
+} csi_quiet_state_t;
+
+static csi_quiet_state_t s_quiet;
 static csi_wake_run_t s_wake_run;      /* v2.0.11: 아침 기상 판정용 누적 활성 움직임 상태 */
 static int s_toss_cnt = 0;
 static int64_t s_last_toss = 0;
@@ -524,6 +544,142 @@ void csi_welcome_reset(csi_home_state_t *st, int64_t now)
 }
 /* ==== WELCOME_EMPTY_PURE_END ==== */
 
+/* ==== SLEEP_QUIET_PURE_BEGIN ==== */
+/* v2.0.14: 수면 진입 조용 판정 (순수 함수 — 호스트 C 단위 시험용)
+ *  기존 버그: sleep_engine_tick 의 `if (score < SLEEP_QUIET_SCORE)` 가 0.2초짜리 단 1틱만 score >= 12 로 튀어도
+ *  quiet_since = 0 으로 15분 타이머를 통째로 리셋해, 실환경(sens=82)에서 수면 진입이 영구 실패했다.
+ *  수정: 문턱 이상이 들어와도 바로 리셋하지 않고 유예한다.
+ *   - score < SLEEP_QUIET_SCORE(12): 조용함 — spike_since·big_since 를 지우고 quiet_since 를 시작/유지.
+ *   - score >= 12: spike_since 를 기록. 연속 SLEEP_QUIET_GRACE_S(10초) 이상 이어질 때만 quiet_since 리셋.
+ *     단, 큰 움직임 score >= CSI_PEAK_BOOST_SCORE(70) 이 SLEEP_QUIET_BIG_RESET_S(3초) 이상 연속이면 즉시 리셋.
+ *   - 그 밖의 짧은 튐(0.2초~수 초)은 무시하고 quiet_since 를 그대로 유지한다.
+ *  반환: 1 이면 조용함 유지(quiet_since 유효 — 15분 경과 판정 가능), 0 이면 조용 상태 아님(리셋됨). */
+void csi_quiet_reset(csi_quiet_state_t *st)
+{
+    if (st == NULL) {
+        return;
+    }
+    st->quiet_since = 0;
+    st->spike_since = 0;
+    st->big_since = 0;
+}
+
+int csi_quiet_step(csi_quiet_state_t *st, int64_t now, int score)
+{
+    if (st == NULL) {
+        return 0;
+    }
+    if (score < SLEEP_QUIET_SCORE) {
+        st->spike_since = 0;
+        st->big_since = 0;
+        if (st->quiet_since == 0) {
+            st->quiet_since = now;
+        }
+        return 1;
+    }
+    if (st->spike_since == 0) {
+        st->spike_since = now;
+    }
+    if (score >= CSI_PEAK_BOOST_SCORE) {
+        if (st->big_since == 0) {
+            st->big_since = now;
+        }
+        if ((now - st->big_since) >= (int64_t)SLEEP_QUIET_BIG_RESET_S) {
+            csi_quiet_reset(st); /* 진짜 큰 움직임 3초 이상 연속 — 즉시 리셋 */
+            return 0;
+        }
+    } else {
+        st->big_since = 0;
+    }
+    if ((now - st->spike_since) >= (int64_t)SLEEP_QUIET_GRACE_S) {
+        csi_quiet_reset(st); /* 문턱 이상 10초 이상 연속 — 깨어 있는 것으로 보고 리셋 */
+        return 0;
+    }
+    return (st->quiet_since != 0) ? 1 : 0; /* 짧은 튐 — 유예 중, quiet_since 유지 */
+}
+/* ==== SLEEP_QUIET_PURE_END ==== */
+
+/* ==== TIMELINE_PURE_BEGIN ==== */
+/* v2.0.14: 24시간 타임라인 5분 슬롯 — 1초(CSI_TL_WIN_TICKS 5틱) 창 평균의 최댓값 (순수 함수 — 호스트 C 단위 시험용) */
+void csi_timeline_reset(csi_timeline_t *t)
+{
+    if (t == NULL) {
+        return;
+    }
+    memset(t->tl, 0, sizeof(t->tl));
+    t->slot_idx = -1;
+    t->slot_max = 0;
+    t->win_sum = 0;
+    t->win_cnt = 0;
+}
+
+/* 진행 중인 1초 창이 끝났을 때 창 평균(반올림)을 슬롯 최댓값에 반영한다 */
+static void csi_timeline_flush_window(csi_timeline_t *t)
+{
+    if (t->win_cnt == 0) {
+        return;
+    }
+    const uint32_t avg = (t->win_sum + t->win_cnt / 2) / t->win_cnt;
+    if (avg > t->slot_max) {
+        t->slot_max = avg;
+    }
+    t->win_sum = 0;
+    t->win_cnt = 0;
+}
+
+/* 200ms 틱마다 score 를 넣는다. 반환값: 확정된 슬롯이면 그 슬롯 번호, 아니면 -1 (로깅·시험용) */
+int csi_timeline_step(csi_timeline_t *t, int slot, int score)
+{
+    if (t == NULL) {
+        return -1;
+    }
+    if (slot < 0) {
+        slot = 0;
+    }
+    if (slot > 287) {
+        slot = 287;
+    }
+    int done = -1;
+    if (slot != t->slot_idx) {
+        csi_timeline_flush_window(t);
+        if (t->slot_idx >= 0) {
+            t->tl[t->slot_idx] = (uint8_t)((t->slot_max > 255) ? 255 : t->slot_max);
+            done = t->slot_idx;
+        }
+        t->slot_idx = slot;
+        t->slot_max = 0;
+    }
+    if (score < 0) {
+        score = 0;
+    }
+    if (score > 100) {
+        score = 100;
+    }
+    t->win_sum += (uint32_t)score;
+    t->win_cnt++;
+    if (t->win_cnt >= (uint32_t)CSI_TL_WIN_TICKS) {
+        csi_timeline_flush_window(t);
+    }
+    return done;
+}
+
+/* 진행 중인 슬롯이 지금까지 보여 줄 값 — 확정 최댓값과 진행 중인 1초 창 평균 중 큰 쪽 */
+uint8_t csi_timeline_live(const csi_timeline_t *t)
+{
+    if (t == NULL) {
+        return 0;
+    }
+    uint32_t v = t->slot_max;
+    if (t->win_cnt > 0) {
+        const uint32_t cur = (t->win_sum + t->win_cnt / 2) / t->win_cnt;
+        if (cur > v) {
+            v = cur;
+        }
+    }
+    return (uint8_t)((v > 255) ? 255 : v);
+}
+/* ==== TIMELINE_PURE_END ==== */
+
 static void report_points(sleep_report_t *r)
 {
     int total = r->p_time + r->p_toss + r->p_awake + r->p_reg;
@@ -757,6 +913,7 @@ static void enter_sleep(int64_t now, int64_t quiet_since)
 {
     s_state = 1;
     s_sleep_start = quiet_since;
+    csi_quiet_reset(&s_quiet); /* v2.0.14: 수면 진입 — 조용 타이머 상태 구조체 초기화 */
     s_toss_cnt = 0;
     s_last_toss = 0;
     s_awake_cnt = 0;
@@ -877,17 +1034,15 @@ static void sleep_engine_tick(int64_t now, int score)
 
     if (s_state == 0) {
         /* ----- 깨어 있음 ----- */
-        if (score < SLEEP_QUIET_SCORE) {
-            if (s_quiet_since == 0) {
-                s_quiet_since = now;
-            }
+        /* v2.0.14: 0.2초짜리 1틱 튐으로 15분 조용 타이머가 통째로 리셋되던 버그 수정 —
+         *  조용 판정은 순수 함수 csi_quiet_step() 으로 분리(짧은 튐 유예 SLEEP_QUIET_GRACE_S 10초 ·
+         *  큰 움직임 CSI_PEAK_BOOST_SCORE 70+ 3초 연속은 즉시 리셋). 반환 1 이면 조용함 유지. */
+        if (csi_quiet_step(&s_quiet, now, score) != 0) {
             if (night && (now - s_last_wake_epoch) > 12LL * 3600 &&
-                (now - s_quiet_since) >= (int64_t)SLEEP_QUIET_MIN * 60) {
-                enter_sleep(now, s_quiet_since);
+                (now - s_quiet.quiet_since) >= (int64_t)SLEEP_QUIET_MIN * 60) {
+                enter_sleep(now, s_quiet.quiet_since);
                 return;
             }
-        } else {
-            s_quiet_since = 0;
         }
 
         /* #7 귀가 환영 — v2.0.13: 빈 방 해제와 '들어오는 중(20~44)' 후보를 분리한 순수 판정(csi_welcome_step).
@@ -945,7 +1100,7 @@ static void sleep_engine_tick(int64_t now, int score)
             const int64_t wake_at = s_wake_run.run_start;
             s_last_wake_epoch = now;
             finalize_report_at_wake(now, wake_at);
-            s_quiet_since = 0;
+            csi_quiet_reset(&s_quiet);
             memset(&s_wake_run, 0, sizeof(s_wake_run));
             csi_welcome_reset(&s_home, now);
             s_toss_cnt = 0;
@@ -963,29 +1118,9 @@ static void timeline_tick(int64_t now, int score)
     fmt_date(now, day);
     if (strcmp(day, s_day_str) != 0) {
         snprintf(s_day_str, sizeof(s_day_str), "%s", day);
-        memset(s_tl, 0, sizeof(s_tl));
-        s_slot_idx = -1;
-        s_slot_sum = 0;
-        s_slot_cnt = 0;
+        csi_timeline_reset(&s_tl_state);
     }
-    int mod = minute_of_day(now);
-    int slot = mod / 5;
-    if (slot < 0) {
-        slot = 0;
-    }
-    if (slot > 287) {
-        slot = 287;
-    }
-    if (slot != s_slot_idx) {
-        if (s_slot_idx >= 0 && s_slot_cnt > 0) {
-            s_tl[s_slot_idx] = (uint8_t)(s_slot_sum / s_slot_cnt);
-        }
-        s_slot_idx = slot;
-        s_slot_sum = 0;
-        s_slot_cnt = 0;
-    }
-    s_slot_sum += (uint32_t)score;
-    s_slot_cnt++;
+    csi_timeline_step(&s_tl_state, minute_of_day(now) / 5, score);
 }
 
 /* ---------- 점수 계산 틱 (200ms) ---------- */
@@ -1329,9 +1464,10 @@ void csi_motion_init(void)
                (rr == ESP_RST_PANIC) ? "PANIC" : (rr == ESP_RST_TASK_WDT) ? "TASK_WDT" : (rr == ESP_RST_INT_WDT) ? "INT_WDT" : "WDT");
         ESP_LOGW(TAG, "CSI 페일세이프 — 직전 재부팅(%d)이 CSI 사용 중 패닉이어서 이번 부팅은 CSI OFF", (int)rr);
     }
-    memset(s_tl, 0, sizeof(s_tl));
+    csi_timeline_reset(&s_tl_state);
     memset(&s_report, 0, sizeof(s_report));
     csi_welcome_reset(&s_home, (timesync_valid()) ? (int64_t)time(NULL) : 0);
+    csi_quiet_reset(&s_quiet); /* v2.0.14: 부팅 초기화 — 조용 타이머 상태 구조체 */
     week_load_from_sd();
     /* v2.0.2: PSRAM 스택 — 내부 SRAM 8,192B 확보.
      *  - csi_task 는 모션·수면 판정, SD 로그(sd_log)·수면 CSV 읽기/쓰기, UDP 유도 패킷, CSI 하드웨어 on/off 만 한다.
@@ -1457,9 +1593,9 @@ void csi_motion_timeline(uint8_t out[288])
     if (out == NULL) {
         return;
     }
-    memcpy(out, s_tl, 288);
-    if (s_slot_idx >= 0 && s_slot_idx < 288 && s_slot_cnt > 0) {
-        out[s_slot_idx] = (uint8_t)(s_slot_sum / s_slot_cnt);
+    memcpy(out, s_tl_state.tl, 288);
+    if (s_tl_state.slot_idx >= 0 && s_tl_state.slot_idx < 288) {
+        out[s_tl_state.slot_idx] = csi_timeline_live(&s_tl_state); /* v2.0.14: 진행 중인 슬롯도 1초 창 최댓값 반영 */
     }
 }
 
@@ -1528,7 +1664,7 @@ bool csi_motion_wake_manual(void)
     s_state = 0; /* csi 태스크가 같은 순간 기상 처리에 다시 들어가지 않게 먼저 깨어 있음으로 */
     s_last_wake_epoch = now;
     finalize_report_at_wake(now, wake_at);
-    s_quiet_since = 0;
+    csi_quiet_reset(&s_quiet);
     memset(&s_wake_run, 0, sizeof(s_wake_run));
     csi_welcome_reset(&s_home, now);
     s_toss_cnt = 0;
