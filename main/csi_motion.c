@@ -199,6 +199,7 @@ static bool s_week_loaded = false;
 static char s_bf_day[12] = "";
 static int s_bf_score_ticks = 0;
 static int s_bf_active_ticks = 0;
+static int64_t s_bf_refresh_at = 0; /* v2.0.17: 오늘 브리핑 없을 때 즉시 재조회 요청 간격 */
 
 static sleep_report_t s_report;
 static sleep_day_t s_week[14];
@@ -1083,7 +1084,14 @@ static void brief_fallback_tick(int64_t now, int score, bool active)
         return;
     }
     if (!briefing_ready_today(today)) {
-        return; /* 오늘 브리핑이 아직 없으면 다음 움직임 틱에 다시 본다 */
+        /* v2.0.17: 5분 폴링을 기다리지 않고 즉시 재조회를 요청한다(대기 없이 요청만, 60초 간격).
+         * 어제 브리핑을 오늘 것처럼 읽지는 않는다. 도착하면 다음 움직임 틱에서 발동한다. */
+        if (now - s_bf_refresh_at >= 60) {
+            s_bf_refresh_at = now;
+            sd_log("BRIEF", "아침 폴백 조건 충족, 오늘(%s) 브리핑 없음 — 즉시 재조회 요청", today);
+            status_client_refresh_now(0);
+        }
+        return;
     }
     snprintf(s_bf_day, sizeof(s_bf_day), "%s", today);
     sd_log("BRIEF", "아침 움직임 폴백 — 수면 판정 없이 오늘(%s) 브리핑 1회 자동 재생 (score=%d, score연속=%d틱, active연속=%d틱)",
