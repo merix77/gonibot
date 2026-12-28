@@ -13,7 +13,11 @@
  *    /api/cfg 에 clk_mode·clk_dx·clk_dy, /api/state display 에 clk_mode·clk_dx·clk_dy·has_dial.
  *  - v2.0.11: 수동 수면 해제(기상 처리) — 기존 POST /api/cfg 에 {"action":"wake"} 로 통합(핸들러 31개 유지).
  *             수면 중이면 csi_motion_wake_manual() 로 즉시 CSV 저장·밝기 복귀·잠꼬대 녹음 정지, 응답에 woke·sleeping 추가.
- *  - max_uri_handlers 32, keep-alive·lru_purge 유지 (v2.0.9 핸들러 31개).
+ *  - v2.0.15: ① POST /api/closing/play — 즉시 Gist 재조회(status_client_refresh_now) 후 오늘자 closing_* 재생(brief_player_play_closing).
+ *             /api/cfg·/api/state 에 closing 은 넣지 않고 마감 분석은 이 전용 경로로만 다룬다(귀가 환영 welcome_* 와 분리).
+ *             ② 외출 침입 알림 — POST /api/alert/test(테스트 발송 큐) · /api/cfg 에 away_mode(auto/on/off)·away_start_min·away_end_min·
+ *             away_cooldown_sec·alert_topic · /api/state 에 away 객체(모드·시간대·전용 토픽·마지막 발송 결과).
+ *  - max_uri_handlers 40 (v2.0.15 핸들러 33개), keep-alive·lru_purge 유지 (v2.0.9 핸들러 31개).
  */
 #include "web_server.h"
 
@@ -47,6 +51,7 @@
 #include "app_config.h"
 #include "analog_clock.h"
 #include "autorot.h"
+#include "away_alert.h"
 #include "brief_player.h"
 #include "csi_motion.h"
 #include "ntfy_rx.h"
@@ -214,6 +219,8 @@ static esp_err_t favicon_get(httpd_req_t *req)
 }
 
 /* ---------- 설정 JSON ---------- */
+static const char *away_mode_str(uint8_t m);
+static int away_mode_parse(const char *s);
 static cJSON *build_cfg_json(void)
 {
     cJSON *o = cJSON_CreateObject();
@@ -242,7 +249,42 @@ static cJSON *build_cfg_json(void)
     cJSON_AddNumberToObject(o, "clk_mode", analog_clock_mode());
     cJSON_AddNumberToObject(o, "clk_dx", analog_clock_dx());
     cJSON_AddNumberToObject(o, "clk_dy", analog_clock_dy());
+    /* v2.0.15 외출 침입 알림 설정 — 모드·시간대·쿨다운·알림 전용 ntfy 토픽 */
+    const away_alert_cfg_t ac = away_alert_get_cfg();
+    cJSON_AddStringToObject(o, "away_mode", away_mode_str(ac.mode));
+    cJSON_AddNumberToObject(o, "away_start_min", ac.start_min);
+    cJSON_AddNumberToObject(o, "away_end_min", ac.end_min);
+    cJSON_AddNumberToObject(o, "away_cooldown_sec", ac.cooldown_sec);
+    {
+        char topic[72] = "";
+        char src[8] = "";
+        away_alert_get_topic_info(topic, sizeof(topic), src, sizeof(src));
+        cJSON_AddStringToObject(o, "alert_topic", topic);
+        cJSON_AddBoolToObject(o, "alert_topic_custom", strcmp(src, "nvs") == 0);
+    }
     return o;
+}
+
+static const char *away_mode_str(uint8_t m)
+{
+    return (m == AWAY_ALERT_MODE_ON) ? "on" : ((m == AWAY_ALERT_MODE_OFF) ? "off" : "auto");
+}
+
+static int away_mode_parse(const char *s)
+{
+    if (s == NULL) {
+        return -1;
+    }
+    if (strcasecmp(s, "on") == 0 || strcmp(s, "1") == 0) {
+        return AWAY_ALERT_MODE_ON;
+    }
+    if (strcasecmp(s, "off") == 0 || strcmp(s, "2") == 0) {
+        return AWAY_ALERT_MODE_OFF;
+    }
+    if (strcasecmp(s, "auto") == 0 || strcmp(s, "0") == 0) {
+        return AWAY_ALERT_MODE_AUTO;
+    }
+    return -1;
 }
 
 static void apply_cfg_json(const cJSON *root)
@@ -319,6 +361,36 @@ static void apply_cfg_json(const cJSON *root)
         if (any) {
             analog_clock_set_date_offset(dx, dy);
         }
+    }
+    /* v2.0.15 외출 침입 알림 설정 (NVS away_mode · away_start · away_end · away_cool · alert_topic) */
+    if ((j = cJSON_GetObjectItemCaseSensitive(root, "away_mode")) != NULL) {
+        if (cJSON_IsString(j) && j->valuestring != NULL) {
+            const int m = away_mode_parse(j->valuestring);
+            if (m >= 0) {
+                away_alert_set_mode((uint8_t)m);
+            }
+        } else if (cJSON_IsNumber(j)) {
+            const int m = away_mode_parse(j->valueint == 1 ? "1" : (j->valueint == 2 ? "2" : "0"));
+            if (m >= 0) {
+                away_alert_set_mode((uint8_t)m);
+            }
+        }
+    }
+    {
+        const cJSON *js = cJSON_GetObjectItemCaseSensitive(root, "away_start_min");
+        const cJSON *je = cJSON_GetObjectItemCaseSensitive(root, "away_end_min");
+        if (cJSON_IsNumber(js) || cJSON_IsNumber(je)) {
+            const away_alert_cfg_t ac = away_alert_get_cfg();
+            const int st = cJSON_IsNumber(js) ? js->valueint : (int)ac.start_min;
+            const int en = cJSON_IsNumber(je) ? je->valueint : (int)ac.end_min;
+            away_alert_set_window(st, en);
+        }
+    }
+    if ((j = cJSON_GetObjectItemCaseSensitive(root, "away_cooldown_sec")) != NULL && cJSON_IsNumber(j)) {
+        away_alert_set_cooldown(j->valueint);
+    }
+    if ((j = cJSON_GetObjectItemCaseSensitive(root, "alert_topic")) != NULL && cJSON_IsString(j) && j->valuestring != NULL) {
+        away_alert_set_topic(j->valuestring);
     }
 }
 
@@ -679,6 +751,28 @@ static esp_err_t api_state_get(httpd_req_t *req)
         cJSON_AddStringToObject(n, "last_title", ns.last_title);
         cJSON_AddStringToObject(n, "last_error", ns.last_error);
         cJSON_AddNumberToObject(n, "last_rx", (double)ns.last_rx_epoch);
+    }
+
+    /* v2.0.15 외출(출근 후 빈 방) 침입 알림 상태 — 모드·시간대·전용 토픽·마지막 발송 결과 */
+    {
+        const away_alert_cfg_t ac = away_alert_get_cfg();
+        away_alert_status_t as;
+        away_alert_get_status(&as);
+        cJSON *aw = cJSON_AddObjectToObject(o, "away");
+        cJSON_AddStringToObject(aw, "mode", away_mode_str(ac.mode));
+        cJSON_AddNumberToObject(aw, "start_min", ac.start_min);
+        cJSON_AddNumberToObject(aw, "end_min", ac.end_min);
+        cJSON_AddNumberToObject(aw, "cooldown_sec", ac.cooldown_sec);
+        cJSON_AddStringToObject(aw, "topic", as.topic);
+        cJSON_AddBoolToObject(aw, "topic_custom", as.topic_custom);
+        cJSON_AddBoolToObject(aw, "empty", as.empty);
+        cJSON_AddBoolToObject(aw, "eligible", as.eligible);
+        cJSON_AddBoolToObject(aw, "last_ok", as.last_ok);
+        cJSON_AddNumberToObject(aw, "last_http", as.last_http);
+        cJSON_AddStringToObject(aw, "last_error", as.last_error);
+        cJSON_AddNumberToObject(aw, "sent_count", as.sent_count);
+        cJSON_AddNumberToObject(aw, "last_sent_epoch", (double)as.last_sent_epoch);
+        cJSON_AddNumberToObject(aw, "last_motion_epoch", (double)as.last_motion_epoch);
     }
 
     /* OTA */
@@ -1397,8 +1491,91 @@ static esp_err_t api_ota_post(httpd_req_t *req)
 
 static esp_err_t api_status_refresh_post(httpd_req_t *req)
 {
-    status_client_refresh_now();
-    return send_ok(req);
+    const bool ok = status_client_refresh_now(3000);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "refreshed", ok);
+    const esp_err_t e = send_json(req, o);
+    cJSON_Delete(o);
+    return e;
+}
+
+/* ---------- v2.0.15 [마감 분석 듣기] · 외출 침입 알림 테스트 ----------
+ *  POST /api/closing/play — 5분 폴링을 기다리지 않고 즉시 Gist 재조회(최대 STATUS_CLOSING_REFRESH_WAIT_MS 9초) 후
+ *  오늘자 closing_date/closing_audio_url 이 있으면 brief_player_play_closing() 으로 팝업 "오늘 마감 분석" + WAV 1회 재생.
+ *  없으면 팝업 "오늘 마감 분석 음성이 아직 없어요." 안내. 귀가 환영(welcome_*) 과 완전히 분리된 경로다.
+ *  스냅샷(~4KB)은 PSRAM(실패 시 내부) — httpd 스택 8192 를 지킨다. */
+static esp_err_t api_closing_play_post(httpd_req_t *req)
+{
+    (void)req;
+    const bool refreshed = status_client_refresh_now(STATUS_CLOSING_REFRESH_WAIT_MS);
+    status_snapshot_t *st = (status_snapshot_t *)heap_caps_calloc(1, sizeof(*st), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (st == NULL) {
+        st = (status_snapshot_t *)calloc(1, sizeof(*st));
+    }
+    char today[12] = "";
+    if (timesync_valid()) {
+        struct tm kt;
+        memset(&kt, 0, sizeof(kt));
+        timesync_kst_tm(&kt);
+        snprintf(today, sizeof(today), "%04d-%02d-%02d", kt.tm_year + 1900, kt.tm_mon + 1, kt.tm_mday);
+    }
+    char date[12] = "";
+    bool ready = false;
+    bool started = false;
+    if (st != NULL) {
+        status_client_get(st);
+        snprintf(date, sizeof(date), "%s", st->closing_date);
+        ready = st->valid && today[0] != '\0' && strcmp(st->closing_date, today) == 0 && st->closing_audio_url[0] != '\0';
+        if (ready) {
+            started = brief_player_play_closing(st->closing_audio_url, st->closing_text);
+        } else {
+            char body[128];
+            if (!st->valid || today[0] == '\0') {
+                snprintf(body, sizeof(body), "상태를 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.");
+            } else if (st->closing_date[0] != '\0' && strcmp(st->closing_date, today) != 0) {
+                snprintf(body, sizeof(body), "오늘 마감 분석 음성이 아직 없어요. (최근: %s)", st->closing_date);
+            } else {
+                snprintf(body, sizeof(body), "오늘 마감 분석 음성이 아직 없어요.");
+            }
+            ui_show_popup("오늘 마감 분석", body, 8000);
+        }
+        sd_log("CLOSING", "웹 [마감 분석 듣기] — Gist 즉시 갱신 %s · %s (date=%s, valid=%d)", refreshed ? "OK" : "실패/타임아웃",
+               ready ? (started ? "오늘 마감 분석 재생 요청" : "재생 요청 실패") : "오늘 마감 분석 음성 없음", date[0] ? date : "없음",
+               st->valid ? 1 : 0);
+        heap_caps_free(st);
+    } else {
+        ui_show_popup("오늘 마감 분석", "메모리가 부족해 상태를 읽지 못했어요.", 8000);
+        sd_log("CLOSING", "FAIL 웹 [마감 분석 듣기] — 스냅샷 할당 실패");
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "ready", ready);
+    cJSON_AddStringToObject(o, "date", date);
+    cJSON_AddBoolToObject(o, "refreshed", refreshed);
+    cJSON_AddStringToObject(o, "today", today);
+    const esp_err_t e = send_json(req, o);
+    cJSON_Delete(o);
+    return e;
+}
+
+/* POST /api/alert/test — 테스트 알림을 전용 태스크 큐에 넣는다 (HTTPS 는 httpd 가 아니라 전용 태스크가 한다) */
+static esp_err_t api_alert_test_post(httpd_req_t *req)
+{
+    (void)req;
+    const bool queued = away_alert_send_test();
+    char topic[72] = "";
+    away_alert_get_topic(topic, sizeof(topic));
+    sd_log("ALERT", "웹 [테스트 알림 보내기] 요청 (%s, topic=%s)", queued ? "큐" : "실패", topic[0] ? topic : "없음");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", queued);
+    cJSON_AddStringToObject(o, "topic", topic);
+    if (!queued) {
+        cJSON_AddStringToObject(o, "error", "queue unavailable");
+    }
+    const esp_err_t e = send_json(req, o);
+    cJSON_Delete(o);
+    return e;
 }
 
 /* ---------- 서버 시작 ---------- */
@@ -1406,7 +1583,7 @@ static esp_err_t api_status_refresh_post(httpd_req_t *req)
 
 static void web_httpd_tune(httpd_config_t *cfg)
 {
-    cfg->max_uri_handlers = 32; /* v2.0.9 실제 핸들러 31개 (v2.0.7 잠꼬대 3개 + v2.0.9 시계 다이얼 2개 · 백색소음 3개 제거 · v2.0.11 수면 해제는 /api/cfg action 통합) */
+    cfg->max_uri_handlers = 40; /* v2.0.15 실제 핸들러 33개 (v2.0.9 31개 + [마감 분석 듣기] /api/closing/play + 외출 침입 알림 /api/alert/test) */
     cfg->stack_size = 8192;
     cfg->max_open_sockets = WEB_HTTPD_MAX_OPEN_SOCKETS;
     cfg->lru_purge_enable = true;
@@ -1438,6 +1615,8 @@ void web_server_start(void)
         {.uri = "/api/cfg", .method = HTTP_POST, .handler = api_cfg_post},
         {.uri = "/api/briefing/play", .method = HTTP_POST, .handler = api_briefing_play_post},
         {.uri = "/api/welcome/test", .method = HTTP_POST, .handler = api_welcome_test_post},
+        {.uri = "/api/closing/play", .method = HTTP_POST, .handler = api_closing_play_post},
+        {.uri = "/api/alert/test", .method = HTTP_POST, .handler = api_alert_test_post},
         {.uri = "/api/sleep_rec/list", .method = HTTP_GET, .handler = api_sleep_rec_list_get},
         {.uri = "/api/sleep_rec/file", .method = HTTP_GET, .handler = api_sleep_rec_file_get},
         {.uri = "/api/sleep_rec/delete", .method = HTTP_POST, .handler = api_sleep_rec_delete_post},

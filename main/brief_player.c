@@ -430,6 +430,14 @@ typedef struct {
 static bool s_welcome_pending = false;
 static welcome_job_t s_welcome;
 
+/* v2.0.15: 마감 분석 듣기 전용 작업 — 웹 [마감 분석 듣기] 버튼에서만 들어온다(귀가 환영과 완전 분리).
+ *  팝업 "오늘 마감 분석" + closing_audio_url WAV 1회 재생(딩동 없음) · PSRAM 2.5MB 버퍼는 재생 후 해제. */
+typedef struct {
+    char url[STATUS_URL_MAX];
+} closing_job_t;
+static bool s_closing_pending = false;
+static closing_job_t s_closing;
+
 static bool s_wake_armed = false;
 static char s_wake_day[12] = "";
 static int64_t s_wake_arm_ms = 0;
@@ -1016,6 +1024,42 @@ static void do_welcome_job(const welcome_job_t *job)
     }
 }
 
+/* ---------- v2.0.15 마감 분석 듣기 전용 작업 ----------
+ * 딩동 없이 closing_audio_url WAV 1회 재생(브리핑·귀가 환영과 같은 2.5MB PSRAM 버퍼에 받아 재생 후 해제).
+ * 재생 경로는 귀가 환영(welcome_*)과 완전히 분리되어 있고 같은 오디오 태스크·반이중 버스 게이트를 공유한다. */
+static void do_closing_job(const closing_job_t *job)
+{
+    if (s_abort) {
+        return;
+    }
+    if (job->url[0] == '\0') {
+        sd_log("CLOSING", "FAIL 마감 분석 오디오 주소 없음");
+        return;
+    }
+    const int64_t t0 = esp_timer_get_time() / 1000;
+    sd_log("CLOSING", "다운로드 url=%.90s", job->url);
+    size_t len = 0;
+    uint8_t *wav = http_download_wav(job->url, &len);
+    if (wav == NULL) {
+        sd_log("CLOSING", "FAIL WAV 받기 실패");
+        return;
+    }
+    sd_log("CLOSING", "WAV 수신 %uKB → 재생", (unsigned)(len / 1024));
+    wav_res_t st = WAV_ERR;
+    if (!s_abort) {
+        st = play_wav_memory(wav, len);
+    }
+    heap_caps_free(wav);
+    const int ms = (int)((esp_timer_get_time() / 1000) - t0);
+    if (st == WAV_OK) {
+        sd_log("CLOSING", "OK %dms", ms);
+    } else if (st == WAV_ABORT || s_abort) {
+        sd_log("CLOSING", "ABORT 재생 중단 %dms", ms);
+    } else {
+        sd_log("CLOSING", "FAIL 재생 실패 %dms", ms);
+    }
+}
+
 /* ---------- 기상 브리핑 대기 ---------- */
 static void poll_wake_armed(void)
 {
@@ -1124,6 +1168,20 @@ static bool take_welcome(welcome_job_t *out)
     return w;
 }
 
+/* v2.0.15: 마감 분석 듣기 작업 꺼내기 */
+static bool take_closing(closing_job_t *out)
+{
+    xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100));
+    const bool c = s_closing_pending;
+    if (c) {
+        *out = s_closing;
+        memset(&s_closing, 0, sizeof(s_closing));
+        s_closing_pending = false;
+    }
+    xSemaphoreGive(s_mtx);
+    return c;
+}
+
 static void clear_pending_all(void)
 {
     xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200));
@@ -1135,6 +1193,7 @@ static void clear_pending_all(void)
     s_alert_pending = false;
     s_brief_pending = false;
     s_welcome_pending = false;
+    s_closing_pending = false;
     s_wake_armed = false;
     xSemaphoreGive(s_mtx);
 }
@@ -1205,6 +1264,19 @@ static void audio_task(void *arg)
             s_state = BP_BRIEF; /* 재생 중 중단·표시는 브리핑과 같은 경로를 쓴다 */
             audio_bus_take();
             do_welcome_job(&wj);
+            audio_bus_give();
+            s_busy = false;
+            update_idle_state();
+            continue;
+        }
+
+        /* 2.6순위: 마감 분석 듣기 (v2.0.15 — 웹 버튼 전용, 딩동 없이 closing WAV 1회) */
+        closing_job_t cj;
+        if (take_closing(&cj)) {
+            s_busy = true;
+            s_state = BP_BRIEF; /* 재생 중 중단·표시는 브리핑과 같은 경로를 쓴다 */
+            audio_bus_take();
+            do_closing_job(&cj);
             audio_bus_give();
             s_busy = false;
             update_idle_state();
@@ -1301,6 +1373,35 @@ bool brief_player_play_welcome(const char *url)
     s_welcome_pending = true;
     s_abort = false;
     xSemaphoreGive(s_mtx);
+    notify_task();
+    return true;
+}
+
+/* v2.0.15: 마감 분석 듣기 전용 — 팝업 "오늘 마감 분석" + closing WAV 1회 재생.
+ *  귀가 환영(welcome_*)과 완전히 분리된 경로다. url 이 비면 팝업 안내만 띄우고 false. */
+bool brief_player_play_closing(const char *url, const char *text)
+{
+    if (url == NULL || url[0] == '\0' ||
+        (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)) {
+        ui_show_popup("오늘 마감 분석", "오늘 마감 분석 음성이 아직 없어요.", 8000);
+        sd_log("CLOSING", "오늘 마감 분석 음성 없음 — 팝업 안내");
+        return false;
+    }
+    if (s_mtx == NULL) {
+        return false;
+    }
+    if (text != NULL && text[0] != '\0') {
+        ui_show_popup("오늘 마감 분석", text, CLOSING_POPUP_MS);
+    } else {
+        ui_show_popup("오늘 마감 분석", "오늘 마감 분석 음성을 재생합니다.", CLOSING_POPUP_MS);
+    }
+    xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200));
+    memset(&s_closing, 0, sizeof(s_closing));
+    snprintf(s_closing.url, sizeof(s_closing.url), "%s", url);
+    s_closing_pending = true;
+    s_abort = false;
+    xSemaphoreGive(s_mtx);
+    sd_log("CLOSING", "마감 분석 재생 요청 — 팝업 30초 + WAV 1회");
     notify_task();
     return true;
 }

@@ -48,7 +48,7 @@
       <h1>고니봇 펌웨어 USB 설치</h1>
       <div class="sub">Waveshare ESP32-S3-Touch-AMOLED-2.16 · 480×480 AMOLED</div>
     </div>
-    <div class="tag" id="ver">v2.0.14</div>
+    <div class="tag" id="ver">v2.0.15</div>
   </header>
 
   <div class="card">
@@ -57,6 +57,17 @@
       <li><b>데이터 전송이 되는 USB-C 케이블</b> (충전 전용 케이블은 안 됩니다)</li>
       <li><b>크롬 또는 엣지</b> 브라우저 (PC·노트북). 사파리·파이어폭스는 지원하지 않습니다.</li>
       <li>고니봇 보드를 켜 둔 상태로 PC에 연결</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>v2.0.15 — [마감 분석 듣기] 전용 버튼·즉시 Gist 재조회 · 출근 후 빈 방 침입 ntfy 알림 · 아침 움직임 브리핑 폴백 · s_empty 수정 확인</h2>
+    <ul>
+      <li><b>[마감 분석 듣기] 전용 버튼 + 즉시 Gist 재조회</b>(<code>status_client.c/.h</code> · <code>brief_player.c/.h</code> · <code>web_server.c</code> · <code>web/index.html</code>): 상태 Gist 에 <code>closing_date</code>·<code>closing_text</code>(최대 1,280B)·<code>closing_audio_url</code> 선택 필드를 추가하고 <code>BODY_MAX</code> 를 8192 → <b>16384</b> 로 넓혔습니다. <code>status_client_refresh_now(timeout_ms)</code> 는 5분 폴링을 기다리지 않고 즉시 Gist 를 다시 받아 옵니다(요청 번호 <code>s_refresh_req</code>/<code>s_fetch_req</code>/<code>s_refresh_done</code> — 이미 fetch 중이던 동작은 요청 전 번호라 한 번 더 새로 받음). <code>POST /api/closing/play</code> 가 즉시 갱신 후 오늘자 <code>closing_*</code> 이 있으면 <code>brief_player_play_closing()</code> 으로 팝업 <b>"오늘 마감 분석"</b> + WAV 1회 재생(딩동 없음), 없으면 팝업 <b>"오늘 마감 분석 음성이 아직 없어요."</b> 안내. 웹에 <code>[마감 분석 듣기]</code> 버튼을 <code>[귀가 안내 듣기]</code> 와 별도 줄로 추가했습니다 — 귀가 환영(<code>welcome_*</code>)과 완전 분리.</li>
+      <li><b>출근 후 빈 방 침입 알림 — ntfy 폰 푸시</b>(<code>away_alert.c/.h</code> 신규 · <code>csi_motion.c</code> · <code>web_server.c</code> · <code>web/index.html</code>): 명령 수신 토픽(<code>ntfy_topic</code>)과 분리된 <b>알림 전용 토픽</b>(<code>ntfy_topic</code> 에서 자동 파생 → <code>gonibot-alert-hp49c8dsxmdw</code>, NVS <code>alert_topic</code> 으로 직접 지정 가능 · 자기 토픽이면 발송 안 함)으로 보냅니다. 30분 무움직임 = 빈 방 확정 뒤 <b>확실한 움직임</b>(<code>score &gt;= 45</code> 또는 <code>active</code> 연속 3틱 ≈ 0.6초)일 때만 전용 태스크가 <code>https://ntfy.sh/</code> JSON publish(<code>title</code> "고니봇 방 움직임 감지", <code>message</code> "HH:MM 빈 방에서 움직임이 감지됐습니다 (점수 N)", <code>priority 4</code>)로 POST · <b>10분 쿨다운</b> · <code>sd_log("ALERT", …)</code>. 모드 <code>auto</code>(기본 08:30~19:59 KST) / <code>on</code> / <code>off</code>, 시간대·쿨다운 NVS 저장(키 없으면 기본값). 웹 <b>외출 침입 알림</b> 카드(모드 버튼 · 시간대 · 토픽 복사/수정 · 테스트 알림 <code>POST /api/alert/test</code> · 상태).</li>
+      <li><b>아침 움직임 브리핑 폴백</b>(<code>csi_motion.c</code> · <code>app_config.h</code>): 기존 수면→기상 판정 브리핑은 그대로 두고, KST <b>06:00~11:59</b> 에 오늘 브리핑이 아직 재생되지 않았고(<code>briefing_date == today</code> · <code>briefing_audio_url</code> 존재) <code>score &gt;= 45</code> 2틱 연속 또는 <code>active</code> 3틱 연속 움직임이면 <code>brief_player_wake_briefing()</code> 을 1회 호출. <b>00:00~05:59 수면 시간대에는 절대 재생하지 않습니다.</b></li>
+      <li><b>csi_motion.c s_empty 조기 해제 버그</b>: v2.0.13 <code>csi_welcome_step()</code> 에서 이미 수정되어 있음을 확인(추가 수정 없음 — 민감도 저장값은 건드리지 않으며 웹 슬라이더 <b>55</b> 설정 권장).</li>
+      <li><b>검증</b>: <code>check.sh</code> 22소스 경고 0 + <code>v215_test.py</code> 신규(C 단위 시뮬레이션 — 빈 방 30분 확정 · score 45/active 3틱 발송 · 약한 움직임 무발송 · 10분 쿨다운 · 모드·시간 경계 · 토픽 파생/자기 토픽 금지 · closing_* 파싱 · BODY_MAX 16384 · 라우팅 핸들러 33개 ≤ 40 · gzip 일치 · esprima) + v2.0.14 회귀 경로 유지 확인.</li>
     </ul>
   </div>
 
@@ -635,7 +646,7 @@
   </div>
 
   <div class="kbd" style="text-align:center">
-    고니봇 펌웨어 v2.0.14 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
+    고니봇 펌웨어 v2.0.15 · 빌드는 GitHub Actions에서 자동으로 만들어집니다.
   </div>
 </div>
 

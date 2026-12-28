@@ -40,6 +40,7 @@
 #include "nvs.h"
 
 #include "app_config.h"
+#include "away_alert.h"
 #include "brief_player.h"
 #include "sd_store.h"
 #include "sleep_rec.h"
@@ -194,6 +195,10 @@ static csi_home_state_t s_home;
 static int64_t s_boost_until = 0;
 static int64_t s_last_wake_epoch = 0;
 static bool s_week_loaded = false;
+/* v2.0.15: 아침 움직임 브리핑 폴백 상태 — 하루 1회만 발동 */
+static char s_bf_day[12] = "";
+static int s_bf_score_ticks = 0;
+static int s_bf_active_ticks = 0;
 
 static sleep_report_t s_report;
 static sleep_day_t s_week[14];
@@ -866,6 +871,9 @@ static void finalize_report_at_wake(int64_t now, int64_t wake_epoch)
            r.toss_cnt, r.awake_cnt, r.p_time, r.p_toss, r.p_awake, r.p_reg, saved ? "저장" : "SD없음");
 
     s_state = 0;
+    away_alert_reset(now); /* v2.0.15: 기상 — 빈 방·후보 초기화 */
+    s_bf_score_ticks = 0;
+    s_bf_active_ticks = 0;
     if (s_lamp_on) {
         s_lamp_on = false;
         ui_sleep_motion_lamp(false);
@@ -914,6 +922,9 @@ static void enter_sleep(int64_t now, int64_t quiet_since)
     s_state = 1;
     s_sleep_start = quiet_since;
     csi_quiet_reset(&s_quiet); /* v2.0.14: 수면 진입 — 조용 타이머 상태 구조체 초기화 */
+    away_alert_reset(now);     /* v2.0.15: 수면 중에는 외출 침입 감시·아침 폴백 카운터를 초기화 */
+    s_bf_score_ticks = 0;
+    s_bf_active_ticks = 0;
     s_toss_cnt = 0;
     s_last_toss = 0;
     s_awake_cnt = 0;
@@ -1014,6 +1025,74 @@ bool csi_motion_welcome_test(void)
     return welcome_present(now, 0, false);
 }
 
+/* v2.0.15: 오늘(KST) 아침 브리핑이 상태 Gist 에 올라와 있는지 (스냅샷은 PSRAM 에 잡고 즉시 해제) */
+static bool briefing_ready_today(const char *today)
+{
+    if (today == NULL || today[0] == '\0') {
+        return false;
+    }
+    status_snapshot_t *st = (status_snapshot_t *)heap_caps_malloc(sizeof(*st), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (st == NULL) {
+        st = (status_snapshot_t *)heap_caps_malloc(sizeof(*st), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (st == NULL) {
+        return false;
+    }
+    bool ready = false;
+    status_client_get(st);
+    if (st->valid && strcmp(st->briefing_date, today) == 0 && st->briefing_audio_url[0] != '\0') {
+        ready = true;
+    }
+    heap_caps_free(st);
+    return ready;
+}
+
+/* v2.0.15: 수면 판정 없이도 아침(06:00~11:59 KST) 확실한 움직임이면 오늘 브리핑 1회 자동 재생 (폴백).
+ *  - 기존 수면 → 기상 판정 브리핑(finalize_report_at_wake → brief_player_wake_briefing)은 그대로 유지한다.
+ *  - 이 함수는 잠들었다 깼다는 판정을 못 탄 아침에만 울린다: score >= BRIEF_FALLBACK_SCORE(45) 가
+ *    BRIEF_FALLBACK_SCORE_TICKS(2)틱 연속 또는 active 가 BRIEF_FALLBACK_ACTIVE_TICKS(3)틱 연속일 때.
+ *  - 오늘(briefing_date == today) 브리핑 오디오가 Gist 에 있고, 오늘 아직 재생하지 않았을 때만 1회 발동.
+ *  - 00:00~05:59 수면 시간대에는 호출 자체를 하지 않는다(호출측 h 범위 검사). */
+static void brief_fallback_tick(int64_t now, int score, bool active)
+{
+    if ((s_opt & V2OPT_BRIEF_WAKE) == 0) {
+        s_bf_score_ticks = 0;
+        s_bf_active_ticks = 0;
+        return;
+    }
+    char today[12];
+    fmt_date(now, today);
+    if (strcmp(s_bf_day, today) == 0) {
+        return; /* 오늘 이미 폴백 발동 (당일 재생 완료 플래그와 별개의 중복 방지) */
+    }
+    if (brief_player_brief_played_today()) {
+        snprintf(s_bf_day, sizeof(s_bf_day), "%s", today); /* 기상 경로에서 이미 재생됨 */
+        return;
+    }
+    if (score >= BRIEF_FALLBACK_SCORE) {
+        s_bf_score_ticks++;
+    } else {
+        s_bf_score_ticks = 0;
+    }
+    if (active) {
+        s_bf_active_ticks++;
+    } else {
+        s_bf_active_ticks = 0;
+    }
+    if (s_bf_score_ticks < BRIEF_FALLBACK_SCORE_TICKS && s_bf_active_ticks < BRIEF_FALLBACK_ACTIVE_TICKS) {
+        return;
+    }
+    if (!briefing_ready_today(today)) {
+        return; /* 오늘 브리핑이 아직 없으면 다음 움직임 틱에 다시 본다 */
+    }
+    snprintf(s_bf_day, sizeof(s_bf_day), "%s", today);
+    sd_log("BRIEF", "아침 움직임 폴백 — 수면 판정 없이 오늘(%s) 브리핑 1회 자동 재생 (score=%d, score연속=%d틱, active연속=%d틱)",
+           today, score, s_bf_score_ticks, s_bf_active_ticks);
+    s_bf_score_ticks = 0;
+    s_bf_active_ticks = 0;
+    brief_player_wake_briefing();
+}
+
 static void sleep_engine_tick(int64_t now, int score)
 {
     if (!timesync_valid()) {
@@ -1063,6 +1142,15 @@ static void sleep_engine_tick(int64_t now, int score)
             s_boost_until = now + WAKE_BOOST_MS / 1000 + 2;
             ui_wake_boost_pulse(WAKE_BOOST_MS);
             sd_log("CSI", "큰 움직임 피크 score=%d → 화면 5초 30%% 부스트", score);
+        }
+        /* v2.0.15: 외출(출근 후 빈 방) 침입 알림 — 빈 방 30분 무움직임 뒤 확실한 움직임이면 ntfy 폰 푸시 */
+        away_alert_tick(now, score, active);
+        /* v2.0.15: 아침 움직임 브리핑 폴백 — 06:00~11:59 KST 에서만. 00:00~05:59 수면 시간대에는 절대 재생 안 함 */
+        if (h >= BRIEF_FALLBACK_START_HOUR && h < BRIEF_FALLBACK_END_HOUR) {
+            brief_fallback_tick(now, score, active);
+        } else {
+            s_bf_score_ticks = 0;
+            s_bf_active_ticks = 0;
         }
         return;
     }
@@ -1468,6 +1556,7 @@ void csi_motion_init(void)
     memset(&s_report, 0, sizeof(s_report));
     csi_welcome_reset(&s_home, (timesync_valid()) ? (int64_t)time(NULL) : 0);
     csi_quiet_reset(&s_quiet); /* v2.0.14: 부팅 초기화 — 조용 타이머 상태 구조체 */
+    away_alert_reset((timesync_valid()) ? (int64_t)time(NULL) : 0); /* v2.0.15: 외출 침입 알림 빈 방·후보 초기화 */
     week_load_from_sd();
     /* v2.0.2: PSRAM 스택 — 내부 SRAM 8,192B 확보.
      *  - csi_task 는 모션·수면 판정, SD 로그(sd_log)·수면 CSV 읽기/쓰기, UDP 유도 패킷, CSI 하드웨어 on/off 만 한다.
@@ -1667,6 +1756,7 @@ bool csi_motion_wake_manual(void)
     csi_quiet_reset(&s_quiet);
     memset(&s_wake_run, 0, sizeof(s_wake_run));
     csi_welcome_reset(&s_home, now);
+    away_alert_reset(now); /* v2.0.15 */
     s_toss_cnt = 0;
     s_awake_cnt = 0;
     memset(s_awake_times, 0, sizeof(s_awake_times));

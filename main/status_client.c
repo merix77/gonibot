@@ -12,6 +12,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -29,7 +30,7 @@ static const char *TAG = "status";
 #define FAST_RETRIES        3
 #define WAIT_WIFI_MS        1000
 #define WAIT_STEP_MS        500
-#define BODY_MAX            8192 /* v2.0.11: welcome_text(1,280B)·브리핑 텍스트·긴 JSON 여유 — 4096 → 8192 (PSRAM 버퍼 s_fbuf) */
+#define BODY_MAX            16384 /* v2.0.15: briefing_text + welcome_text + closing_text(각 1,280B) 동시 수용 — 8192 → 16384 (PSRAM 버퍼 s_fbuf) */
 
 static status_snapshot_t s_snap;
 static SemaphoreHandle_t s_mtx = NULL;
@@ -37,6 +38,11 @@ static TaskHandle_t s_task = NULL;
 static char s_url[STATUS_URL_MAX];
 static char s_ntfy_override[NTFY_TOPIC_BUF];
 static bool s_started = false;
+/* v2.0.15: 즉시 재조회(status_client_refresh_now) 요청 번호 — 요청자가 요청 후의 새 fetch 완료를 기다린다 */
+static volatile uint32_t s_refresh_req = 0;
+static volatile uint32_t s_refresh_done = 0;
+static volatile bool s_refresh_last_ok = false;
+static uint32_t s_fetch_req = 0;
 
 /* 요청 버퍼(스냅샷 + 본문)는 PSRAM 힙에 — status 태스크 스택을 지킨다 */
 typedef struct {
@@ -335,9 +341,32 @@ void status_client_request_refresh(void)
     }
 }
 
-void status_client_refresh_now(void)
+/* v2.0.15: 즉시 Gist 재조회 — 5분 폴링을 기다리지 않고 새로 받아 온다.
+ *  - 요청 번호를 올리고 status 태스크를 깨운다. status 태스크는 fetch 시작 시 그 번호를
+ *    s_fetch_req 에 담고, 성공/실패로 fetch 가 끝나면 s_refresh_done 을 그 번호로 올린다.
+ *  - 이미 fetch 중이던 동작은 요청 전 번호라 완료 조건을 채우지 못하고, 대기 중인 notify 때문에
+ *    끝난 직후 한 번 더 새로 받는다(항상 요청 시점 이후의 데이터).
+ *  - 호출자(httpd)는 큰 버퍼를 잡지 않고 50ms 씩만 잠들며 최대 timeout_ms 를 기다린다.
+ *    뮤텍스는 쥐지 않는다(status_client_get 은 별도).
+ *  - 반환: 요청 이후 fetch 가 성공적으로 끝났으면 true, 실패·타임아웃·미시작이면 false. */
+bool status_client_refresh_now(uint32_t timeout_ms)
 {
-    status_client_request_refresh();
+    if (s_task == NULL) {
+        return false;
+    }
+    const uint32_t my = s_refresh_req + 1;
+    s_refresh_req = my;
+    xTaskNotifyGive(s_task);
+    const int64_t t0 = esp_timer_get_time() / 1000;
+    while (true) {
+        if ((int32_t)(s_refresh_done - my) >= 0) {
+            return s_refresh_last_ok;
+        }
+        if ((esp_timer_get_time() / 1000 - t0) >= (int64_t)timeout_ms) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
 }
 
 static bool parse_status_json(const char *body, status_snapshot_t *tmp)
@@ -433,6 +462,21 @@ static bool parse_status_json(const char *body, status_snapshot_t *tmp)
         copy_utf8(tmp->welcome_audio_url, sizeof(tmp->welcome_audio_url), jwa->valuestring);
     }
 
+    /* v2.0.15: 마감 분석 듣기 선택 필드 — 없으면 빈 문자열로 남는다 (웹 [마감 분석 듣기] 전용) */
+    const cJSON *jcd = cJSON_GetObjectItemCaseSensitive(root, "closing_date");
+    if (cJSON_IsString(jcd) && jcd->valuestring != NULL && date_yyyy_mm_dd_ok(jcd->valuestring)) {
+        copy_utf8(tmp->closing_date, sizeof(tmp->closing_date), jcd->valuestring);
+    }
+    const cJSON *jct = cJSON_GetObjectItemCaseSensitive(root, "closing_text");
+    if (cJSON_IsString(jct) && jct->valuestring != NULL) {
+        copy_utf8(tmp->closing_text, sizeof(tmp->closing_text), jct->valuestring);
+    }
+    const cJSON *jca = cJSON_GetObjectItemCaseSensitive(root, "closing_audio_url");
+    if (cJSON_IsString(jca) && jca->valuestring != NULL &&
+        (strncmp(jca->valuestring, "https://", 8) == 0 || strncmp(jca->valuestring, "http://", 7) == 0)) {
+        copy_utf8(tmp->closing_audio_url, sizeof(tmp->closing_audio_url), jca->valuestring);
+    }
+
     const cJSON *jnt = cJSON_GetObjectItemCaseSensitive(root, "ntfy_topic");
     if (cJSON_IsString(jnt) && jnt->valuestring != NULL) {
         char norm[NTFY_TOPIC_BUF];
@@ -468,6 +512,7 @@ static bool fetch_once(void)
 {
     char url[STATUS_URL_MAX];
     status_client_get_url(url, sizeof(url));
+    s_fetch_req = s_refresh_req; /* v2.0.15: 이번 fetch 가 충족할 즉시 재조회 요청 번호 */
 
     if (s_mtx != NULL && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
         s_snap.fetching = true;
@@ -555,10 +600,16 @@ static bool fetch_once(void)
         s_snap.error[0] = '\0';
         xSemaphoreGive(s_mtx);
     }
-    ESP_LOGI(TAG, "상태 갱신: 미입력 %d개, 납품 %d건, 브리핑 date=%.10s url=%s, 귀가 date=%.10s text=%s url=%s", tmp->missing_total,
-             tmp->delivery_total, tmp->briefing_date[0] ? tmp->briefing_date : "-",
+    ESP_LOGI(TAG, "상태 갱신: 미입력 %d개, 납품 %d건, 브리핑 date=%.10s url=%s, 귀가 date=%.10s text=%s url=%s, 마감 date=%.10s text=%s url=%s",
+             tmp->missing_total, tmp->delivery_total, tmp->briefing_date[0] ? tmp->briefing_date : "-",
              tmp->briefing_audio_url[0] ? "있음" : "없음", tmp->welcome_date[0] ? tmp->welcome_date : "-",
-             tmp->welcome_text[0] ? "있음" : "없음", tmp->welcome_audio_url[0] ? "있음" : "없음");
+             tmp->welcome_text[0] ? "있음" : "없음", tmp->welcome_audio_url[0] ? "있음" : "없음",
+             tmp->closing_date[0] ? tmp->closing_date : "-", tmp->closing_text[0] ? "있음" : "없음",
+             tmp->closing_audio_url[0] ? "있음" : "없음");
+    s_refresh_last_ok = true;
+    if ((int32_t)(s_fetch_req - s_refresh_done) > 0) {
+        s_refresh_done = s_fetch_req;
+    }
     return true;
 
 done:
@@ -570,6 +621,10 @@ done:
         xSemaphoreGive(s_mtx);
     }
     ESP_LOGW(TAG, "상태 요청 실패: %s", errmsg);
+    s_refresh_last_ok = false;
+    if ((int32_t)(s_fetch_req - s_refresh_done) > 0) {
+        s_refresh_done = s_fetch_req;
+    }
     return false;
 }
 

@@ -52,6 +52,11 @@ void brief_player_play_boot_ding(void);
 /* v2.0.6: 귀가 환영 안내 — 딩동 1회 후 welcome_audio_url WAV 1회 재생 (url이 비면 딩동만) */
 bool brief_player_play_welcome(const char *url);
 
+/* v2.0.15: 마감 분석 듣기 전용 — 웹 [마감 분석 듣기] 버튼에서 호출. 귀가 환영(welcome_*)과 완전 분리.
+ *  - url 있음: 팝업 "오늘 마감 분석" + text(최대 1280B) 표시 후 closing WAV 1회 재생(딩동 없음). true 반환.
+ *  - url 없음: 팝업 "오늘 마감 분석 음성이 아직 없어요." 안내 후 false 반환. */
+bool brief_player_play_closing(const char *url, const char *text);
+
 /* ---------- 아침 브리핑 ---------- */
 void brief_player_play_briefing_manual(void); /* 지금 바로 최신 브리핑 재생 */
 void brief_player_wake_briefing(void);        /* 기상 감지 → 오늘 날짜 브리핑이면 1회 자동 낭독 대기 */

@@ -22,16 +22,22 @@
  *   "welcome_date": "2026-12-25",           (v2.0.6 — 오늘 날짜 귀가 환영일 때만 재생)
  *   "welcome_text": "다녀오셨군요 ...",       (v2.0.6 — 마감 안내·매출 분석·내일 예상 날씨 팝업 본문)
  *   "welcome_audio_url": "https://.../welcome.wav" (v2.0.6 — 여성 음성 귀가 안내 WAV)
+ *   "closing_date": "2026-12-28",           (v2.0.15 — 오늘 날짜 마감 분석일 때만 웹 [마감 분석 듣기] 재생)
+ *   "closing_text": "오늘 마감은 ...",        (v2.0.15 — 마감 분석 팝업 본문, 최대 1280B)
+ *   "closing_audio_url": "https://.../closing.wav" (v2.0.15 — 마감 분석 전용 WAV — welcome_* 와 완전 분리)
  * }
  *
  * v2.0.0: archive_store 의존 제거, 시세(gonibot-prices.json) 폴링 제거(AI가 없어졌다).
  * v2.0.6: welcome_date·welcome_text·welcome_audio_url 선택 필드 추가(없으면 빈 문자열).
+ * v2.0.15: closing_date·closing_text·closing_audio_url 선택 필드 추가(없으면 빈 문자열) · BODY_MAX 16384 ·
+ *          status_client_refresh_now(timeout_ms) — 5분 폴링을 기다리지 않고 즉시 Gist 재조회(완료 대기·타임아웃).
  */
 
 #define STATUS_URL_MAX      200
 #define STATUS_MAX_MISSING  6
 #define STATUS_MAX_DELIVERY 4
 #define STATUS_WELCOME_TEXT_MAX 1280 /* v2.0.6: welcome_text (UTF-8, 한글 약 426자) */
+#define STATUS_CLOSING_TEXT_MAX 1280 /* v2.0.15: closing_text (UTF-8, 한글 약 426자) */
 
 typedef struct {
     char date[12];
@@ -63,11 +69,16 @@ typedef struct {
     char welcome_date[12];
     char welcome_text[STATUS_WELCOME_TEXT_MAX];
     char welcome_audio_url[STATUS_URL_MAX];
+    /* v2.0.15: 마감 분석 듣기 전용 — 웹 [마감 분석 듣기] 버튼에서만 사용(귀가 환영과 완전 분리) */
+    char closing_date[12];
+    char closing_text[STATUS_CLOSING_TEXT_MAX];
+    char closing_audio_url[STATUS_URL_MAX];
 } status_snapshot_t;
 
 void status_client_start(void);
 void status_client_request_refresh(void);
-void status_client_refresh_now(void);
+/* v2.0.15: 즉시 Gist 재조회 — 완료(성공/실패)까지 최대 timeout_ms 대기. 성공하면 true. */
+bool status_client_refresh_now(uint32_t timeout_ms);
 void status_client_get(status_snapshot_t *out);
 
 const char *status_client_default_url(void);

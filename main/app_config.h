@@ -1,7 +1,16 @@
 #pragma once
 
 /*
- * 고니봇 v2.0.14 — 내 방 전용 클린 리빌드 (아날로그 36mm 스윕 시계 모드 + 우상 배터리 · SD 별)
+ * 고니봇 v2.0.15 — 통합 빌드 (마감 분석 듣기 전용 버튼 · 외출 빈 방 침입 알림 · 아침 움직임 브리핑 폴백)
+ *  - v2.0.15: ① [마감 분석 듣기] 전용 버튼 + 즉시 Gist 재조회 — status_client closing_date·closing_text·closing_audio_url
+ *              선택 필드(BODY_MAX 8192 → 16384 · status_client_refresh_now(timeout_ms)), brief_player_play_closing()
+ *              (팝업 "오늘 마감 분석" + closing_audio_url WAV 1회 — 귀가 환영 welcome_* 와 완전 분리), POST /api/closing/play.
+ *              ② 출근 후 빈 방 침입 알림(away_alert.c) — 30분 무움직임 빈 방 확정 뒤 확실한 움직임(score >= 45 또는 active 연속 3틱)
+ *              → 전용 태스크가 ntfy JSON publish 로 폰 푸시(명령 수신 토픽과 분리된 알림 전용 토픽 — ntfy_topic 에서 자동 파생
+ *              gonibot-alert-<suffix> 또는 NVS alert_topic) · away_mode(auto 08:30~19:59 · on · off) · 쿨다운 600초 · POST /api/alert/test.
+ *              ③ 수면 판정 없이도 아침(06:00~11:59 KST) 확실한 움직임이면 오늘 브리핑 1회 자동 재생(폴백, BRIEF_FALLBACK_* · brief_player_wake_briefing).
+ *              ④ csi_motion.c s_empty 조기 해제 버그는 v2.0.13 csi_welcome_step 에서 이미 수정됨을 확인(추가 수정 없음).
+ *              나머지 기능은 v2.0.14 그대로.
  *  - v2.0.14: 수면 진입 1틱 리셋 버그 수정(순수 함수 csi_quiet_step — 0.2초짜리 튐은 유예 10초, 큰 움직임 70+ 3초는 즉시 리셋) ·
  *             24시간 타임라인 5분 슬롯을 단순 평균 대신 1초(5틱) 창 평균의 최댓값으로 저장(csi_timeline_step) ·
  *             .log 다운로드 Content-Disposition 스택 댕글링 포인터 수정(send_file_stream hdr 함수 스코프) ·
@@ -39,7 +48,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.14"
+#define FW_VERSION "2.0.15"
 #endif
 
 #define FW_NAME "고니봇"
@@ -91,6 +100,12 @@
 #define NVS_KEY_CLK_MODE    "clk_mode"   /* v2.0.9: 시계 모드 u8 — 0 디지털(기본) · 1 아날로그 36mm 스윕 */
 #define NVS_KEY_CLK_DX      "clk_dx"     /* v2.0.9: 날짜창 위치 미세조정 X (i8, -30~+30 px, 기본 0) */
 #define NVS_KEY_CLK_DY      "clk_dy"     /* v2.0.9: 날짜창 위치 미세조정 Y (i8, -30~+30 px, 기본 0) */
+/* v2.0.15: 외출(출근 후 빈 방) 침입 알림 — 키가 없으면 기본값(AUTO 08:30~19:59 · 쿨다운 600초 · 토픽 자동 파생)으로 안전하게 동작 */
+#define NVS_KEY_AWAY_MODE   "away_mode"   /* u8: 0 auto(기본) · 1 on · 2 off */
+#define NVS_KEY_AWAY_START  "away_start"  /* u32: 자동 감시 시작 (KST 분, 기본 510 = 08:30) */
+#define NVS_KEY_AWAY_END    "away_end"    /* u32: 자동 감시 끝 (KST 분 포함, 기본 1199 = 19:59) */
+#define NVS_KEY_AWAY_COOL   "away_cool"   /* u32: 쿨다운 초 (60~3600, 기본 600) */
+#define NVS_KEY_ALERT_TOPIC "alert_topic" /* str: 알림 전용 ntfy 토픽 (비면 ntfy_topic 에서 자동 파생) */
 
 /* v2opt 비트 */
 #define V2OPT_MOOD          (1u << 0) /* #2 야간 화장실 케어 주황빛 무드등 10% */
@@ -183,6 +198,17 @@
 #define WAKE_BOOST_MS         5000    /* #8 부스트 유지 5초 */
 #define TOSS_MAX              99
 
+/* ---------- v2.0.15 마감 분석 듣기 (웹 버튼 전용 · 즉시 Gist 재조회) ---------- */
+#define CLOSING_POPUP_MS              30000 /* 팝업 제목 "오늘 마감 분석" 유지 시간 (ms) */
+#define STATUS_CLOSING_REFRESH_WAIT_MS 9000 /* [마감 분석 듣기] 즉시 Gist 재조회 최대 대기 (ms) */
+
+/* ---------- v2.0.15 아침 움직임 브리핑 폴백 (수면 판정 없이도 06:00~11:59 KST 확실한 움직임이면 오늘 브리핑 1회) ---------- */
+#define BRIEF_FALLBACK_START_HOUR  6   /* 06:00 */
+#define BRIEF_FALLBACK_END_HOUR    12  /* 11:59 까지 (h >= 6 && h < 12) — 00:00~05:59 수면 시간대에는 절대 재생 안 함 */
+#define BRIEF_FALLBACK_SCORE       45  /* 이 점수 이상이 연속 BRIEF_FALLBACK_SCORE_TICKS 틱 */
+#define BRIEF_FALLBACK_SCORE_TICKS 2
+#define BRIEF_FALLBACK_ACTIVE_TICKS 3  /* 또는 active 연속 3틱 (200ms × 3 ≈ 0.6초) */
+
 /* ---------- ntfy 알림 수신 (ntfy_rx.c) ---------- */
 #define NTFY_HOST           "https://ntfy.sh"
 #define NTFY_TOPIC_LEN      64
@@ -191,6 +217,31 @@
 #define NTFY_ALERT_REPEATS  3         /* 딩동 → WAV 기본 3회 반복 */
 #define NTFY_POPUP_MS       30000     /* 알림 팝업 30초 뒤 시계 자동 복귀 */
 #define NTFY_RX_STACK       10240     /* v2.0.2: PSRAM 스택 우선(TLS·SD 로그만, NVS/플래시 쓰기 없음) · 실패 시 내부 SRAM 폴백 */
+
+/* ---------- v2.0.15 외출(출근 후 빈 방) 침입 알림 (away_alert.c) ----------
+ *  - 빈 방(AWAY_ALERT_EMPTY_MIN 30분 무움직임) 확정 뒤 확실한 움직임(score >= AWAY_ALERT_SCORE 45 또는 active 연속 3틱 ≈ 0.6초)이면
+ *    전용 태스크가 ntfy.sh JSON publish 로 폰 푸시(제목 "고니봇 방 움직임 감지", 본문 "HH:MM 빈 방에서 움직임이 감지됐습니다 (점수 N)").
+ *  - 알림 전용 토픽은 ntfy_topic 에서 자동 파생(gonibot-<suffix> → gonibot-alert-<suffix>) 또는 NVS alert_topic 으로 직접 지정.
+ *    명령 수신 토픽(ntfy_topic)과 절대 같지 않다(자기 알림 루프 방지).
+ *  - 모드: auto(기본, AWAY_ALERT_START_MIN_DEFAULT 08:30 ~ AWAY_ALERT_END_MIN_DEFAULT 19:59 KST) / on(항상) / off(끄기).
+ *  - 쿨다운 AWAY_ALERT_COOLDOWN_SEC_DEFAULT 600초(10분) — 같은 침입으로 연달아 울리지 않는다. */
+#define AWAY_ALERT_MODE_AUTO     0
+#define AWAY_ALERT_MODE_ON       1
+#define AWAY_ALERT_MODE_OFF      2
+#define AWAY_ALERT_MODE_DEFAULT  AWAY_ALERT_MODE_AUTO
+#define AWAY_ALERT_START_MIN_DEFAULT 510   /* 08:30 */
+#define AWAY_ALERT_END_MIN_DEFAULT   1199  /* 19:59 (포함) */
+#define AWAY_ALERT_COOLDOWN_SEC_DEFAULT 600
+#define AWAY_ALERT_COOLDOWN_SEC_MIN 60
+#define AWAY_ALERT_COOLDOWN_SEC_MAX 3600
+#define AWAY_ALERT_EMPTY_MIN      30    /* 이만큼 무움직임이면 빈 방 (분) */
+#define AWAY_ALERT_MOTION_MIN_SCORE 20  /* 빈 방 움직임 후보 최소 점수 (csi_welcome_step 과 동일) */
+#define AWAY_ALERT_SCORE          45    /* 확실한 움직임 — 이 이상이면 1틱이라도 발송 후보 */
+#define AWAY_ALERT_STREAK_TICKS   3     /* active 연속 3틱(200ms × 3 ≈ 0.6초)도 확실한 움직임 */
+#define AWAY_ALERT_CANDIDATE_TIMEOUT_S 15 /* 약한 움직임만 이만큼 지속되면 사람 있음으로 보고 빈 방 해제 (초) */
+#define AWAY_ALERT_QUIET_RESET_S  5     /* 후보 중 이만큼 조용하면 후보 취소 (초) */
+#define AWAY_ALERT_QUEUE_LEN      4
+#define AWAY_ALERT_TASK_STACK     10240 /* PSRAM 스택 우선(HTTPS·SD 로그만, NVS 쓰기 없음) · 실패 시 내부 SRAM 폴백 */
 
 /* ---------- v2.0.7 잠꼬대 자동 녹음 (sleep_rec.c · /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav) ----------
  *  - 잠듬 감지(enter_sleep) 때부터 기상 판정(finalize_report_at_wake)까지, 소리가 문턱 이상이면 클립을 저장한다.
