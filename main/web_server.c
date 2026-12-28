@@ -1526,26 +1526,32 @@ static esp_err_t api_closing_play_post(httpd_req_t *req)
     if (st != NULL) {
         status_client_get(st);
         snprintf(date, sizeof(date), "%s", st->closing_date);
-        ready = st->valid && today[0] != '\0' && strcmp(st->closing_date, today) == 0 && st->closing_audio_url[0] != '\0';
+        /* v2.0.16: 자정 넘김 허용 — 날짜가 오늘이 아니어도 가장 최근 마감 분석을 재생한다. */
+        ready = st->valid && st->closing_audio_url[0] != '\0';
+        char title[40] = "마감 분석";
+        if (st->closing_date[0] != '\0' && today[0] != '\0' && strcmp(st->closing_date, today) == 0) {
+            snprintf(title, sizeof(title), "오늘 마감 분석");
+        } else if (strlen(st->closing_date) == 10) {
+            snprintf(title, sizeof(title), "%d월 %d일 마감 분석",
+                     atoi(st->closing_date + 5), atoi(st->closing_date + 8));
+        }
         if (ready) {
-            started = brief_player_play_closing(st->closing_audio_url, st->closing_text);
+            started = brief_player_play_closing(st->closing_audio_url, st->closing_text, title);
         } else {
             char body[128];
-            if (!st->valid || today[0] == '\0') {
+            if (!st->valid) {
                 snprintf(body, sizeof(body), "상태를 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.");
-            } else if (st->closing_date[0] != '\0' && strcmp(st->closing_date, today) != 0) {
-                snprintf(body, sizeof(body), "오늘 마감 분석 음성이 아직 없어요. (최근: %s)", st->closing_date);
             } else {
-                snprintf(body, sizeof(body), "오늘 마감 분석 음성이 아직 없어요.");
+                snprintf(body, sizeof(body), "마감 분석 음성이 아직 없어요.");
             }
-            ui_show_popup("오늘 마감 분석", body, 8000);
+            ui_show_popup(title, body, 8000);
         }
         sd_log("CLOSING", "웹 [마감 분석 듣기] — Gist 즉시 갱신 %s · %s (date=%s, valid=%d)", refreshed ? "OK" : "실패/타임아웃",
-               ready ? (started ? "오늘 마감 분석 재생 요청" : "재생 요청 실패") : "오늘 마감 분석 음성 없음", date[0] ? date : "없음",
+               ready ? (started ? "마감 분석 재생 요청" : "재생 요청 실패") : "마감 분석 음성 없음", date[0] ? date : "없음",
                st->valid ? 1 : 0);
         heap_caps_free(st);
     } else {
-        ui_show_popup("오늘 마감 분석", "메모리가 부족해 상태를 읽지 못했어요.", 8000);
+        ui_show_popup("마감 분석", "메모리가 부족해 상태를 읽지 못했어요.", 8000);
         sd_log("CLOSING", "FAIL 웹 [마감 분석 듣기] — 스냅샷 할당 실패");
     }
     cJSON *o = cJSON_CreateObject();

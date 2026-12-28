@@ -1379,21 +1379,22 @@ bool brief_player_play_welcome(const char *url)
 
 /* v2.0.15: 마감 분석 듣기 전용 — 팝업 "오늘 마감 분석" + closing WAV 1회 재생.
  *  귀가 환영(welcome_*)과 완전히 분리된 경로다. url 이 비면 팝업 안내만 띄우고 false. */
-bool brief_player_play_closing(const char *url, const char *text)
+bool brief_player_play_closing(const char *url, const char *text, const char *title)
 {
+    const char *popup_title = (title != NULL && title[0] != '\0') ? title : "마감 분석";
     if (url == NULL || url[0] == '\0' ||
         (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)) {
-        ui_show_popup("오늘 마감 분석", "오늘 마감 분석 음성이 아직 없어요.", 8000);
-        sd_log("CLOSING", "오늘 마감 분석 음성 없음 — 팝업 안내");
+        ui_show_popup(popup_title, "마감 분석 음성이 아직 없어요.", 8000);
+        sd_log("CLOSING", "마감 분석 음성 없음 — 팝업 안내");
         return false;
     }
     if (s_mtx == NULL) {
         return false;
     }
     if (text != NULL && text[0] != '\0') {
-        ui_show_popup("오늘 마감 분석", text, CLOSING_POPUP_MS);
+        ui_show_popup(popup_title, text, CLOSING_POPUP_MS);
     } else {
-        ui_show_popup("오늘 마감 분석", "오늘 마감 분석 음성을 재생합니다.", CLOSING_POPUP_MS);
+        ui_show_popup(popup_title, "마감 분석 음성을 재생합니다.", CLOSING_POPUP_MS);
     }
     xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200));
     memset(&s_closing, 0, sizeof(s_closing));

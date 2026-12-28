@@ -261,7 +261,7 @@
       <div class="btn-row" style="grid-template-columns:1fr;margin-top:8px">
         <button class="btn amber" id="btnClosing" onclick="closingPlay()">마감 분석 듣기</button>
       </div>
-      <div class="hint" style="text-align:left;padding-top:4px">누르면 Gist 즉시 갱신 후 오늘 마감 분석 음성을 재생합니다. (귀가 안내와 분리 · 금액 포함)</div>
+      <div class="hint" style="text-align:left;padding-top:4px">누르면 Gist 즉시 갱신 후 가장 최근 마감 분석 음성을 재생합니다. (자정 넘어도 전날 것 재생) (귀가 안내와 분리 · 금액 포함)</div>
     </div>
 
     <div class="card">
@@ -724,7 +724,7 @@ async function welcomePlay(){const r=await post('/api/welcome/test',{});toast(r.
 async function closingPlay(){
   const b=$('btnClosing');if(!b||b.disabled)return;
   b.disabled=true;const old=b.textContent;b.textContent='Gist 확인 중…';
-  try{const r=await post('/api/closing/play',{});toast(r.ok?(r.ready?('오늘 마감 분석 재생 시작'+(r.date?(' ('+r.date+')'):'')):'오늘 마감 분석 음성이 아직 없어요'):'요청 실패')}
+  try{const r=await post('/api/closing/play',{});toast(r.ok?(r.ready?('마감 분석 재생 시작'+(r.date?(' ('+r.date+')'):'')):'마감 분석 음성이 아직 없어요'):'요청 실패')}
   catch(e){toast('요청 실패')}
   b.disabled=false;b.textContent=old;
 }
