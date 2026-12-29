@@ -1124,7 +1124,12 @@ static void sleep_engine_tick(int64_t now, int score)
         /* v2.0.14: 0.2초짜리 1틱 튐으로 15분 조용 타이머가 통째로 리셋되던 버그 수정 —
          *  조용 판정은 순수 함수 csi_quiet_step() 으로 분리(짧은 튐 유예 SLEEP_QUIET_GRACE_S 10초 ·
          *  큰 움직임 CSI_PEAK_BOOST_SCORE 70+ 3초 연속은 즉시 리셋). 반환 1 이면 조용함 유지. */
-        if (csi_quiet_step(&s_quiet, now, score) != 0) {
+        /* v2.0.18: 낮(!night)에 시작된 조용 타이머가 자정까지 이월돼 자정 즉시 수면 진입하던 버그 수정.
+         * 밤이 아니면 조용 타이머를 리셋해, 자정 이후 15분 조용해야 수면으로 들어간다. */
+        if (!night) {
+            csi_quiet_reset(&s_quiet);
+        }
+        if (night && csi_quiet_step(&s_quiet, now, score) != 0) {
             if (night && (now - s_last_wake_epoch) > 12LL * 3600 &&
                 (now - s_quiet.quiet_since) >= (int64_t)SLEEP_QUIET_MIN * 60) {
                 enter_sleep(now, s_quiet.quiet_since);

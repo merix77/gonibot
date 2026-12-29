@@ -1532,8 +1532,11 @@ static esp_err_t api_closing_play_post(httpd_req_t *req)
         if (st->closing_date[0] != '\0' && today[0] != '\0' && strcmp(st->closing_date, today) == 0) {
             snprintf(title, sizeof(title), "오늘 마감 분석");
         } else if (strlen(st->closing_date) == 10) {
-            snprintf(title, sizeof(title), "%d월 %d일 마감 분석",
-                     atoi(st->closing_date + 5), atoi(st->closing_date + 8));
+            int m = atoi(st->closing_date + 5);
+            int d = atoi(st->closing_date + 8);
+            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                snprintf(title, sizeof(title), "%d월 %d일 마감 분석", m, d);
+            }
         }
         if (ready) {
             started = brief_player_play_closing(st->closing_audio_url, st->closing_text, title);
