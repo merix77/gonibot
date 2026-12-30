@@ -200,6 +200,13 @@ static char s_bf_day[12] = "";
 static int s_bf_score_ticks = 0;
 static int s_bf_active_ticks = 0;
 static int64_t s_bf_refresh_at = 0; /* v2.0.17: 오늘 브리핑 없을 때 즉시 재조회 요청 간격 */
+static int64_t s_bf_log_at = 0;     /* v2.0.20: 브리핑 스킵 사유 SD 로그 스로틀 */
+static int s_bf_log_reason = -1;
+/* v2.0.20: 자동 기상 지정 시각(KST 분, 웹 설정·NVS) · 수면 스냅샷 상태 */
+static int s_wake_min = WAKE_AUTO_DEFAULT_MIN;
+static bool s_snap_checked = false;   /* 부팅 후 시간동기화 뒤 스냅샷 복원 1회 시도 */
+static int64_t s_snap_saved_at = 0;
+static bool s_suppress_brief = false; /* 오후 마감 복원 등 브리핑을 울리면 안 되는 마감 */
 
 static sleep_report_t s_report;
 static sleep_day_t s_week[14];
@@ -295,7 +302,87 @@ static void config_load(void)
     }
     /* v2.0.11: 야간 화장실 케어 무드등 제거 — 기존 NVS bit0(V2OPT_MOOD) 이 켜져 있어도 무시한다 */
     s_opt &= ~V2OPT_MOOD;
+    if (nvs_get_u32(h, NVS_KEY_WAKE_MIN, &u32) == ESP_OK && u32 >= WAKE_AUTO_MIN_MIN && u32 <= WAKE_AUTO_MAX_MIN) {
+        s_wake_min = (int)u32;
+    }
     nvs_close(h);
+}
+
+/* ---------- v2.0.20 수면 세션 스냅샷 (재부팅 보존) ----------
+ * enter_sleep·뒤척임·각성·1분 주기로 활성 세션을 NVS blob 에 저장하고, 정상 마감 시 지운다.
+ * 부팅 후 시간동기화가 되면 1회 복원(야간~아침) 또는 마감 저장(오후 이후)해 기록 유실을 막는다. */
+#define SLEEP_SNAP_MAGIC 0x534C5031u /* "SLP1" */
+typedef struct {
+    uint32_t magic;
+    uint32_t ver; /* 1 */
+    int64_t sleep_start;
+    int64_t last_toss;
+    int64_t last_awaken;
+    int64_t saved_at;
+    int32_t toss_cnt;
+    int32_t awake_cnt;
+    char awake_times[3][8];
+    uint32_t cksum; /* 위 필드 단순 합 (손상 검출용) */
+} sleep_snap_t;
+
+static uint32_t sleep_snap_cksum(const sleep_snap_t *s)
+{
+    uint32_t c = s->magic + s->ver + (uint32_t)s->sleep_start + (uint32_t)(s->sleep_start >> 32) +
+                 (uint32_t)s->last_toss + (uint32_t)s->last_awaken + (uint32_t)s->saved_at +
+                 (uint32_t)s->toss_cnt * 131u + (uint32_t)s->awake_cnt * 137u;
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 8; j++) {
+            c += (uint32_t)(uint8_t)s->awake_times[i][j] * (uint32_t)(i * 8 + j + 1);
+        }
+    }
+    return c;
+}
+
+static void sleep_snap_save(int64_t now, bool force)
+{
+    if (s_state != 1 || s_sleep_start <= 0) {
+        return;
+    }
+    if (!force && s_snap_saved_at > 0 && (now - s_snap_saved_at) < SLEEP_SNAP_PERIOD_S) {
+        return; /* 과도한 NVS 쓰기 방지 */
+    }
+    sleep_snap_t s;
+    memset(&s, 0, sizeof(s));
+    s.magic = SLEEP_SNAP_MAGIC;
+    s.ver = 1;
+    s.sleep_start = s_sleep_start;
+    s.last_toss = s_last_toss;
+    s.last_awaken = s_last_awaken;
+    s.saved_at = now;
+    s.toss_cnt = s_toss_cnt;
+    s.awake_cnt = s_awake_cnt;
+    memcpy(s.awake_times, s_awake_times, sizeof(s.awake_times));
+    s.cksum = sleep_snap_cksum(&s);
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    esp_err_t e = nvs_set_blob(h, NVS_KEY_SLEEP_SNAP, &s, sizeof(s));
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (e == ESP_OK) {
+        s_snap_saved_at = now;
+    }
+}
+
+static void sleep_snap_erase(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    if (nvs_erase_key(h, NVS_KEY_SLEEP_SNAP) == ESP_OK) {
+        (void)nvs_commit(h);
+    }
+    nvs_close(h);
+    s_snap_saved_at = 0;
 }
 
 /* ---------- 수면 점수 (호스트 단위 시험용 순수 함수) ---------- */
@@ -820,6 +907,7 @@ static void week_load_from_sd(void)
 /* ---------- 리포트 ---------- */
 static void finalize_report_at_wake(int64_t now, int64_t wake_epoch)
 {
+    sleep_snap_erase(); /* v2.0.20: 정상 마감 — 스냅샷 삭제(중복 리포트 방지, 수동 해제 포함) */
     sleep_report_t r;
     memset(&r, 0, sizeof(r));
     r.valid = true;
@@ -887,9 +975,10 @@ static void finalize_report_at_wake(int64_t now, int64_t wake_epoch)
     }
     /* v2.0.7: 기상 판정 → 잠꼬대 녹음 정지 (진행 중인 클립은 정상 close) — 브리핑 재생보다 먼저 */
     sleep_rec_on_wake();
-    if ((s_opt & V2OPT_BRIEF_WAKE) != 0) {
+    if ((s_opt & V2OPT_BRIEF_WAKE) != 0 && !s_suppress_brief) {
         brief_player_wake_briefing();
     }
+    s_suppress_brief = false;
 }
 
 static void build_live_report(sleep_report_t *r, int64_t now)
@@ -938,7 +1027,8 @@ static void enter_sleep(int64_t now, int64_t quiet_since)
     fmt_hhmm(quiet_since, sa);
     const int qm = (int)((now - quiet_since) / 60);
     ui_set_sleeping(true);
-    /* v2.0.7: 백색소음 페이드아웃 → 잠꼬대 자동 녹음 무장 (소리 감지 클립을 SD 에 하루치 보관) */
+    sleep_snap_save(now, true); /* v2.0.20: 재부팅 보존 스냅샷 */
+    /* v2.0.7: 백색소음 페이드아웃 → 잠꼬대 자동 녹음 무장 (소리 감지 클립을 SD 에 3일치 보관) */
     sleep_rec_on_sleep(quiet_since);
     sd_log("SLEEP", "sleep_at %s (quiet %dm, score=%d base=%.2f thr=%.2f)", sa, qm, (int)s_score, s_floor, s_thr);
     ESP_LOGI(TAG, "수면 시작 %s (조용 %d분)", sa, qm);
@@ -951,6 +1041,7 @@ static void record_awaken(int64_t t)
     }
     s_awake_cnt++;
     s_last_awaken = t;
+    sleep_snap_save(t, true); /* v2.0.20: 카운터 변경 시 스냅샷 갱신 */
 }
 
 /* v2.0.6: 귀가 환영 — 빈 방 첫 움직임 뒤 오늘 날짜 귀가 안내를 팝업 + 음성으로 보여 준다.
@@ -1027,8 +1118,15 @@ bool csi_motion_welcome_test(void)
 }
 
 /* v2.0.15: 오늘(KST) 아침 브리핑이 상태 Gist 에 올라와 있는지 (스냅샷은 PSRAM 에 잡고 즉시 해제) */
-static bool briefing_ready_today(const char *today)
+/* v2.0.20: 오늘 브리핑 준비 여부 + 스킵 사유 로그용 briefing_date·valid 반환 */
+static bool briefing_ready_today(const char *today, char *date_out, size_t date_len, bool *valid_out)
 {
+    if (date_out != NULL && date_len > 0) {
+        date_out[0] = '\0';
+    }
+    if (valid_out != NULL) {
+        *valid_out = false;
+    }
     if (today == NULL || today[0] == '\0') {
         return false;
     }
@@ -1041,6 +1139,12 @@ static bool briefing_ready_today(const char *today)
     }
     bool ready = false;
     status_client_get(st);
+    if (date_out != NULL && date_len > 0) {
+        snprintf(date_out, date_len, "%s", st->briefing_date);
+    }
+    if (valid_out != NULL) {
+        *valid_out = st->valid;
+    }
     if (st->valid && strcmp(st->briefing_date, today) == 0 && st->briefing_audio_url[0] != '\0') {
         ready = true;
     }
@@ -1048,26 +1152,43 @@ static bool briefing_ready_today(const char *today)
     return ready;
 }
 
-/* v2.0.15: 수면 판정 없이도 아침(06:00~11:59 KST) 확실한 움직임이면 오늘 브리핑 1회 자동 재생 (폴백).
- *  - 기존 수면 → 기상 판정 브리핑(finalize_report_at_wake → brief_player_wake_briefing)은 그대로 유지한다.
- *  - 이 함수는 잠들었다 깼다는 판정을 못 탄 아침에만 울린다: score >= BRIEF_FALLBACK_SCORE(45) 가
- *    BRIEF_FALLBACK_SCORE_TICKS(2)틱 연속 또는 active 가 BRIEF_FALLBACK_ACTIVE_TICKS(3)틱 연속일 때.
- *  - 오늘(briefing_date == today) 브리핑 오디오가 Gist 에 있고, 오늘 아직 재생하지 않았을 때만 1회 발동.
- *  - 00:00~05:59 수면 시간대에는 호출 자체를 하지 않는다(호출측 h 범위 검사). */
+/* v2.0.20: 브리핑 스킵 사유 SD 로그 (같은 사유는 5분 스로틀) */
+enum { BF_SKIP_OPT = 1, BF_SKIP_PLAYED, BF_SKIP_NOT_READY, BF_SKIP_CRITERIA };
+static bool bf_log_due(int64_t now, int reason)
+{
+    if (reason == s_bf_log_reason && (now - s_bf_log_at) < 300) {
+        return false;
+    }
+    s_bf_log_reason = reason;
+    s_bf_log_at = now;
+    return true;
+}
+
+/* v2.0.15→v2.0.20: 수면 판정 없이도 아침(06:00~11:59) 오늘 브리핑 1회 자동 재생 (폴백).
+ *  - 움직임 기준 완화: score >= 22 가 5틱(1초) 연속 또는 active 3틱 연속.
+ *  - 자동 기상 지정 시각(기본 08:00) 이후에는 움직임이 적어도(재실 수준) 오늘 브리핑이 준비되면 재생.
+ *  - 어제 브리핑은 읽지 않고(날짜 비교 유지), 미준비 시 60초 간격 즉시 재조회, 하루 1회 중복 방지 유지.
+ *  - 재생/스킵 사유를 SD 로그에 남긴다(옵션 OFF·이미 재생·날짜 불일치·미준비·기준 미달). */
 static void brief_fallback_tick(int64_t now, int score, bool active)
 {
+    char today[12];
+    fmt_date(now, today);
     if ((s_opt & V2OPT_BRIEF_WAKE) == 0) {
         s_bf_score_ticks = 0;
         s_bf_active_ticks = 0;
+        if (bf_log_due(now, BF_SKIP_OPT)) {
+            sd_log("BRIEF", "아침 폴백 스킵 — 기상 브리핑 옵션 OFF");
+        }
         return;
     }
-    char today[12];
-    fmt_date(now, today);
     if (strcmp(s_bf_day, today) == 0) {
         return; /* 오늘 이미 폴백 발동 (당일 재생 완료 플래그와 별개의 중복 방지) */
     }
     if (brief_player_brief_played_today()) {
         snprintf(s_bf_day, sizeof(s_bf_day), "%s", today); /* 기상 경로에서 이미 재생됨 */
+        if (bf_log_due(now, BF_SKIP_PLAYED)) {
+            sd_log("BRIEF", "아침 폴백 스킵 — 오늘(%s) 이미 재생함", today);
+        }
         return;
     }
     if (score >= BRIEF_FALLBACK_SCORE) {
@@ -1080,25 +1201,107 @@ static void brief_fallback_tick(int64_t now, int score, bool active)
     } else {
         s_bf_active_ticks = 0;
     }
-    if (s_bf_score_ticks < BRIEF_FALLBACK_SCORE_TICKS && s_bf_active_ticks < BRIEF_FALLBACK_ACTIVE_TICKS) {
+    const bool movement_ok = s_bf_score_ticks >= BRIEF_FALLBACK_SCORE_TICKS ||
+                             s_bf_active_ticks >= BRIEF_FALLBACK_ACTIVE_TICKS;
+    const bool time_ok = minute_of_day(now) >= s_wake_min;
+    if (!movement_ok && !time_ok) {
+        if (s_bf_log_reason != BF_SKIP_CRITERIA) { /* 기준 미달은 사유가 바뀔 때만 1회 (로그 과다 방지) */
+            s_bf_log_reason = BF_SKIP_CRITERIA;
+            s_bf_log_at = now;
+            sd_log("BRIEF", "아침 폴백 대기 — 기준 미달 (score=%d, score연속=%d틱, active연속=%d틱, 자동기상 %02d:%02d 전)",
+                   score, s_bf_score_ticks, s_bf_active_ticks, s_wake_min / 60, s_wake_min % 60);
+        }
         return;
     }
-    if (!briefing_ready_today(today)) {
+    char bdate[12] = "";
+    bool bvalid = false;
+    if (!briefing_ready_today(today, bdate, sizeof(bdate), &bvalid)) {
         /* v2.0.17: 5분 폴링을 기다리지 않고 즉시 재조회를 요청한다(대기 없이 요청만, 60초 간격).
-         * 어제 브리핑을 오늘 것처럼 읽지는 않는다. 도착하면 다음 움직임 틱에서 발동한다. */
+         * 어제 브리핑을 오늘 것처럼 읽지는 않는다. 도착하면 다음 틱에서 발동한다. */
         if (now - s_bf_refresh_at >= 60) {
             s_bf_refresh_at = now;
-            sd_log("BRIEF", "아침 폴백 조건 충족, 오늘(%s) 브리핑 없음 — 즉시 재조회 요청", today);
+            if (bf_log_due(now, BF_SKIP_NOT_READY)) {
+                sd_log("BRIEF", "아침 폴백 스킵 — 오늘(%s) 브리핑 미준비 (briefing_date=%s, gist_valid=%d) 즉시 재조회 요청",
+                       today, bdate[0] ? bdate : "없음", bvalid ? 1 : 0);
+            }
             status_client_refresh_now(0);
         }
         return;
     }
     snprintf(s_bf_day, sizeof(s_bf_day), "%s", today);
-    sd_log("BRIEF", "아침 움직임 폴백 — 수면 판정 없이 오늘(%s) 브리핑 1회 자동 재생 (score=%d, score연속=%d틱, active연속=%d틱)",
-           today, score, s_bf_score_ticks, s_bf_active_ticks);
+    sd_log("BRIEF", "아침 폴백 재생 — 오늘(%s) 브리핑 1회 자동 재생 (%s, score=%d, score연속=%d틱, active연속=%d틱)",
+           today, time_ok && !movement_ok ? "지정 시각 경과" : "움직임", score, s_bf_score_ticks, s_bf_active_ticks);
     s_bf_score_ticks = 0;
     s_bf_active_ticks = 0;
     brief_player_wake_briefing();
+}
+
+/* v2.0.20: 부팅 후 시간동기화 뒤 스냅샷 복원 1회. 처리했으면 true(이번 틱 종료).
+ *  - 유효(16시간 이내·손상 없음) + 야간~아침(h<12): s_state=1 복원 + 녹음 재무장.
+ *  - 유효 + 오후 이후(h>=12): 재부팅 시각으로 마감 저장(브리핑 억제)해 기록만 보존.
+ *  - 무효/오래됨/손상: 무시하고 스냅샷 삭제. */
+static bool sleep_snap_restore(int64_t now, int h)
+{
+    sleep_snap_t s;
+    memset(&s, 0, sizeof(s));
+    size_t len = sizeof(s);
+    nvs_handle_t nh;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nh) != ESP_OK) {
+        return false;
+    }
+    const esp_err_t e = nvs_get_blob(nh, NVS_KEY_SLEEP_SNAP, &s, &len);
+    nvs_close(nh);
+    if (e != ESP_OK) {
+        return false; /* 스냅샷 없음 — 정상 */
+    }
+    bool ok = len == sizeof(s) && s.magic == SLEEP_SNAP_MAGIC && s.ver == 1 &&
+              s.cksum == sleep_snap_cksum(&s) && s.sleep_start > 0 && s.sleep_start <= now &&
+              (now - s.sleep_start) <= (int64_t)SLEEP_SNAP_MAX_H * 3600 &&
+              s.toss_cnt >= 0 && s.toss_cnt <= TOSS_MAX && s.awake_cnt >= 0 && s.awake_cnt <= 50;
+    for (int i = 0; ok && i < 3; i++) {
+        const char *a = s.awake_times[i];
+        if (a[0] == '\0') {
+            continue;
+        }
+        ok = a[2] == ':' && a[5] == '\0';
+        for (int j = 0; ok && j < 5; j++) {
+            if (j != 2 && (a[j] < '0' || a[j] > '9')) {
+                ok = false;
+            }
+        }
+    }
+    if (!ok) {
+        sd_log("SLEEP", "수면 스냅샷 무시 — 손상/오래됨 (sleep_start=%lld, age_h=%lld)",
+               (long long)s.sleep_start, s.sleep_start > 0 ? (long long)((now - s.sleep_start) / 3600) : -1LL);
+        sleep_snap_erase();
+        return false;
+    }
+    s_sleep_start = s.sleep_start;
+    s_toss_cnt = (int)s.toss_cnt;
+    s_last_toss = s.last_toss;
+    s_awake_cnt = (int)s.awake_cnt;
+    memcpy(s_awake_times, s.awake_times, sizeof(s_awake_times));
+    s_last_awaken = s.last_awaken;
+    memset(&s_wake_run, 0, sizeof(s_wake_run));
+    if (h >= WAKE_END_HOUR) {
+        s_state = 1;
+        s_suppress_brief = true; /* 오후 마감 — 브리핑은 울리지 않는다 */
+        sd_log("SLEEP", "수면 스냅샷 마감 저장 — 재부팅 시각을 기상으로 기록");
+        finalize_report_at_wake(now, now);
+        s_toss_cnt = 0;
+        s_awake_cnt = 0;
+        memset(s_awake_times, 0, sizeof(s_awake_times));
+        return true;
+    }
+    s_state = 1;
+    s_snap_saved_at = now;
+    ui_set_sleeping(true);
+    sleep_rec_on_sleep(s_sleep_start); /* 녹음 재무장 */
+    char sa[8];
+    fmt_hhmm(s_sleep_start, sa);
+    sd_log("SLEEP", "수면 스냅샷 복원 — 취침 %s, 뒤척임 %d, 각성 %d (재부팅 보존)", sa, s_toss_cnt, s_awake_cnt);
+    ESP_LOGI(TAG, "수면 세션 복원 (취침 %s)", sa);
+    return true;
 }
 
 static void sleep_engine_tick(int64_t now, int score)
@@ -1116,8 +1319,16 @@ static void sleep_engine_tick(int64_t now, int score)
     epoch_kst(now, &kt);
     const int h = kt.tm_hour;
     const bool night = csi_is_night_hour(h) != 0;     /* v2.0.11: 00:00~05:59 (&& 검사) */
-    const bool morning = csi_is_wake_hour(h) != 0;    /* 04:00~13:00 */
+    const bool morning = csi_is_wake_hour(h) != 0;    /* v2.0.20: 06:00~12:00 */
     const bool active = s_active;
+
+    /* v2.0.20: 부팅 후 시간동기화 뒤 수면 스냅샷 복원/마감 1회 */
+    if (!s_snap_checked) {
+        s_snap_checked = true;
+        if (s_state == 0 && sleep_snap_restore(now, h)) {
+            return;
+        }
+    }
 
     if (s_state == 0) {
         /* ----- 깨어 있음 ----- */
@@ -1172,11 +1383,27 @@ static void sleep_engine_tick(int64_t now, int score)
     if (s_state != 1) {
         return; /* v2.0.11: 같은 순간 웹 수동 수면 해제(기상 처리)가 상태를 바꿨으면 아무것도 하지 않는다 */
     }
+    /* v2.0.20: 자동 기상 — 지정 시각(기본 08:00, 웹 설정) 이후 움직임이 적어도 수면 마감·기상 전환.
+     * 수동 [수면 해제]를 누르지 않아도 되고, finalize 가 아침 브리핑 대기를 건다. */
+    if (morning && minute_of_day(now) >= s_wake_min && (now - s_sleep_start) >= 3600) {
+        sd_log("SLEEP", "자동 기상 — 지정 시각 %02d:%02d 경과 (score=%d)", s_wake_min / 60, s_wake_min % 60, score);
+        s_last_wake_epoch = now;
+        finalize_report_at_wake(now, now);
+        csi_quiet_reset(&s_quiet);
+        memset(&s_wake_run, 0, sizeof(s_wake_run));
+        csi_welcome_reset(&s_home, now);
+        s_toss_cnt = 0;
+        s_awake_cnt = 0;
+        memset(s_awake_times, 0, sizeof(s_awake_times));
+        return;
+    }
+    sleep_snap_save(now, false); /* v2.0.20: 1분 주기 스냅샷 (내부 스로틀) */
     /* 뒤척임 */
     if (score >= TOSS_SCORE && (now - s_last_toss) >= (int64_t)TOSS_GAP_MIN * 60 &&
         (now - s_sleep_start) >= 600) {
         s_toss_cnt++;
         s_last_toss = now;
+        sleep_snap_save(now, true); /* v2.0.20: 카운터 변경 시 스냅샷 갱신 */
     }
     /* v2.0.11: #2 야간 화장실 케어 무드등 제거 — 수면 중 움직임은 뒤척임만 세고 화면을 켜지 않는다.
      *  (기존 NVS bit0(V2OPT_MOOD)이 켜져 있어도 무드등을 켜지 않도록 이 블록을 지웠다) */
@@ -1195,9 +1422,9 @@ static void sleep_engine_tick(int64_t now, int score)
                 sd_log("SLEEP", "중간 각성 %s (누적 %d초, score=%d, %d회째)", t, (int)s_wake_run.acc_s, score, s_awake_cnt);
             }
             memset(&s_wake_run, 0, sizeof(s_wake_run));
-        } else if (active && s_state == 1 && ((morning && s_wake_run.acc_s >= (int64_t)WAKE_MOTION_MIN * 60) ||
+        } else if (active && s_state == 1 && ((morning && s_wake_run.acc_s >= (int64_t)WAKE_MOTION_SEC) ||
                               (h >= WAKE_END_HOUR && s_wake_run.acc_s >= 60))) {
-            /* 정해진 아침 시간(04~13시)을 지나 깨어난 경우에도 화면·기록이 수면 상태로 남지 않게 기상으로 처리 */
+            /* v2.0.20: 아침 창 누적 45초(기존 3분 완화) · 창을 지나 깨어난 경우 60초로 기상 처리 */
             const int64_t wake_at = s_wake_run.run_start;
             s_last_wake_epoch = now;
             finalize_report_at_wake(now, wake_at);
@@ -1740,7 +1967,27 @@ bool csi_motion_sleeping(void)
     return s_state == 1;
 }
 
-/* v2.0.11: 지금이 아침 기상 시간(04:00~13:00 KST)인지 — ui.c 수면 밝기 잠금 해제(조작 부스트) 판단용 */
+/* v2.0.20: 자동 기상 지정 시각(KST 분) 조회/설정 — 웹 설정, NVS 저장, 06:00~11:00 범위 */
+int csi_motion_wake_min_get(void)
+{
+    return s_wake_min;
+}
+
+bool csi_motion_wake_min_set(int mins)
+{
+    if (mins < WAKE_AUTO_MIN_MIN) {
+        mins = WAKE_AUTO_MIN_MIN;
+    }
+    if (mins > WAKE_AUTO_MAX_MIN) {
+        mins = WAKE_AUTO_MAX_MIN;
+    }
+    s_wake_min = mins;
+    const bool ok = nvs_save_u32(NVS_KEY_WAKE_MIN, (uint32_t)mins);
+    sd_log("SLEEP", "자동 기상 시각 %02d:%02d 저장", mins / 60, mins % 60);
+    return ok;
+}
+
+/* 지금이 아침 기상 시간(06:00~12:00 KST)인지 — ui.c 수면 밝기 잠금 해제(조작 부스트) 판단용 */
 bool csi_motion_morning_hours(void)
 {
     if (!timesync_valid()) {

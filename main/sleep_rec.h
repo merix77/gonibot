@@ -72,7 +72,7 @@ int sleep_rec_abs_avg(const int16_t *pcm, int samples);
 void sleep_rec_wav_header(uint8_t hdr[44], uint32_t pcm_bytes); /* 16kHz 16-bit mono PCM WAV */
 bool sleep_rec_rel_path_ok(const char *rel);   /* "YYYY-MM-DD/HHMMSS.wav" 만 허용 (경로 탈출 차단) */
 bool sleep_rec_date_ok(const char *date);      /* "YYYY-MM-DD" 형식 */
-bool sleep_rec_old_date_folder(const char *name, const char *keep_date); /* keep_date 가 아니면 정리 대상 */
+bool sleep_rec_old_date_folder(const char *name, const char *keep_date); /* v2.0.20: 최근 3일 이전 날짜 폴더만 정리 대상 */
 int sleep_rec_sm_step(sleep_rec_sm_t *sm, bool loud, int frames, int preroll_frames, int post_frames, int max_frames,
                       int min_frames);
 bool sleep_rec_loud_sustained(int *run, bool loud, int need); /* v2.0.11: need 조각 연속 문턱 이상 */

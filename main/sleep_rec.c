@@ -257,8 +257,22 @@ bool sleep_rec_rel_path_ok(const char *rel)
     return hh <= 23 && mm <= 59 && ss <= 59;
 }
 
-/* 날짜 폴더 정리 대상인지: YYYY-MM-DD 형식이고 keep_date(오늘)와 다르면 true.
- *  날짜 형식이 아니거나 keep_date 가 비정상이면 건드리지 않는다(false). */
+/* 날짜 문자열 → 일수 (days-from-civil, 순수 함수) */
+static int64_t date_to_days(const char *d)
+{
+    int y = (d[0] - '0') * 1000 + (d[1] - '0') * 100 + (d[2] - '0') * 10 + (d[3] - '0');
+    const int m = two_digits(d + 5);
+    const int day = two_digits(d + 8);
+    y -= (m <= 2) ? 1 : 0;
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153u * (unsigned)(m + (m > 2 ? -3 : 9)) + 2u) / 5u + (unsigned)day - 1u;
+    const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return (int64_t)era * 146097 + (int64_t)doe;
+}
+
+/* v2.0.20: 날짜 폴더 정리 대상인지 — 최근 SLEEP_REC_KEEP_DAYS일(오늘·어제·그제) 이전만 true.
+ *  미래 날짜·형식이 아닌 항목·keep_date 비정상이면 건드리지 않는다(false). */
 bool sleep_rec_old_date_folder(const char *name, const char *keep_date)
 {
     if (!sleep_rec_date_ok(name)) {
@@ -267,7 +281,7 @@ bool sleep_rec_old_date_folder(const char *name, const char *keep_date)
     if (!sleep_rec_date_ok(keep_date)) {
         return false;
     }
-    return strcmp(name, keep_date) != 0;
+    return (date_to_days(keep_date) - date_to_days(name)) >= SLEEP_REC_KEEP_DAYS;
 }
 
 /* 프리롤/마감 상태머신 (순수 함수).
@@ -671,7 +685,7 @@ static void sleep_rec_task(void *arg)
             today_kst(today, sizeof(today));
             const int n = sd_sleep_rec_cleanup_old(today);
             s_clips_today = sd_sleep_rec_count_day(today);
-            sd_log("SLEEP", "잠꼬대 녹음 보관 정리(부팅) — 오늘(%s) 외 날짜 폴더 %d개 삭제 · 오늘 클립 %d개", today, n,
+            sd_log("SLEEP", "잠꼬대 녹음 보관 정리(부팅) — 최근 %d일 이전 날짜 폴더 %d개 삭제 · 오늘 클립 %d개", SLEEP_REC_KEEP_DAYS, n,
                    s_clips_today);
         }
         /* 2) 새 잠듬 시작 → 오래된 날짜 폴더 정리 */
@@ -682,7 +696,7 @@ static void sleep_rec_task(void *arg)
                 today_kst(today, sizeof(today));
                 const int n = sd_sleep_rec_cleanup_old(today);
                 s_clips_today = sd_sleep_rec_count_day(today);
-                sd_log("SLEEP", "잠꼬대 녹음 보관 정리 — 오늘(%s) 외 날짜 폴더 %d개 삭제 · 오늘 클립 %d개", today, n,
+                sd_log("SLEEP", "잠꼬대 녹음 보관 정리 — 최근 %d일 이전 날짜 폴더 %d개 삭제 · 오늘 클립 %d개", SLEEP_REC_KEEP_DAYS, n,
                        s_clips_today);
             }
         }

@@ -48,7 +48,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.19"
+#define FW_VERSION "2.0.20"
 #endif
 
 #define FW_NAME "고니봇"
@@ -106,6 +106,9 @@
 #define NVS_KEY_AWAY_END    "away_end"    /* u32: 자동 감시 끝 (KST 분 포함, 기본 1199 = 19:59) */
 #define NVS_KEY_AWAY_COOL   "away_cool"   /* u32: 쿨다운 초 (60~3600, 기본 600) */
 #define NVS_KEY_ALERT_TOPIC "alert_topic" /* str: 알림 전용 ntfy 토픽 (비면 ntfy_topic 에서 자동 파생) */
+/* v2.0.20: 수면 세션 스냅샷(blob — 재부팅 보존, 정상 마감 시 삭제) · 자동 기상 시각(u32 KST 분, 기본 480=08:00) */
+#define NVS_KEY_SLEEP_SNAP  "slp_snap"
+#define NVS_KEY_WAKE_MIN    "wake_min"
 
 /* v2opt 비트 */
 #define V2OPT_MOOD          (1u << 0) /* #2 야간 화장실 케어 주황빛 무드등 10% */
@@ -175,9 +178,14 @@
 #define CSI_TL_WIN_TICKS      5       /* v2.0.14: 타임라인 1초 창 = 200ms × 5틱 — 5분 슬롯에는 창 평균의 최댓값을 저장 */
 #define SLEEP_START_HOUR      0       /* v2.0.11: 취침 판정 시작 시각 00:00 (밤새 20~23시에도 수면 모드로 빠지지 않는다) */
 #define SLEEP_START_END_HOUR  6       /* 취침 판정 끝 시각 06:00 (00:00~05:59) — 반드시 (h >= START && h < END) 로 검사 */
-#define WAKE_START_HOUR       4       /* 기상 판정 시작 시각 */
-#define WAKE_END_HOUR         13      /* 기상 판정 끝 시각 */
-#define WAKE_MOTION_MIN       3       /* 아침에 이만큼 누적 활성 움직임 → 기상 (분) */
+#define WAKE_START_HOUR       6       /* v2.0.20: 아침 기상 창 시작 06:00 */
+#define WAKE_END_HOUR         12      /* v2.0.20: 아침 기상 창 끝 12:00 (이후는 60초 규칙) */
+#define WAKE_MOTION_SEC       45      /* v2.0.20: 아침 창 누적 활성 움직임 기상 기준 (초, 기존 3분에서 완화) */
+#define WAKE_AUTO_DEFAULT_MIN 480     /* v2.0.20: 자동 기상 지정 시각 기본 08:00 (KST 분, 웹 설정 가능) */
+#define WAKE_AUTO_MIN_MIN     360     /* 자동 기상 시각 하한 06:00 */
+#define WAKE_AUTO_MAX_MIN     660     /* 자동 기상 시각 상한 11:00 */
+#define SLEEP_SNAP_MAX_H      16      /* v2.0.20: 스냅샷 세션이 이보다 오래되면 무시 (시간) */
+#define SLEEP_SNAP_PERIOD_S   60      /* v2.0.20: 수면 중 스냅샷 주기 저장 간격 (초) */
 #define WAKE_PAUSE_MAX_S      30      /* v2.0.11: 기상 판정 중 30초 이하 짧은 멈춤은 리셋하지 않고 허용 (초과 시 리셋) */
 #define TOSS_SCORE            25      /* 뒤척임 점수 문턱 */
 #define TOSS_GAP_MIN          5       /* 뒤척임 간 최소 간격 (분) */
@@ -205,8 +213,8 @@
 /* ---------- v2.0.15 아침 움직임 브리핑 폴백 (수면 판정 없이도 06:00~11:59 KST 확실한 움직임이면 오늘 브리핑 1회) ---------- */
 #define BRIEF_FALLBACK_START_HOUR  6   /* 06:00 */
 #define BRIEF_FALLBACK_END_HOUR    12  /* 11:59 까지 (h >= 6 && h < 12) — 00:00~05:59 수면 시간대에는 절대 재생 안 함 */
-#define BRIEF_FALLBACK_SCORE       45  /* 이 점수 이상이 연속 BRIEF_FALLBACK_SCORE_TICKS 틱 */
-#define BRIEF_FALLBACK_SCORE_TICKS 2
+#define BRIEF_FALLBACK_SCORE       22  /* v2.0.20: 이 점수 이상이 연속 BRIEF_FALLBACK_SCORE_TICKS 틱 (45에서 완화) */
+#define BRIEF_FALLBACK_SCORE_TICKS 5  /* 200ms x 5 = 1초 유지 */
 #define BRIEF_FALLBACK_ACTIVE_TICKS 3  /* 또는 active 연속 3틱 (200ms × 3 ≈ 0.6초) */
 
 /* ---------- ntfy 알림 수신 (ntfy_rx.c) ---------- */
@@ -259,7 +267,8 @@
 #define SLEEP_REC_CHUNK_FRAMES 320              /* 20ms @16kHz 조각 (640B) */
 #define SLEEP_REC_DISCARD_CHUNKS 25             /* v2.0.11: ES7210 마이크 열기 직후 0.5초(25조각) 팝 노이즈 폐기 */
 #define SLEEP_REC_LOUD_CHUNKS  10               /* v2.0.11: 문턱 이상이 0.2초(10조각) 연속일 때만 녹음 START */
-#define SLEEP_REC_MIN_LOUD_CHUNKS 50            /* v2.0.12: 클립 저장 최소 문턱 이상 1.0초(50조각) — 단발 잡음 자동 폐기 */
+#define SLEEP_REC_MIN_LOUD_CHUNKS 25            /* v2.0.20: 클립 저장 최소 문턱 이상 0.5초(25조각, 기존 1.0초에서 완화) — 단발 잡음 자동 폐기 */
+#define SLEEP_REC_KEEP_DAYS   3                 /* v2.0.20: 잠꼬대 클립 보관 일수 (오늘·어제·그제) */
 #define SLEEP_REC_GAIN_DB      33.0f            /* ES7210 입력 게인 (v0.4.7 검증값) */
 #define SLEEP_REC_STACK        8192             /* 녹음 태스크 스택 — PSRAM 우선, 실패 시 내부 SRAM 폴백 */
 

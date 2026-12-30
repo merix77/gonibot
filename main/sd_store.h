@@ -50,7 +50,7 @@ bool sd_brief_cache_save(const char *date, const uint8_t *data, size_t len);
 uint8_t *sd_brief_cache_load(const char *date, size_t *out_len);
 void sd_brief_cache_clear(void);
 
-/* ---------- v2.0.7 잠꼬대 녹음: /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav (하루치 보관) ---------- */
+/* ---------- v2.0.7 잠꼬대 녹음: /sdcard/sleep_rec/YYYY-MM-DD/HHMMSS.wav (v2.0.20: 3일치 보관) ---------- */
 #define SLEEP_REC_LIST_MAX 200
 typedef struct {
     char name[16]; /* "HHMMSS.wav" */
@@ -64,7 +64,7 @@ int sd_sleep_rec_count_day(const char *date);                     /* 그 날짜 
 int sd_sleep_rec_list(const char *date, sleep_rec_file_t *out, int max); /* 시각(HHMMSS) 오름차순 목록 */
 bool sd_sleep_rec_delete(const char *rel);                        /* 단일 클립 삭제 (경로 검증 후) */
 int sd_sleep_rec_clear_all(void);                                 /* sleep_rec 아래 날짜 폴더 모두 삭제, 지운 폴더 수 */
-int sd_sleep_rec_cleanup_old(const char *keep_date); /* keep_date(오늘)가 아닌 날짜 폴더 삭제, 지운 폴더 수 */
+int sd_sleep_rec_cleanup_old(const char *keep_date); /* v2.0.20: keep_date(오늘) 기준 최근 3일 이전 날짜 폴더만 삭제, 지운 폴더 수 */
 
 /* ---------- 설정 백업: /sdcard/config/settings.json ---------- */
 bool sd_settings_save(const char *json, size_t len);

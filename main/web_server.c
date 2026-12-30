@@ -234,6 +234,7 @@ static cJSON *build_cfg_json(void)
     cJSON_AddBoolToObject(o, "wake_boost", op.wake_boost);
     cJSON_AddBoolToObject(o, "show_summary", op.show_summary);
     cJSON_AddBoolToObject(o, "brief_wake", op.brief_wake);
+    cJSON_AddNumberToObject(o, "wake_min", csi_motion_wake_min_get()); /* v2.0.20 자동 기상 시각(KST 분) */
     cJSON_AddNumberToObject(o, "day_bright", ui_day_bright_get());
     cJSON_AddNumberToObject(o, "sleep_bright", ui_sleep_bright_get());
     cJSON_AddNumberToObject(o, "volume", brief_player_volume_get());
@@ -310,6 +311,9 @@ static void apply_cfg_json(const cJSON *root)
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(root, "brief_wake")) != NULL && cJSON_IsBool(j)) {
         csi_motion_set_opt(V2OPT_BRIEF_WAKE, cJSON_IsTrue(j));
+    }
+    if ((j = cJSON_GetObjectItemCaseSensitive(root, "wake_min")) != NULL && cJSON_IsNumber(j)) {
+        csi_motion_wake_min_set(j->valueint); /* v2.0.20 자동 기상 시각(KST 분, 06:00~11:00로 클램프) */
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(root, "day_bright")) != NULL && cJSON_IsNumber(j)) {
         ui_day_bright_set(j->valueint);
@@ -669,6 +673,7 @@ static esp_err_t api_state_get(httpd_req_t *req)
             cJSON_AddStringToObject(b, "text", st->briefing_text);
             const csi_opts_t op = csi_motion_get_opts();
             cJSON_AddBoolToObject(b, "auto_wake", op.brief_wake && (BRIEF_AUTOPLAY != 0));
+            cJSON_AddNumberToObject(b, "wake_min", csi_motion_wake_min_get());
             cJSON_AddStringToObject(b, "state", brief_player_state_name());
             cJSON_AddBoolToObject(b, "downloading", brief_player_brief_downloading());
 
@@ -871,30 +876,43 @@ static esp_err_t api_sleep_rec_list_get(httpd_req_t *req)
         snprintf(today, sizeof(today), "%04d-%02d-%02d", kt.tm_year + 1900, kt.tm_mon + 1, kt.tm_mday);
     }
     cJSON_AddStringToObject(o, "date", today);
+    cJSON_AddNumberToObject(o, "keep_days", SLEEP_REC_KEEP_DAYS); /* v2.0.20 */
     cJSON_AddBoolToObject(o, "sd", sd_store_ready());
     cJSON *arr = cJSON_AddArrayToObject(o, "clips");
     int count = 0;
     if (today[0] != '\0' && sd_store_ready()) {
+        /* v2.0.20: 최근 3일(오늘·어제·그제) 클립을 합쳐 반환, 항목마다 date 필드 포함.
+         * 배열은 기존 SLEEP_REC_LIST_MAX(200) 상한을 날짜 합산에도 그대로 적용(PSRAM 할당). */
         sleep_rec_file_t *fl = (sleep_rec_file_t *)heap_caps_malloc(sizeof(*fl) * SLEEP_REC_LIST_MAX,
                                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (fl == NULL) {
             fl = (sleep_rec_file_t *)malloc(sizeof(*fl) * SLEEP_REC_LIST_MAX);
         }
         if (fl != NULL) {
-            count = sd_sleep_rec_list(today, fl, SLEEP_REC_LIST_MAX);
-            for (int i = 0; i < count; i++) {
-                cJSON *it = cJSON_CreateObject();
-                cJSON_AddStringToObject(it, "name", fl[i].name);
-                char rel[32];
-                snprintf(rel, sizeof(rel), "%s/%s", today, fl[i].name);
-                cJSON_AddStringToObject(it, "path", rel);
-                char hms[12];
-                snprintf(hms, sizeof(hms), "%c%c:%c%c:%c%c", fl[i].name[0], fl[i].name[1], fl[i].name[2], fl[i].name[3],
-                         fl[i].name[4], fl[i].name[5]);
-                cJSON_AddStringToObject(it, "time", hms);
-                cJSON_AddNumberToObject(it, "ms", fl[i].ms);
-                cJSON_AddNumberToObject(it, "size", fl[i].size);
-                cJSON_AddItemToArray(arr, it);
+            const int64_t now_epoch = (int64_t)time(NULL);
+            for (int k = 0; k < SLEEP_REC_KEEP_DAYS && count < SLEEP_REC_LIST_MAX; k++) {
+                char day[12];
+                struct tm dt;
+                const time_t ktime = (time_t)(now_epoch - (int64_t)k * 86400 + 9 * 3600);
+                gmtime_r(&ktime, &dt);
+                snprintf(day, sizeof(day), "%04d-%02d-%02d", dt.tm_year + 1900, dt.tm_mon + 1, dt.tm_mday);
+                const int n = sd_sleep_rec_list(day, fl, SLEEP_REC_LIST_MAX - count);
+                for (int i = 0; i < n; i++) {
+                    cJSON *it = cJSON_CreateObject();
+                    cJSON_AddStringToObject(it, "name", fl[i].name);
+                    cJSON_AddStringToObject(it, "date", day);
+                    char rel[32];
+                    snprintf(rel, sizeof(rel), "%s/%s", day, fl[i].name);
+                    cJSON_AddStringToObject(it, "path", rel);
+                    char hms[12];
+                    snprintf(hms, sizeof(hms), "%c%c:%c%c:%c%c", fl[i].name[0], fl[i].name[1], fl[i].name[2],
+                             fl[i].name[3], fl[i].name[4], fl[i].name[5]);
+                    cJSON_AddStringToObject(it, "time", hms);
+                    cJSON_AddNumberToObject(it, "ms", fl[i].ms);
+                    cJSON_AddNumberToObject(it, "size", fl[i].size);
+                    cJSON_AddItemToArray(arr, it);
+                    count++;
+                }
             }
             heap_caps_free(fl);
         }
@@ -968,7 +986,7 @@ static esp_err_t api_sleep_rec_delete_post(httpd_req_t *req)
     int deleted = 0;
     if (all) {
         deleted = sd_sleep_rec_clear_all();
-        sd_log("SLEEP", "웹 잠꼬대 녹음 전체 삭제 — %d개 폴더", deleted);
+        sd_log("SLEEP", "웹 잠꼬대 녹음 전체 삭제(보관 중인 모든 날짜) — %d개 폴더", deleted);
     } else {
         if (!sleep_rec_rel_path_ok(rel)) {
             return send_err(req, "bad path");

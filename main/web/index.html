@@ -250,6 +250,10 @@
         <div class="row-l"><b>기상 시 아침 브리핑 1회 낭독</b><span>오늘 날짜 브리핑일 때만 딩동 후 재생</span></div>
         <label class="sw"><input type="checkbox" id="opBriefWake" onchange="setOpt('brief_wake',this.checked)"><span class="sl"></span></label>
       </div>
+      <div class="row">
+        <div class="row-l"><b>자동 기상 시각</b><span>이 시각이 되면 움직임이 적어도 기상 처리하고 브리핑을 읽어요</span></div>
+        <input type="time" id="wakeTime" min="06:00" max="11:00" value="08:00" onchange="setWakeTime(this.value)" style="background:transparent;color:inherit;border:1px solid #444;border-radius:8px;padding:6px">
+      </div>
       <div class="row" style="border-bottom:0">
         <div class="row-l"><b>오늘 브리핑</b><span id="brText" style="display:block;max-height:52px;overflow:hidden">-</span></div>
       </div>
@@ -270,7 +274,7 @@
         <div class="badge" id="recBadge">-</div>
       </div>
       <div class="row">
-        <div class="row-l"><b>잠꼬대 녹음 켜기</b><span>잠들면 자동 녹음 시작 · 기상 판정 때 정지 · SD 하루치만 보관</span></div>
+        <div class="row-l"><b>잠꼬대 녹음 켜기</b><span>잠들면 자동 녹음 시작 · 기상 판정 때 정지 · SD 3일치 보관</span></div>
         <label class="sw"><input type="checkbox" id="opRecEn" onchange="setOpt('rec_en',this.checked)"><span class="sl"></span></label>
       </div>
       <div class="range-box" style="margin-top:8px">
@@ -292,7 +296,7 @@
       <div class="btn-row tri">
         <button class="btn pri" id="recPlayAll" onclick="recToggleAll()">전체 연속 듣기</button>
         <button class="btn" onclick="recReload(true)">목록 새로고침</button>
-        <button class="btn red" onclick="recDelAll()">오늘 클립 전체 삭제</button>
+        <button class="btn red" onclick="recDelAll()">클립 전체 삭제</button>
       </div>
       <div id="recList"><div class="hint" style="text-align:left;padding-top:8px">잠꼬대 클립을 불러오는 중...</div></div>
     </div>
@@ -617,6 +621,7 @@ function renderBrief(b){
   $('brBadge').className=b.ready_today?'badge':'badge amber';
   $('brText').textContent=b.text?b.text.slice(0,120)+'…':'-';
   $('opBriefWake').checked=!!b.auto_wake;
+  if(b.wake_min!=null&&document.activeElement!==$('wakeTime'))$('wakeTime').value=String(Math.floor(b.wake_min/60)).padStart(2,'0')+':'+String(b.wake_min%60).padStart(2,'0');
 }
 
 /* v2.0.4: QMI8658 실시간 상태 한 줄 — display.imu_ok / imu_ax·imu_ay·imu_az(g) / rot */
@@ -718,6 +723,7 @@ async function setRange(k,v,lbl,unit){
   $(lbl).textContent=v+unit;
   const r=await post('/api/cfg',{[k]:+v});toast(r.ok?'저장됨':'저장 실패');
 }
+async function setWakeTime(v){const m=hmMin(v);if(m<360||m>660){toast('06:00~11:00 사이로 골라주세요');return}const r=await post('/api/cfg',{wake_min:m});toast(r.ok?'자동 기상 '+v+' 저장':'저장 실패')}
 async function briefPlay(){const r=await post('/api/briefing/play',{});toast(r.ok?'브리핑 재생 요청':'요청 실패')}
 async function welcomePlay(){const r=await post('/api/welcome/test',{});toast(r.ok?(r.ready?'귀가 안내 재생 요청':'오늘 귀가 안내 없음 — 기본 환영 재생'):'요청 실패')}
 /* v2.0.15 [마감 분석 듣기] — 누르면 Gist 즉시 갱신(최대 9초) 후 오늘자 closing_* 재생. 귀가 안내(welcome_*)와 분리. */
@@ -851,7 +857,7 @@ function renderRecState(sr){
   $('opRecEn').checked=!!sr.en;
   if(sr.thr!=null){$('recSens').value=sr.thr;$('recSensLbl').textContent=recLabel(sr.thr)+' ('+sr.thr+')'}
   const info=$('recInfo');
-  info.textContent='오늘 클립 '+(sr.clips_today||0)+'개 · 문턱 '+(sr.amp_thr!=null?sr.amp_thr:'-')+' · '+((sr.armed||sr.state===2)?'녹음 무장됨 (소리 감지 중)':'잠들기 전 (대기)')+' · SD /sdcard/sleep_rec/ 하루치 보관';
+  info.textContent='오늘 클립 '+(sr.clips_today||0)+'개 · 문턱 '+(sr.amp_thr!=null?sr.amp_thr:'-')+' · '+((sr.armed||sr.state===2)?'녹음 무장됨 (소리 감지 중)':'잠들기 전 (대기)')+' · SD /sdcard/sleep_rec/ 3일치 보관';
 }
 /* ---- v2.0.8 삼성 녹음기 스타일 파형 플레이어 ----
  * 클립 WAV를 ArrayBuffer로 받아 직접 RIFF/WAV 16-bit PCM 파싱(recParseWav) → 막대 진폭 배열
@@ -1221,14 +1227,14 @@ async function recReload(force){
     if(recAllOn){const k=clips.findIndex(c=>c.path===recSelPath);if(k<0)recAllStop();else recAllIdx=k}
     const box=$('recList');box.innerHTML='';
     if(!clips.length){
-      box.innerHTML='<div class="hint" style="text-align:left;padding-top:8px">'+(j.sd?'오늘 저장된 잠꼬대 클립이 없어요.':'SD카드가 없어요.')+'</div>';
+      box.innerHTML='<div class="hint" style="text-align:left;padding-top:8px">'+(j.sd?'최근 3일 저장된 잠꼬대 클립이 없어요.':'SD카드가 없어요.')+'</div>';
       recStopSel();
       return;
     }
     clips.forEach(c=>{
       const d=document.createElement('div');d.className='clip';d.dataset.path=c.path;
       const meta=document.createElement('div');meta.className='clip-meta';
-      meta.innerHTML='<b>'+esc(c.time)+'</b><span>'+(c.ms/1000).toFixed(1)+'초 · '+fmtSize(c.size)+'</span>';
+      meta.innerHTML='<b>'+esc((c.date?c.date.slice(5)+' ':'')+c.time)+'</b><span>'+(c.ms/1000).toFixed(1)+'초 · '+fmtSize(c.size)+'</span>';
       const act=document.createElement('div');act.className='clip-act';
       const pl=document.createElement('button');pl.className='btn sm pri';pl.textContent='▶ 듣기';pl.onclick=ev=>{ev.stopPropagation();recPick(c.path)};
       const del=document.createElement('button');del.className='btn sm red';del.textContent='삭제';del.onclick=ev=>{ev.stopPropagation();recDel(c.path)};
@@ -1255,7 +1261,7 @@ async function recDelAll(){
   try{
     const r0=await api('/api/sleep_rec/list');const n=(r0.clips||[]).length;
     if(!n){toast('삭제할 클립이 없어요');return}
-    if(!confirm('오늘 잠꼬대 클립 '+n+'개를 모두 삭제할까요?'))return;
+    if(!confirm('최근 3일 잠꼬대 클립 '+n+'개를 모두 삭제할까요?'))return;
     const r=await post('/api/sleep_rec/delete',{all:true});
     toast(r&&r.ok?('전체 삭제됨 ('+(r.deleted||0)+')'):'삭제 실패'+(r&&r.error?' — '+r.error:''));
     if(r&&r.ok)recStopSel();
