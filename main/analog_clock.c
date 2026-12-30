@@ -14,8 +14,8 @@
  *  바늘·움직임 선 갱신: 40ms(25fps) LVGL 타이머.
  *    gettimeofday() 의 소수초(s = tm_sec + tv_usec/1e6)로 연속 각도를 계산하고,
  *    CSI 모션 점수(0~100)로 양옆 금색 선 길이(half = 6 + 132×score/100)를 부드럽게 늘리고 줄인다.
- *    바뀐 영역만 lv_obj_invalidate_area() 로 다시 그린다. 수면 중(ui_sleeping) 또는 알림 팝업 중
- *    (ui_popup_active)에는 정수 초만(1fps 절전).
+ *    바뀐 영역만 lv_obj_invalidate_area() 로 다시 그린다. 수면 중에도 25fps 오토매틱 스윕을 유지하고,
+ *    알림 팝업 중(ui_popup_active)에만 정수 초만 그려 1fps 절전한다.
  *  HUD 아이콘: Wi-Fi 연결(mode>0) · 배터리 잔량(ui_battery_percent) · SD 마운트 · 날씨 코드(WMO)가
  *              바뀔 때만 다시 그린다. v2.0.10: 우상 SD 아이콘 → 배터리 아이콘, SD 는 그 아래 작은 별(★).
  */
@@ -310,7 +310,7 @@ static void sync_lines_locked(bool force)
     bool active = false;
     csi_motion_peek(&score, &active);
     const float target = clock_hud_line_half(score);
-    const bool slow = ui_sleeping() || ui_popup_active();
+    const bool slow = ui_popup_active();
     if (force || slow) {
         s_half = target; /* 1fps 절전 중에는 바로 반영 */
     } else {
@@ -449,10 +449,10 @@ static void analog_timer_cb(lv_timer_t *t)
     sync_status_locked(false);
 
     float hr = 0.0f, mn = 0.0f, sc = 0.0f;
-    const bool slow = ui_sleeping() || ui_popup_active();
+    const bool slow = ui_popup_active();
     if (ok) {
         if (slow) {
-            /* 수면 중·알림 팝업 중: 1fps 절전 (정수 초) */
+            /* 알림 팝업 중: 1fps 절전 (정수 초) */
             if (tm.tm_sec == s_slow_sec) {
                 return;
             }
