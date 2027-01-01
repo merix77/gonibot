@@ -48,7 +48,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.20"
+#define FW_VERSION "2.0.21"
 #endif
 
 #define FW_NAME "고니봇"
@@ -106,8 +106,8 @@
 #define NVS_KEY_AWAY_END    "away_end"    /* u32: 자동 감시 끝 (KST 분 포함, 기본 1199 = 19:59) */
 #define NVS_KEY_AWAY_COOL   "away_cool"   /* u32: 쿨다운 초 (60~3600, 기본 600) */
 #define NVS_KEY_ALERT_TOPIC "alert_topic" /* str: 알림 전용 ntfy 토픽 (비면 ntfy_topic 에서 자동 파생) */
-/* v2.0.20: 수면 세션 스냅샷(blob — 재부팅 보존, 정상 마감 시 삭제) · 자동 기상 시각(u32 KST 분, 기본 480=08:00) */
-#define NVS_KEY_SLEEP_SNAP  "slp_snap"
+/* v2.0.21: 수면 세션 스냅샷은 SD 파일(SD_SLEEP_SNAP_FILE) — PSRAM 스택 csi_task 에서 NVS 호출 금지(패닉 원인).
+ * 자동 기상 시각(u32 KST 분, 기본 480=08:00)만 NVS. (v2.0.20 의 slp_snap NVS blob 은 더 이상 쓰지 않는다) */
 #define NVS_KEY_WAKE_MIN    "wake_min"
 
 /* v2opt 비트 */
@@ -186,6 +186,10 @@
 #define WAKE_AUTO_MAX_MIN     660     /* 자동 기상 시각 상한 11:00 */
 #define SLEEP_SNAP_MAX_H      16      /* v2.0.20: 스냅샷 세션이 이보다 오래되면 무시 (시간) */
 #define SLEEP_SNAP_PERIOD_S   60      /* v2.0.20: 수면 중 스냅샷 주기 저장 간격 (초) */
+#define CSI_FAILSAFE_PANIC_MAX 3      /* v2.0.21: 연속 패닉이 이 횟수에 닿을 때만 CSI 페일세이프 OFF (1~2회는 자동 복구) */
+#define CSI_FAILSAFE_STABLE_S 600     /* v2.0.21: CSI 켜진 채 이만큼 안정 구동하면 연속 패닉 카운터 리셋 (초) */
+#define CSI_FAILSAFE_RETRY_S  1800    /* v2.0.21: 페일세이프 OFF 후 이만큼 지나면 CSI 1회 자동 재시도 (초) */
+#define CSI_HW_WARMUP_S       60      /* v2.0.21: CSI 하드웨어 시작 직후 빈 방 확정·귀가 환영·외출 알림 보류 (초) */
 #define WAKE_PAUSE_MAX_S      30      /* v2.0.11: 기상 판정 중 30초 이하 짧은 멈춤은 리셋하지 않고 허용 (초과 시 리셋) */
 #define TOSS_SCORE            25      /* 뒤척임 점수 문턱 */
 #define TOSS_GAP_MIN          5       /* 뒤척임 간 최소 간격 (분) */
@@ -276,6 +280,9 @@
 #define SD_ROOT             "/sdcard"
 #define SD_SLEEP_REC_DIR    "/sdcard/sleep_rec"
 #define SD_SLEEP_DIR        "/sdcard/sleep"
+#define SD_SLEEP_SNAP_FILE  "/sdcard/sleep/session.bin" /* v2.0.21: 수면 세션 스냅샷 (SD — PSRAM 스택에서 NVS 금지) */
+#define SD_SLEEP_SNAP_TMP   "/sdcard/sleep/session.tmp"
+#define SD_BRIEF_PLAYED_FILE "/sdcard/briefing/played.date" /* v2.0.21: 브리핑 재생 날짜 (SD — audio_task PSRAM 스택) */
 #define SD_BRIEF_DIR        "/sdcard/briefing"
 #define SD_BRIEF_FILE       "/sdcard/briefing/today.wav"
 #define SD_BRIEF_META       "/sdcard/briefing/today.date"

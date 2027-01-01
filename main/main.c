@@ -363,7 +363,7 @@ void app_main(void)
     web_server_start();
 
     /* v2.0.2: status·ntfy·csi 태스크는 PSRAM 스택(실패 시 내부 SRAM 폴백) — 내부 SRAM 여유 확보.
-     *  brief audio_task(16KB)는 NVS 쓰기를 하므로 내부 SRAM 그대로. */
+     *  brief audio_task(16KB)는 v2.0.21부터 PSRAM 스택(재생 날짜 SD 이전으로 NVS 호출 제거). */
     csi_motion_init();
     away_alert_init(); /* v2.0.15: 외출(빈 방) 침입 알림 전용 태스크 (PSRAM 스택 · NVS 읽기만, HTTPS 는 awake 태스크 안에서만) */
     /* v2.0.1: brief_player·ntfy_rx 는 Wi-Fi 연결 + 5초 뒤에 시작 (부팅 피크 SRAM 경합 완화) */

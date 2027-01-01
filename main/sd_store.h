@@ -44,6 +44,16 @@ bool sd_sleep_csv_clear_all(void);
 bool sd_sleep_csv_path(const char *ym, char *out, size_t len);
 bool sd_sleep_csv_exists(const char *ym);
 
+/* ---------- v2.0.21 수면 세션 스냅샷: /sdcard/sleep/session.bin (원자적 tmp→rename 교체) ----------
+ * PSRAM 스택 태스크(csi_task)에서 불러도 안전하다 (FATFS/SDMMC 는 SPI 플래시 캐시를 건드리지 않음). */
+bool sd_sleep_snap_save(const void *data, size_t len);
+bool sd_sleep_snap_load(void *buf, size_t cap, size_t *out_len); /* 파일 없으면 false */
+void sd_sleep_snap_clear(void);
+
+/* ---------- v2.0.21 브리핑 재생 날짜: /sdcard/briefing/played.date ---------- */
+bool sd_brief_played_save(const char *date);
+bool sd_brief_played_load(char *out, size_t len);
+
 /* ---------- 아침 브리핑 로컬 캐시: /sdcard/briefing/today.wav ---------- */
 bool sd_brief_cache_save(const char *date, const uint8_t *data, size_t len);
 /* date가 NULL/""이거나 today.date와 같으면 today.wav를 PSRAM에 읽어 온다 */

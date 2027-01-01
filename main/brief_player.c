@@ -177,20 +177,6 @@ static bool nvs_get_str_copy(const char *key, char *out, size_t len)
     return ok;
 }
 
-static bool nvs_set_str_commit(const char *key, const char *val)
-{
-    nvs_handle_t h;
-    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
-        return false;
-    }
-    esp_err_t e = nvs_set_str(h, key, val);
-    if (e == ESP_OK) {
-        e = nvs_commit(h);
-    }
-    nvs_close(h);
-    return e == ESP_OK;
-}
-
 /* ---------- 볼륨 · EQ 설정 ---------- */
 static int s_vol = -1;
 static int s_spk_eq = -1;
@@ -880,7 +866,9 @@ static void mark_played(const char *date)
         return;
     }
     snprintf(s_played_date, sizeof(s_played_date), "%s", date);
-    nvs_set_str_commit(NVS_KEY_BRIEF_PLAY, date);
+    /* v2.0.21: NVS → SD 파일. audio_task 가 PSRAM 스택이라 NVS(SPI 플래시) 호출 금지.
+     * SD 가 없으면 RAM 값만 유지된다(재부팅 시 하루 1회 보장이 풀릴 수 있음 — SD 캐시와 같은 전제). */
+    (void)sd_brief_played_save(date);
 }
 
 bool brief_player_brief_played_today(void)
@@ -1472,12 +1460,22 @@ void brief_player_init(void)
     }
     (void)brief_player_volume_get();
     (void)brief_player_spk_eq_get();
-    nvs_get_str_copy(NVS_KEY_BRIEF_PLAY, s_played_date, sizeof(s_played_date));
+    /* v2.0.21: 재생 날짜는 SD 파일 우선, 없으면 기존 NVS 값으로 마이그레이션(읽기만, 내부 스택인 init 에서) */
+    if (!sd_brief_played_load(s_played_date, sizeof(s_played_date))) {
+        nvs_get_str_copy(NVS_KEY_BRIEF_PLAY, s_played_date, sizeof(s_played_date));
+    }
     if (s_st == NULL) {
         s_st = (status_snapshot_t *)big_alloc(sizeof(status_snapshot_t));
     }
-    /* 내부 SRAM 스택 — HTTPS(TLS) 핸드셰이크와 SD/NVS 쓰기를 이 태스크가 직접 한다 (PSRAM 스택 금지) */
-    const BaseType_t tr = xTaskCreate(audio_task, "bpaudio", 16384, NULL, 5, NULL);
+    /* v2.0.21: PSRAM 스택으로 이전해 내부 SRAM 16KB 확보 (실패 시 내부 SRAM 폴백).
+     * audio_task 안의 NVS 호출을 전부 제거했다: 재생 날짜는 SD 파일, 볼륨/EQ 는 init 에서
+     * RAM 캐시에 올려둔 뒤 읽기만 한다. HTTPS·SD·I2S 재생은 PSRAM 스택에서 안전하다.
+     * 이 태스크 안에 앞으로도 NVS·OTA·플래시 파일시스템 호출을 넣지 않는다. */
+    BaseType_t tr = xTaskCreatePinnedToCoreWithCaps(audio_task, "bpaudio", 16384, NULL, 5, NULL, tskNO_AFFINITY,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (tr != pdPASS) {
+        tr = xTaskCreate(audio_task, "bpaudio", 16384, NULL, 5, NULL);
+    }
     if (tr != pdPASS) {
         ESP_LOGE(TAG, "오디오 태스크 생성 실패");
     } else {

@@ -207,6 +207,8 @@ static int s_wake_min = WAKE_AUTO_DEFAULT_MIN;
 static bool s_snap_checked = false;   /* 부팅 후 시간동기화 뒤 스냅샷 복원 1회 시도 */
 static int64_t s_snap_saved_at = 0;
 static bool s_suppress_brief = false; /* 오후 마감 복원 등 브리핑을 울리면 안 되는 마감 */
+static volatile bool s_hw_reset_pending = false; /* v2.0.21: CSI 하드웨어 시작 → 빈 방 타이머 리셋 대기 */
+static int64_t s_hw_warmup_until = 0;           /* v2.0.21: 이 시각까지 빈 방 확정·환영·외출 알림 보류 */
 
 static sleep_report_t s_report;
 static sleep_day_t s_week[14];
@@ -308,9 +310,11 @@ static void config_load(void)
     nvs_close(h);
 }
 
-/* ---------- v2.0.20 수면 세션 스냅샷 (재부팅 보존) ----------
- * enter_sleep·뒤척임·각성·1분 주기로 활성 세션을 NVS blob 에 저장하고, 정상 마감 시 지운다.
- * 부팅 후 시간동기화가 되면 1회 복원(야간~아침) 또는 마감 저장(오후 이후)해 기록 유실을 막는다. */
+/* ---------- v2.0.20 수면 세션 스냅샷 (재부팅 보존) · v2.0.21 SD 파일로 이전 ----------
+ * enter_sleep·뒤척임·각성·1분 주기로 활성 세션을 SD 파일(session.bin)에 저장하고, 정상 마감 시 지운다.
+ * 부팅 후 시간동기화가 되면 1회 복원(야간~아침) 또는 마감 저장(오후 이후)해 기록 유실을 막는다.
+ * v2.0.20 은 NVS blob 이었는데, csi_task 가 PSRAM 스택이라 NVS(SPI 플래시) 호출이 캐시 정지 assert
+ * 패닉을 냈다(2027-01-01 00:13 실기). SD(FATFS/SDMMC)는 PSRAM 스택에서 안전하므로 SD 로 옮겼다. */
 #define SLEEP_SNAP_MAGIC 0x534C5031u /* "SLP1" */
 typedef struct {
     uint32_t magic;
@@ -344,7 +348,7 @@ static void sleep_snap_save(int64_t now, bool force)
         return;
     }
     if (!force && s_snap_saved_at > 0 && (now - s_snap_saved_at) < SLEEP_SNAP_PERIOD_S) {
-        return; /* 과도한 NVS 쓰기 방지 */
+        return; /* 과도한 SD 쓰기 방지 */
     }
     sleep_snap_t s;
     memset(&s, 0, sizeof(s));
@@ -358,30 +362,14 @@ static void sleep_snap_save(int64_t now, bool force)
     s.awake_cnt = s_awake_cnt;
     memcpy(s.awake_times, s_awake_times, sizeof(s.awake_times));
     s.cksum = sleep_snap_cksum(&s);
-    nvs_handle_t h;
-    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
-        return;
-    }
-    esp_err_t e = nvs_set_blob(h, NVS_KEY_SLEEP_SNAP, &s, sizeof(s));
-    if (e == ESP_OK) {
-        e = nvs_commit(h);
-    }
-    nvs_close(h);
-    if (e == ESP_OK) {
+    if (sd_sleep_snap_save(&s, sizeof(s))) {
         s_snap_saved_at = now;
     }
 }
 
 static void sleep_snap_erase(void)
 {
-    nvs_handle_t h;
-    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
-        return;
-    }
-    if (nvs_erase_key(h, NVS_KEY_SLEEP_SNAP) == ESP_OK) {
-        (void)nvs_commit(h);
-    }
-    nvs_close(h);
+    sd_sleep_snap_clear();
     s_snap_saved_at = 0;
 }
 
@@ -1244,14 +1232,8 @@ static bool sleep_snap_restore(int64_t now, int h)
 {
     sleep_snap_t s;
     memset(&s, 0, sizeof(s));
-    size_t len = sizeof(s);
-    nvs_handle_t nh;
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nh) != ESP_OK) {
-        return false;
-    }
-    const esp_err_t e = nvs_get_blob(nh, NVS_KEY_SLEEP_SNAP, &s, &len);
-    nvs_close(nh);
-    if (e != ESP_OK) {
+    size_t len = 0;
+    if (!sd_sleep_snap_load(&s, sizeof(s), &len)) {
         return false; /* 스냅샷 없음 — 정상 */
     }
     bool ok = len == sizeof(s) && s.magic == SLEEP_SNAP_MAGIC && s.ver == 1 &&
@@ -1322,6 +1304,18 @@ static void sleep_engine_tick(int64_t now, int score)
     const bool morning = csi_is_wake_hour(h) != 0;    /* v2.0.20: 06:00~12:00 */
     const bool active = s_active;
 
+    /* v2.0.21: CSI 하드웨어가 실제로 시작된 뒤 첫 틱 — 빈 방 타이머를 시작 시각으로 리셋하고
+     * 60초 워밍업 동안 빈 방 확정·귀가 환영·외출 알림을 보류한다.
+     * (페일세이프 OFF 동안 last_motion 이 부팅 시각에 묶여 수동 ON 1초 만에 빈 방 오탐하던 문제) */
+    if (s_hw_reset_pending) {
+        s_hw_reset_pending = false;
+        csi_welcome_reset(&s_home, now);
+        away_alert_reset(now);
+        csi_quiet_reset(&s_quiet);
+        s_hw_warmup_until = now + CSI_HW_WARMUP_S;
+        sd_log("CSI", "CSI 시작 — 빈 방 타이머 리셋 · %d초 워밍업", CSI_HW_WARMUP_S);
+    }
+
     /* v2.0.20: 부팅 후 시간동기화 뒤 수면 스냅샷 복원/마감 1회 */
     if (!s_snap_checked) {
         s_snap_checked = true;
@@ -1353,9 +1347,10 @@ static void sleep_engine_tick(int64_t now, int score)
          *    창 안에 score >= HOME_WELCOME_SCORE(45) 또는 15초 연속 active 면 발동, 아니면 해제.
          *  - 1틱짜리 전파 노이즈는 후보만 취소하고 빈 방·마지막 움직임을 그대로 둔다.
          *  - 옵션 OFF · 환영 시간 외(20:00~23:59) · 쿨다운 중에는 발동 없이 기존처럼 즉시 해제. */
+        const bool warmup = now < s_hw_warmup_until; /* v2.0.21: 워밍업 중 빈 방·환영 판정 보류 */
         const bool was_empty = s_home.empty;
         const bool welcome_ok = (s_opt & V2OPT_HOME) != 0 && csi_is_welcome_hour(h) != 0 && now >= s_home.cooldown_until;
-        if (csi_welcome_step(&s_home, now, score, active, welcome_ok) == CSI_WELCOME_TRIGGER) {
+        if (!warmup && csi_welcome_step(&s_home, now, score, active, welcome_ok) == CSI_WELCOME_TRIGGER) {
             trigger_welcome(now, score);
         }
         if (s_home.empty && !was_empty) {
@@ -1367,8 +1362,11 @@ static void sleep_engine_tick(int64_t now, int score)
             ui_wake_boost_pulse(WAKE_BOOST_MS);
             sd_log("CSI", "큰 움직임 피크 score=%d → 화면 5초 30%% 부스트", score);
         }
-        /* v2.0.15: 외출(출근 후 빈 방) 침입 알림 — 빈 방 30분 무움직임 뒤 확실한 움직임이면 ntfy 폰 푸시 */
-        away_alert_tick(now, score, active);
+        /* v2.0.15: 외출(출근 후 빈 방) 침입 알림 — 빈 방 30분 무움직임 뒤 확실한 움직임이면 ntfy 폰 푸시
+         * v2.0.21: 워밍업 중에는 보류 (시작 직후 score 튐 오탐 방지) */
+        if (!warmup) {
+            away_alert_tick(now, score, active);
+        }
         /* v2.0.15: 아침 움직임 브리핑 폴백 — 06:00~11:59 KST 에서만. 00:00~05:59 수면 시간대에는 절대 재생 안 함 */
         if (h >= BRIEF_FALLBACK_START_HOUR && h < BRIEF_FALLBACK_END_HOUR) {
             brief_fallback_tick(now, score, active);
@@ -1535,14 +1533,20 @@ static void process_tick(int64_t dt_ms, uint32_t *prev_pkts, int *warm)
     }
 }
 
-/* ---------- RTC 메모리 페일세이프 (v2.0.1) ----------
- * CSI 하드웨어를 켠 적이 있는 상태에서 패닉/WDT 로 재부팅되면, 이번 부팅에서는 CSI 를 자동으로 끈다.
- * 그래야 v2.0.0 처럼 Wi-Fi 가 붙는 순간 곧바로 부트루프에 빠져도 웹 UI(OTA·CSI 켜기)로 무선 복구가 가능하다.
- * (전원을 끊으면 RTC 메모리는 초기화되고 magic 이 맞지 않으면 그대로 CSI 를 켠다. 웹에서 CSI ON 하면 이번 부팅은 다시 켜진다.) */
+/* ---------- RTC 메모리 페일세이프 (v2.0.1 · v2.0.21 연속 패닉 카운터) ----------
+ * v2.0.1: CSI 켠 상태에서 패닉/WDT 1회면 이번 부팅 CSI OFF (부트루프 무선 복구 통로 확보).
+ * v2.0.21: 단발 패닉(CSI 무관 원인 포함)에도 수면·브리핑이 하루 종일 멈추는 문제가 있어,
+ * 연속 패닉이 CSI_FAILSAFE_PANIC_MAX(3)회에 닿을 때만 OFF 한다. 1~2회는 CSI 를 켜 자동 복구하고,
+ * CSI 켜진 채 CSI_FAILSAFE_STABLE_S(10분) 안정 구동하면 카운터를 리셋한다.
+ * 페일세이프 OFF 중에도 CSI_FAILSAFE_RETRY_S(30분) 뒤 1회 자동 재시도하고, 화면 팝업으로 알린다.
+ * (전원을 끊으면 RTC 메모리는 초기화되고 magic 이 맞지 않으면 카운터 0부터 시작한다.) */
 #define CSI_RTC_MAGIC 0x43534931u /* "CSI1" */
 RTC_NOINIT_ATTR static uint32_t s_rtc_csi_magic;
 RTC_NOINIT_ATTR static uint32_t s_rtc_csi_active;
+RTC_NOINIT_ATTR static uint32_t s_rtc_panic_streak; /* v2.0.21: 연속 패닉 횟수 */
 static bool s_csi_failsafe = false;
+static bool s_failsafe_was_en = false; /* 페일세이프로 끄기 전 설정값 (자동 재시도 복원용) */
+static bool s_failsafe_retried = false;
 
 /* ---------- Wi-Fi CSI 하드웨어 ---------- */
 static int s_sock = -1;
@@ -1716,11 +1720,28 @@ static void csi_task(void *arg)
             sd_log("CSI", "부팅 %d초 경과 — CSI 하드웨어 시작 허용", (int)(CSI_BOOT_DELAY_MS / 1000));
             ESP_LOGI(TAG, "부팅 %d초 경과 — CSI 시작 허용", (int)(CSI_BOOT_DELAY_MS / 1000));
         }
+        /* v2.0.21: CSI 켜진 채 10분 안정 구동 → 연속 패닉 카운터 리셋 */
+        if (hw_on && s_rtc_panic_streak > 0 && s_boot_ms > 0 &&
+            (now_ms - s_boot_ms) >= (int64_t)CSI_FAILSAFE_STABLE_S * 1000) {
+            sd_log("CSI", "안정 구동 %d분 — 연속 패닉 카운터 리셋 (이전 %lu회)",
+                   CSI_FAILSAFE_STABLE_S / 60, (unsigned long)s_rtc_panic_streak);
+            s_rtc_panic_streak = 0;
+        }
+        /* v2.0.21: 페일세이프 OFF 30분 뒤 1회 자동 재시도 (원래 켜져 있던 경우만) */
+        if (s_csi_failsafe && !s_failsafe_retried && s_failsafe_was_en && s_boot_ms > 0 &&
+            (now_ms - s_boot_ms) >= (int64_t)CSI_FAILSAFE_RETRY_S * 1000) {
+            s_failsafe_retried = true;
+            s_csi_failsafe = false;
+            s_en = true;
+            sd_log("CSI", "페일세이프 %d분 경과 — CSI 자동 재시도", CSI_FAILSAFE_RETRY_S / 60);
+            ESP_LOGW(TAG, "CSI 페일세이프 자동 재시도");
+        }
         const bool want = boot_ready && s_en && (wifi_mgr_state() == WIFI_MGR_CONNECTED);
         if (want && !hw_on) {
             if (csi_hw_start()) {
                 hw_on = true;
                 s_hw_on = true;
+                s_hw_reset_pending = true; /* v2.0.21: 빈 방 타이머 리셋 + 워밍업 (sleep_engine 첫 틱) */
                 hw_started_ms = now_ms;
                 dns_mode = false;
                 warm = 0;
@@ -1778,19 +1799,40 @@ void csi_motion_init(void)
     s_boot_ms = esp_timer_get_time() / 1000;
     config_load();
 
-    /* v2.0.1 페일세이프: 직전 부팅이 CSI 를 켠 상태에서 패닉·WDT 로 죽었다면 이번 부팅은 CSI OFF */
+    /* v2.0.21 페일세이프: 연속 패닉 카운터 — 3회 연속일 때만 CSI OFF, 1~2회는 자동 복구 */
     const esp_reset_reason_t rr = esp_reset_reason();
-    const bool crashed_after_csi = (s_rtc_csi_magic == CSI_RTC_MAGIC) && (s_rtc_csi_active != 0) &&
+    const bool rtc_valid = (s_rtc_csi_magic == CSI_RTC_MAGIC);
+    const bool crashed_after_csi = rtc_valid && (s_rtc_csi_active != 0) &&
                                    (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT ||
                                     rr == ESP_RST_WDT);
+    if (!rtc_valid) {
+        s_rtc_panic_streak = 0;
+    }
     s_rtc_csi_magic = CSI_RTC_MAGIC;
     s_rtc_csi_active = 0;
     if (crashed_after_csi) {
-        s_en = false;
-        s_csi_failsafe = true;
-        sd_log("CSI", "페일세이프: 직전 리셋 %s 후 CSI 자동 OFF — 웹에서 켤 때까지 CSI 하드웨어를 시작하지 않음",
-               (rr == ESP_RST_PANIC) ? "PANIC" : (rr == ESP_RST_TASK_WDT) ? "TASK_WDT" : (rr == ESP_RST_INT_WDT) ? "INT_WDT" : "WDT");
-        ESP_LOGW(TAG, "CSI 페일세이프 — 직전 재부팅(%d)이 CSI 사용 중 패닉이어서 이번 부팅은 CSI OFF", (int)rr);
+        if (s_rtc_panic_streak < 100) {
+            s_rtc_panic_streak++;
+        }
+        const char *rr_name = (rr == ESP_RST_PANIC) ? "PANIC" : (rr == ESP_RST_TASK_WDT) ? "TASK_WDT"
+                              : (rr == ESP_RST_INT_WDT) ? "INT_WDT" : "WDT";
+        if (s_rtc_panic_streak >= CSI_FAILSAFE_PANIC_MAX) {
+            s_failsafe_was_en = s_en;
+            s_en = false;
+            s_csi_failsafe = true;
+            sd_log("CSI", "페일세이프: 연속 패닉 %lu회(%s) — CSI 자동 OFF, %d분 뒤 자동 재시도 (웹에서 바로 켤 수도 있음)",
+                   (unsigned long)s_rtc_panic_streak, rr_name, CSI_FAILSAFE_RETRY_S / 60);
+            ESP_LOGW(TAG, "CSI 페일세이프 — 연속 패닉 %lu회로 이번 부팅은 CSI OFF",
+                     (unsigned long)s_rtc_panic_streak);
+            ui_show_popup("CSI 꺼짐", "연속 오류로 모션 감지가 꺼졌어요. 30분 뒤 자동 재시도합니다.", 30000);
+        } else {
+            sd_log("CSI", "직전 리셋 %s — 연속 패닉 %lu/%d회, CSI 자동 복구(켜고 시작)",
+                   rr_name, (unsigned long)s_rtc_panic_streak, CSI_FAILSAFE_PANIC_MAX);
+            ESP_LOGW(TAG, "직전 패닉 %lu/%d회 — CSI 자동 복구",
+                     (unsigned long)s_rtc_panic_streak, CSI_FAILSAFE_PANIC_MAX);
+        }
+    } else if (rr != ESP_RST_PANIC && rr != ESP_RST_INT_WDT && rr != ESP_RST_TASK_WDT && rr != ESP_RST_WDT) {
+        s_rtc_panic_streak = 0; /* 정상 재부팅·전원 인가 — 연속 패닉 아님 */
     }
     csi_timeline_reset(&s_tl_state);
     memset(&s_report, 0, sizeof(s_report));
@@ -1853,6 +1895,9 @@ bool csi_motion_set_enabled(bool en)
     s_en = en;
     if (en) {
         s_csi_failsafe = false; /* 사용자가 웹에서 켰으면 페일세이프 해제 */
+        s_rtc_panic_streak = 0; /* v2.0.21: 수동 ON 은 연속 패닉 카운터도 리셋 */
+    } else {
+        s_failsafe_was_en = false; /* v2.0.21: 수동 OFF 면 페일세이프 자동 재시도 취소 */
     }
     const bool ok = nvs_save_u8(NVS_KEY_CSI_EN, en ? 1 : 0);
     sd_log("CSI", "모션 감지 %s", en ? "ON" : "OFF");

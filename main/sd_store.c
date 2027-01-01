@@ -539,6 +539,113 @@ bool sd_sleep_csv_clear_all(void)
     return true;
 }
 
+/* ---------- v2.0.21 수면 세션 스냅샷 (SD 파일) ---------- */
+
+bool sd_sleep_snap_save(const void *data, size_t len)
+{
+    if (!s_ready || data == NULL || len == 0) {
+        return false;
+    }
+    sd_lock();
+    FILE *fp = fopen(SD_SLEEP_SNAP_TMP, "wb");
+    if (fp == NULL) {
+        sd_unlock();
+        return false;
+    }
+    const size_t w = fwrite(data, 1, len, fp);
+    const int cr = fclose(fp);
+    bool ok = (w == len) && (cr == 0);
+    if (ok) {
+        remove(SD_SLEEP_SNAP_FILE);
+        ok = (rename(SD_SLEEP_SNAP_TMP, SD_SLEEP_SNAP_FILE) == 0);
+    }
+    if (!ok) {
+        remove(SD_SLEEP_SNAP_TMP);
+    }
+    sd_unlock();
+    return ok;
+}
+
+bool sd_sleep_snap_load(void *buf, size_t cap, size_t *out_len)
+{
+    if (out_len) {
+        *out_len = 0;
+    }
+    if (!s_ready || buf == NULL || cap == 0) {
+        return false;
+    }
+    sd_lock();
+    FILE *fp = fopen(SD_SLEEP_SNAP_FILE, "rb");
+    if (fp == NULL) {
+        sd_unlock();
+        return false;
+    }
+    const size_t r = fread(buf, 1, cap, fp);
+    const bool extra = (fgetc(fp) != EOF); /* cap 보다 큰 파일은 손상으로 본다 */
+    fclose(fp);
+    sd_unlock();
+    if (extra || r == 0) {
+        return false;
+    }
+    if (out_len) {
+        *out_len = r;
+    }
+    return true;
+}
+
+void sd_sleep_snap_clear(void)
+{
+    if (!s_ready) {
+        return;
+    }
+    sd_lock();
+    remove(SD_SLEEP_SNAP_FILE);
+    remove(SD_SLEEP_SNAP_TMP);
+    sd_unlock();
+}
+
+/* ---------- v2.0.21 브리핑 재생 날짜 (SD 파일) ---------- */
+
+bool sd_brief_played_save(const char *date)
+{
+    if (!s_ready || date == NULL || date[0] == '\0') {
+        return false;
+    }
+    sd_lock();
+    FILE *fp = fopen(SD_BRIEF_PLAYED_FILE, "wb");
+    if (fp == NULL) {
+        sd_unlock();
+        return false;
+    }
+    const bool ok = fputs(date, fp) >= 0;
+    fclose(fp);
+    sd_unlock();
+    return ok;
+}
+
+bool sd_brief_played_load(char *out, size_t len)
+{
+    if (!s_ready || out == NULL || len == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    sd_lock();
+    FILE *fp = fopen(SD_BRIEF_PLAYED_FILE, "rb");
+    if (fp == NULL) {
+        sd_unlock();
+        return false;
+    }
+    const size_t r = fread(out, 1, len - 1, fp);
+    fclose(fp);
+    sd_unlock();
+    out[r] = '\0';
+    /* 개행·공백 꼬리 제거 */
+    while (r > 0 && (out[r - 1] == '\n' || out[r - 1] == '\r' || out[r - 1] == ' ')) {
+        out[--r] = '\0';
+    }
+    return out[0] != '\0';
+}
+
 /* ---------- 브리핑 캐시 ---------- */
 
 bool sd_brief_cache_save(const char *date, const uint8_t *data, size_t len)
