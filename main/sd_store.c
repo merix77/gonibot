@@ -646,6 +646,48 @@ bool sd_brief_played_load(char *out, size_t len)
     return out[0] != '\0';
 }
 
+/* ---------- v2.0.23 귀가 환영 자동 재생 날짜 (SD 파일) ---------- */
+
+bool sd_welcome_day_save(const char *date)
+{
+    if (!s_ready || date == NULL || date[0] == '\0') {
+        return false;
+    }
+    sd_lock();
+    FILE *fp = fopen(SD_WELCOME_DAY_FILE, "wb");
+    if (fp == NULL) {
+        sd_unlock();
+        return false;
+    }
+    const bool ok = fputs(date, fp) >= 0;
+    fclose(fp);
+    sd_unlock();
+    return ok;
+}
+
+bool sd_welcome_day_load(char *out, size_t len)
+{
+    if (!s_ready || out == NULL || len == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    sd_lock();
+    FILE *fp = fopen(SD_WELCOME_DAY_FILE, "rb");
+    if (fp == NULL) {
+        sd_unlock();
+        return false;
+    }
+    size_t r = fread(out, 1, len - 1, fp);
+    fclose(fp);
+    sd_unlock();
+    out[r] = '\0';
+    /* 개행·공백 꼬리 제거 */
+    while (r > 0 && (out[r - 1] == '\n' || out[r - 1] == '\r' || out[r - 1] == ' ')) {
+        out[--r] = '\0';
+    }
+    return out[0] != '\0';
+}
+
 /* ---------- 브리핑 캐시 ---------- */
 
 bool sd_brief_cache_save(const char *date, const uint8_t *data, size_t len)

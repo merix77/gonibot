@@ -192,6 +192,10 @@ typedef struct {
 } csi_home_state_t;
 
 static csi_home_state_t s_home;
+/* v2.0.23: 귀가 환영 자동 재생 하루 1회 제한 — 마지막 자동 재생 날짜 (KST YYYY-MM-DD) 를 SD 파일에 보존.
+ * csi_task 는 PSRAM 스택이므로 NVS 가 아니라 SD 파일(sd_store)만 쓴다. */
+static char s_welcome_day[12] = "";
+static bool s_welcome_day_loaded = false;
 static int64_t s_boost_until = 0;
 static int64_t s_last_wake_epoch = 0;
 static bool s_week_loaded = false;
@@ -1044,11 +1048,41 @@ static bool welcome_date_is_today(const char *welcome_date, const char *today)
     return welcome_date != NULL && today != NULL && today[0] != '\0' && strcmp(welcome_date, today) == 0;
 }
 
+/* v2.0.23: 자동 귀가 환영은 KST 날짜당 1회만 — 오늘 이미 재생된 날이면 스킵하고 쿨다운만 갱신.
+ * 수동 테스트(arm_cooldown == false, csi_motion_welcome_test)는 이 제한을 받지 않는다. */
+static bool welcome_day_played_today(const char *today)
+{
+    if (!s_welcome_day_loaded) {
+        s_welcome_day_loaded = true;
+        if (!sd_welcome_day_load(s_welcome_day, sizeof(s_welcome_day))) {
+            s_welcome_day[0] = '\0';
+        }
+    }
+    return today != NULL && today[0] != '\0' && s_welcome_day[0] != '\0' && strcmp(s_welcome_day, today) == 0;
+}
+
+static void welcome_day_mark_played(const char *today)
+{
+    if (today == NULL || today[0] == '\0') {
+        return;
+    }
+    snprintf(s_welcome_day, sizeof(s_welcome_day), "%s", today);
+    s_welcome_day_loaded = true;
+    if (!sd_welcome_day_save(s_welcome_day)) {
+        sd_log("CSI", "귀가 환영 날짜 SD 저장 실패 — 재부팅 후 1회 더 재생될 수 있음");
+    }
+}
+
 static bool welcome_present(int64_t now, int score, bool arm_cooldown)
 {
     char today[12] = "";
     if (now > 0) {
         fmt_date(now, today);
+    }
+    if (arm_cooldown && welcome_day_played_today(today)) {
+        s_home.cooldown_until = now + (int64_t)HOME_COOLDOWN_MIN * 60;
+        sd_log("CSI", "오늘 귀가 환영 이미 재생됨 — 스킵 (%s, score=%d)", today, score);
+        return false;
     }
     status_snapshot_t *st = (status_snapshot_t *)heap_caps_malloc(sizeof(*st), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (st == NULL) {
@@ -1084,6 +1118,7 @@ static bool welcome_present(int64_t now, int score, bool arm_cooldown)
     }
     if (arm_cooldown) {
         s_home.cooldown_until = now + (int64_t)HOME_COOLDOWN_MIN * 60;
+        welcome_day_mark_played(today);
     }
     sd_log("CSI", "귀가 환영 모드 — 빈 방 첫 움직임 (score=%d) %s+%s", score, have_text ? "welcome_text" : "fallback",
            have_audio ? "audio" : "ding");

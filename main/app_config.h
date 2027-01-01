@@ -48,7 +48,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.22"
+#define FW_VERSION "2.0.23"
 #endif
 
 #define FW_NAME "고니봇"
@@ -283,6 +283,7 @@
 #define SD_SLEEP_DIR        "/sdcard/sleep"
 #define SD_SLEEP_SNAP_FILE  "/sdcard/sleep/session.bin" /* v2.0.21: 수면 세션 스냅샷 (SD — PSRAM 스택에서 NVS 금지) */
 #define SD_SLEEP_SNAP_TMP   "/sdcard/sleep/session.tmp"
+#define SD_WELCOME_DAY_FILE "/sdcard/sleep/welcome_day.txt" /* v2.0.23: 귀가 환영 자동 재생 날짜 (SD — csi_task PSRAM 스택에서 NVS 금지) */
 #define SD_BRIEF_PLAYED_FILE "/sdcard/briefing/played.date" /* v2.0.21: 브리핑 재생 날짜 (SD — audio_task PSRAM 스택) */
 #define SD_BRIEF_DIR        "/sdcard/briefing"
 #define SD_BRIEF_FILE       "/sdcard/briefing/today.wav"

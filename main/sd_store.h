@@ -54,6 +54,10 @@ void sd_sleep_snap_clear(void);
 bool sd_brief_played_save(const char *date);
 bool sd_brief_played_load(char *out, size_t len);
 
+/* ---------- v2.0.23 귀가 환영 자동 재생 날짜: /sdcard/sleep/welcome_day.txt (KST YYYY-MM-DD) ---------- */
+bool sd_welcome_day_save(const char *date);
+bool sd_welcome_day_load(char *out, size_t len);
+
 /* ---------- 아침 브리핑 로컬 캐시: /sdcard/briefing/today.wav ---------- */
 bool sd_brief_cache_save(const char *date, const uint8_t *data, size_t len);
 /* date가 NULL/""이거나 today.date와 같으면 today.wav를 PSRAM에 읽어 온다 */
