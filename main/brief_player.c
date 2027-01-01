@@ -1068,8 +1068,10 @@ static void poll_wake_armed(void)
         s_wake_armed = false;
         return;
     }
-    if (now - s_wake_arm_ms > 6LL * 3600 * 1000) {
-        sd_log("BRIEF", "기상 브리핑 대기 만료(6시간) date=%s", today);
+    /* v2.0.24: 대기 만료 6시간 → 15분. 이른 아침 뒤척임으로 대기가 걸린 뒤 몇 시간 뒤 브리핑이 도착하면
+     *  가만히 누워 있어도 즉시 낭독되던 오발동을 막는다. */
+    if (now - s_wake_arm_ms > 15LL * 60 * 1000) {
+        sd_log("BRIEF", "기상 브리핑 대기 만료(15분) date=%s", today);
         s_wake_armed = false;
         return;
     }

@@ -48,7 +48,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.23"
+#define FW_VERSION "2.0.24"
 #endif
 
 #define FW_NAME "고니봇"
@@ -180,7 +180,7 @@
 #define SLEEP_START_END_HOUR  6       /* 취침 판정 끝 시각 06:00 (00:00~05:59) — 반드시 (h >= START && h < END) 로 검사 */
 #define WAKE_START_HOUR       6       /* v2.0.20: 아침 기상 창 시작 06:00 */
 #define WAKE_END_HOUR         12      /* v2.0.20: 아침 기상 창 끝 12:00 (이후는 60초 규칙) */
-#define WAKE_MOTION_SEC       45      /* v2.0.20: 아침 창 누적 활성 움직임 기상 기준 (초, 기존 3분에서 완화) */
+#define WAKE_MOTION_SEC       180     /* v2.0.24: 아침 창 누적 활성 움직임 기상 기준 45초→180초(3분) 복원 (v2.0.20 완화 되돌림) */
 #define WAKE_AUTO_DEFAULT_MIN 480     /* v2.0.20: 자동 기상 지정 시각 기본 08:00 (KST 분, 웹 설정 가능) */
 #define WAKE_AUTO_MIN_MIN     360     /* 자동 기상 시각 하한 06:00 */
 #define WAKE_AUTO_MAX_MIN     660     /* 자동 기상 시각 상한 11:00 */

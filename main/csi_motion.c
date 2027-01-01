@@ -1457,7 +1457,7 @@ static void sleep_engine_tick(int64_t now, int score)
             memset(&s_wake_run, 0, sizeof(s_wake_run));
         } else if (active && s_state == 1 && ((morning && s_wake_run.acc_s >= (int64_t)WAKE_MOTION_SEC) ||
                               (h >= WAKE_END_HOUR && s_wake_run.acc_s >= 60))) {
-            /* v2.0.20: 아침 창 누적 45초(기존 3분 완화) · 창을 지나 깨어난 경우 60초로 기상 처리 */
+            /* v2.0.20: 아침 창 누적 45초(기존 3분 완화) · v2.0.24: 3분(180초)으로 복원 · 창을 지나 깨어난 경우 60초로 기상 처리 */
             const int64_t wake_at = s_wake_run.run_start;
             s_last_wake_epoch = now;
             finalize_report_at_wake(now, wake_at);
