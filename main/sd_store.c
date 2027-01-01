@@ -635,7 +635,7 @@ bool sd_brief_played_load(char *out, size_t len)
         sd_unlock();
         return false;
     }
-    const size_t r = fread(out, 1, len - 1, fp);
+    size_t r = fread(out, 1, len - 1, fp);
     fclose(fp);
     sd_unlock();
     out[r] = '\0';
