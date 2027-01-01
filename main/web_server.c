@@ -1522,65 +1522,21 @@ static esp_err_t api_status_refresh_post(httpd_req_t *req)
  *  POST /api/closing/play — 5분 폴링을 기다리지 않고 즉시 Gist 재조회(최대 STATUS_CLOSING_REFRESH_WAIT_MS 9초) 후
  *  오늘자 closing_date/closing_audio_url 이 있으면 brief_player_play_closing() 으로 팝업 "오늘 마감 분석" + WAV 1회 재생.
  *  없으면 팝업 "오늘 마감 분석 음성이 아직 없어요." 안내. 귀가 환영(welcome_*) 과 완전히 분리된 경로다.
- *  스냅샷(~4KB)은 PSRAM(실패 시 내부) — httpd 스택 8192 를 지킨다. */
+ *  v2.0.22: 실제 처리는 brief_player_play_closing_latest 공용 함수(ntfy play_closing 과 공유,
+ *  스냅샷 PSRAM 할당 포함) — httpd 스택 8192 를 지킨다. */
 static esp_err_t api_closing_play_post(httpd_req_t *req)
 {
     (void)req;
-    const bool refreshed = status_client_refresh_now(STATUS_CLOSING_REFRESH_WAIT_MS);
-    status_snapshot_t *st = (status_snapshot_t *)heap_caps_calloc(1, sizeof(*st), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (st == NULL) {
-        st = (status_snapshot_t *)calloc(1, sizeof(*st));
-    }
-    char today[12] = "";
-    if (timesync_valid()) {
-        struct tm kt;
-        memset(&kt, 0, sizeof(kt));
-        timesync_kst_tm(&kt);
-        snprintf(today, sizeof(today), "%04d-%02d-%02d", kt.tm_year + 1900, kt.tm_mon + 1, kt.tm_mday);
-    }
-    char date[12] = "";
-    bool ready = false;
-    bool started = false;
-    if (st != NULL) {
-        status_client_get(st);
-        snprintf(date, sizeof(date), "%s", st->closing_date);
-        /* v2.0.16: 자정 넘김 허용 — 날짜가 오늘이 아니어도 가장 최근 마감 분석을 재생한다. */
-        ready = st->valid && st->closing_audio_url[0] != '\0';
-        char title[40] = "마감 분석";
-        if (st->closing_date[0] != '\0' && today[0] != '\0' && strcmp(st->closing_date, today) == 0) {
-            snprintf(title, sizeof(title), "오늘 마감 분석");
-        } else if (strlen(st->closing_date) == 10) {
-            int m = atoi(st->closing_date + 5);
-            int d = atoi(st->closing_date + 8);
-            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-                snprintf(title, sizeof(title), "%d월 %d일 마감 분석", m, d);
-            }
-        }
-        if (ready) {
-            started = brief_player_play_closing(st->closing_audio_url, st->closing_text, title);
-        } else {
-            char body[128];
-            if (!st->valid) {
-                snprintf(body, sizeof(body), "상태를 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.");
-            } else {
-                snprintf(body, sizeof(body), "마감 분석 음성이 아직 없어요.");
-            }
-            ui_show_popup(title, body, 8000);
-        }
-        sd_log("CLOSING", "웹 [마감 분석 듣기] — Gist 즉시 갱신 %s · %s (date=%s, valid=%d)", refreshed ? "OK" : "실패/타임아웃",
-               ready ? (started ? "마감 분석 재생 요청" : "재생 요청 실패") : "마감 분석 음성 없음", date[0] ? date : "없음",
-               st->valid ? 1 : 0);
-        heap_caps_free(st);
-    } else {
-        ui_show_popup("마감 분석", "메모리가 부족해 상태를 읽지 못했어요.", 8000);
-        sd_log("CLOSING", "FAIL 웹 [마감 분석 듣기] — 스냅샷 할당 실패");
-    }
+    /* v2.0.22: 즉시 재조회·제목 규칙·음성 없음 안내는 brief_player_play_closing_latest 공용 경로
+     * (ntfy play_closing 명령과 공유) — 웹은 결과 JSON 만 돌려준다. */
+    brief_closing_result_t res;
+    brief_player_play_closing_latest("웹 [마감 분석 듣기]", &res);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
-    cJSON_AddBoolToObject(o, "ready", ready);
-    cJSON_AddStringToObject(o, "date", date);
-    cJSON_AddBoolToObject(o, "refreshed", refreshed);
-    cJSON_AddStringToObject(o, "today", today);
+    cJSON_AddBoolToObject(o, "ready", res.ready);
+    cJSON_AddStringToObject(o, "date", res.date);
+    cJSON_AddBoolToObject(o, "refreshed", res.refreshed);
+    cJSON_AddStringToObject(o, "today", res.today);
     const esp_err_t e = send_json(req, o);
     cJSON_Delete(o);
     return e;

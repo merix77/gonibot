@@ -1,4 +1,6 @@
-/* v2.0.0 — ntfy.sh 알림 수신 태스크 */
+/* v2.0.0 — ntfy.sh 알림 수신 태스크
+ * v2.0.22 — 본문 JSON repeats(정수 1~5, 그 밖은 기본 3회) · cmd/type "play_closing" 명령
+ *           (즉시 Gist 재조회 후 마감 분석 1회 재생, 웹 [마감 분석 듣기]와 공용 경로) */
 #include "ntfy_rx.h"
 
 #include <errno.h>
@@ -146,6 +148,31 @@ static bool starts_with_http(const char *s)
     return s != NULL && (strncmp(s, "https://", 8) == 0 || strncmp(s, "http://", 7) == 0);
 }
 
+/* v2.0.22: 본문 JSON repeats — 정수 1~NTFY_ALERT_REPEATS_MAX 일 때만 그 값을 쓰고,
+ * 미지정·비정수(1.5·"1" 등)·범위 밖(0·6 이상)이면 기본 NTFY_ALERT_REPEATS 를 유지한다. */
+static int parse_repeats(const cJSON *j)
+{
+    if (!cJSON_IsNumber(j)) {
+        return NTFY_ALERT_REPEATS;
+    }
+    const double v = j->valuedouble;
+    if (!(v >= 1.0 && v <= (double)NTFY_ALERT_REPEATS_MAX) || v != (double)(int)v) {
+        return NTFY_ALERT_REPEATS;
+    }
+    return (int)v;
+}
+
+/* v2.0.22: cmd 또는 type 필드가 "play_closing" 인 명령인지 */
+static bool is_play_closing_cmd(const cJSON *obj)
+{
+    const cJSON *cmd = cJSON_GetObjectItemCaseSensitive(obj, "cmd");
+    if (cJSON_IsString(cmd) && cmd->valuestring != NULL && strcmp(cmd->valuestring, "play_closing") == 0) {
+        return true;
+    }
+    const cJSON *type = cJSON_GetObjectItemCaseSensitive(obj, "type");
+    return cJSON_IsString(type) && type->valuestring != NULL && strcmp(type->valuestring, "play_closing") == 0;
+}
+
 /* ntfy 메시지 한 건 처리: {"id","time","event","title","message",...} */
 static void handle_message(const cJSON *root, int64_t connect_epoch)
 {
@@ -169,11 +196,13 @@ static void handle_message(const cJSON *root, int64_t connect_epoch)
     char title[48] = "";
     char body[160] = "";
     char audio_url[STATUS_URL_MAX] = "";
+    int repeats = NTFY_ALERT_REPEATS;
+    bool play_closing = is_play_closing_cmd(root);
     copy_field(title, sizeof(title), cJSON_GetObjectItemCaseSensitive(root, "title"));
     copy_field(body, sizeof(body), cJSON_GetObjectItemCaseSensitive(root, "message"));
     copy_field(audio_url, sizeof(audio_url), cJSON_GetObjectItemCaseSensitive(root, "audio_url"));
 
-    /* 본문이 JSON이면 {title, text|message|body, audio_url}을 꺼낸다 */
+    /* 본문이 JSON이면 {title, text|message|body, audio_url, repeats, cmd|type}을 꺼낸다 */
     const size_t blen = strlen(body);
     if (blen >= 2 && body[0] == '{' && body[blen - 1] == '}') {
         cJSON *mj = cJSON_Parse(body);
@@ -205,8 +234,24 @@ static void handle_message(const cJSON *root, int64_t connect_epoch)
             if (cJSON_IsString(ba) && ba->valuestring != NULL && starts_with_http(ba->valuestring)) {
                 snprintf(audio_url, sizeof(audio_url), "%s", ba->valuestring);
             }
+            repeats = parse_repeats(cJSON_GetObjectItemCaseSensitive(mj, "repeats"));
+            if (is_play_closing_cmd(mj)) {
+                play_closing = true;
+            }
             cJSON_Delete(mj);
         }
+    }
+    /* v2.0.22: play_closing 명령은 본문이 비어 있어도(예: {"cmd":"play_closing"}) 버리지 않는다 —
+     * 빈 메시지 early return 보다 먼저 분기한다. 즉시 Gist 재조회 후 마감 분석 1회 재생,
+     * 제목 규칙·음성 없음 안내는 웹 [마감 분석 듣기]와 같은 공용 경로가 정한다. */
+    if (play_closing) {
+        s_rx_count++;
+        s_last_rx_epoch = (timesync_valid()) ? (int64_t)time(NULL) : 0;
+        sd_log("NTFY", "play_closing 수신 id=%s — 마감 분석 즉시 갱신·재생", id);
+        brief_closing_result_t res;
+        brief_player_play_closing_latest("ntfy play_closing", &res);
+        snprintf(s_last_title, sizeof(s_last_title), "%.40s", res.title[0] != '\0' ? res.title : "마감 분석");
+        return;
     }
     if (title[0] == '\0') {
         snprintf(title, sizeof(title), "%s", "고니봇 알림");
@@ -228,8 +273,9 @@ static void handle_message(const cJSON *root, int64_t connect_epoch)
             sd_log("NTFY", "WAV 다운로드 실패 — 딩동·팝업만 재생");
         }
     }
-    sd_log("NTFY", "알림 재생: title=%s body=%.60s audio=%uKB", title, body, (unsigned)(wav_len / 1024));
-    if (!brief_player_play_alert(wav, wav_len, (wav != NULL) ? NTFY_ALERT_REPEATS : 1, title, body)) {
+    sd_log("NTFY", "알림 재생: title=%s body=%.60s audio=%uKB repeats=%d", title, body, (unsigned)(wav_len / 1024),
+           (wav != NULL) ? repeats : 1);
+    if (!brief_player_play_alert(wav, wav_len, (wav != NULL) ? repeats : 1, title, body)) {
         if (wav != NULL) {
             heap_caps_free(wav);
         }
@@ -373,6 +419,8 @@ void ntfy_rx_init(void)
 {
     /* v2.0.2: PSRAM 스택 — 내부 SRAM 10,240B 확보.
      *  - 이 태스크는 ntfy.sh HTTPS 구독·WAV 다운로드(PSRAM)·SD 로그(sd_log)만 한다. NVS·SPI 플래시 쓰기는 없다.
+     *    (v2.0.22 play_closing 의 status_client_refresh_now 는 notify+대기만 하고, 실제 Gist fetch 는
+     *     status 태스크가 하며, brief_player_play_closing_latest 도 팝업·SD 로그·재생 요청만 한다)
      *    (SD 카드 FATFS 쓰기는 SDMMC 드라이버가 내부 DMA 버퍼로 처리하고 SPI 플래시 캐시를 건드리지 않는다)
      *  - ESP-IDF 에서 PSRAM 스택 태스크가 NVS/OTA 같은 SPI 플래시 연산을 부르면 캐시 정지 assert 로 죽으므로,
      *    이 태스크 안에는 앞으로도 NVS·OTA·플래시 파일시스템 호출을 넣지 않는다.

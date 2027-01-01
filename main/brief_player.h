@@ -58,6 +58,21 @@ bool brief_player_play_welcome(const char *url);
  *  - url 없음: 팝업 "마감 분석 음성이 아직 없어요." 안내 후 false 반환. */
 bool brief_player_play_closing(const char *url, const char *text, const char *title);
 
+/* v2.0.22: 마감 분석 즉시 갱신·재생 공용 경로 — 웹 [마감 분석 듣기] 버튼과 ntfy play_closing 명령이 공유한다.
+ *  status_client_refresh_now(STATUS_CLOSING_REFRESH_WAIT_MS) 후 가장 최근 closing_* 를 1회 재생하고,
+ *  제목 규칙(오늘이면 "오늘 마감 분석", 다른 날짜면 "M월 D일 마감 분석", 그 밖은 "마감 분석")과
+ *  음성 없음 안내 팝업을 여기서 한 번만 정한다. source 는 SD 로그 구분용 문자열이다.
+ *  반환값은 재생 요청 시작 여부(out->started 와 같다). out 은 NULL 가능. */
+typedef struct {
+    bool refreshed;  /* 즉시 Gist 재조회 성공 여부 */
+    bool ready;      /* 재생할 closing_audio_url 이 있었는지 */
+    bool started;    /* brief_player_play_closing 재생 요청 시작 여부 */
+    char date[12];   /* closing_date ("YYYY-MM-DD", 없으면 빈 문자열) */
+    char today[12];  /* 오늘 KST ("YYYY-MM-DD", 시각 무효면 빈 문자열) */
+    char title[40];  /* 팝업 제목 */
+} brief_closing_result_t;
+bool brief_player_play_closing_latest(const char *source, brief_closing_result_t *out);
+
 /* ---------- 아침 브리핑 ---------- */
 void brief_player_play_briefing_manual(void); /* 지금 바로 최신 브리핑 재생 */
 void brief_player_wake_briefing(void);        /* 기상 감지 → 오늘 날짜 브리핑이면 1회 자동 낭독 대기 */

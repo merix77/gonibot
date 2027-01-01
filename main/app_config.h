@@ -48,7 +48,7 @@
 
 /* 빌드 시 CMake가 VERSION 파일에서 주입한다. (fallback) */
 #ifndef FW_VERSION
-#define FW_VERSION "2.0.21"
+#define FW_VERSION "2.0.22"
 #endif
 
 #define FW_NAME "고니봇"
@@ -226,7 +226,8 @@
 #define NTFY_TOPIC_LEN      64
 #define NTFY_TOPIC_BUF      (NTFY_TOPIC_LEN + 8)
 #define NTFY_SOURCE_NAME    "gonibot"
-#define NTFY_ALERT_REPEATS  3         /* 딩동 → WAV 기본 3회 반복 */
+#define NTFY_ALERT_REPEATS  3         /* 딩동 → WAV 기본 3회 반복 (본문 JSON repeats 정수 1~5 로 덮어쓸 수 있음, 그 밖은 기본값 유지) */
+#define NTFY_ALERT_REPEATS_MAX 5      /* v2.0.22: 본문 JSON repeats 허용 상한 */
 #define NTFY_POPUP_MS       30000     /* 알림 팝업 30초 뒤 시계 자동 복귀 */
 #define NTFY_RX_STACK       10240     /* v2.0.2: PSRAM 스택 우선(TLS·SD 로그만, NVS/플래시 쓰기 없음) · 실패 시 내부 SRAM 폴백 */
 

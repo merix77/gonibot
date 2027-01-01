@@ -1395,6 +1395,62 @@ bool brief_player_play_closing(const char *url, const char *text, const char *ti
     return true;
 }
 
+/* v2.0.22: 웹 [마감 분석 듣기](api_closing_play_post)와 ntfy play_closing 명령의 공용 경로.
+ *  5분 폴링을 기다리지 않고 즉시 Gist 재조회(최대 STATUS_CLOSING_REFRESH_WAIT_MS) 후 가장 최근
+ *  closing_* 를 1회 재생한다(자정 넘김 허용). 스냅샷(~4KB)은 PSRAM(실패 시 내부) — 호출자 스택 보호.
+ *  호출자는 최대 9초 대기할 수 있다(refresh_now 는 notify+대기만 하며 NVS·플래시 쓰기는 없다). */
+bool brief_player_play_closing_latest(const char *source, brief_closing_result_t *out)
+{
+    brief_closing_result_t res;
+    memset(&res, 0, sizeof(res));
+    snprintf(res.title, sizeof(res.title), "마감 분석");
+    const char *src = (source != NULL && source[0] != '\0') ? source : "마감 분석";
+    res.refreshed = status_client_refresh_now(STATUS_CLOSING_REFRESH_WAIT_MS);
+    status_snapshot_t *st = (status_snapshot_t *)heap_caps_calloc(1, sizeof(*st), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (st == NULL) {
+        st = (status_snapshot_t *)calloc(1, sizeof(*st));
+    }
+    today_kst(res.today, sizeof(res.today));
+    if (st != NULL) {
+        status_client_get(st);
+        snprintf(res.date, sizeof(res.date), "%s", st->closing_date);
+        /* v2.0.16: 자정 넘김 허용 — 날짜가 오늘이 아니어도 가장 최근 마감 분석을 재생한다. */
+        res.ready = st->valid && st->closing_audio_url[0] != '\0';
+        if (st->closing_date[0] != '\0' && res.today[0] != '\0' && strcmp(st->closing_date, res.today) == 0) {
+            snprintf(res.title, sizeof(res.title), "오늘 마감 분석");
+        } else if (strlen(st->closing_date) == 10) {
+            int m = atoi(st->closing_date + 5);
+            int d = atoi(st->closing_date + 8);
+            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                snprintf(res.title, sizeof(res.title), "%d월 %d일 마감 분석", m, d);
+            }
+        }
+        if (res.ready) {
+            res.started = brief_player_play_closing(st->closing_audio_url, st->closing_text, res.title);
+        } else {
+            char body[128];
+            if (!st->valid) {
+                snprintf(body, sizeof(body), "상태를 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.");
+            } else {
+                snprintf(body, sizeof(body), "마감 분석 음성이 아직 없어요.");
+            }
+            ui_show_popup(res.title, body, 8000);
+        }
+        sd_log("CLOSING", "%s — Gist 즉시 갱신 %s · %s (date=%s, valid=%d)", src,
+               res.refreshed ? "OK" : "실패/타임아웃",
+               res.ready ? (res.started ? "마감 분석 재생 요청" : "재생 요청 실패") : "마감 분석 음성 없음",
+               res.date[0] ? res.date : "없음", st->valid ? 1 : 0);
+        heap_caps_free(st);
+    } else {
+        ui_show_popup(res.title, "메모리가 부족해 상태를 읽지 못했어요.", 8000);
+        sd_log("CLOSING", "FAIL %s — 스냅샷 할당 실패", src);
+    }
+    if (out != NULL) {
+        *out = res;
+    }
+    return res.started;
+}
+
 void brief_player_play_briefing_manual(void)
 {
     if (s_mtx == NULL) {
