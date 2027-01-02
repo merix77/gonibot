@@ -1,4 +1,8 @@
 /* v2.0.2 — Wi-Fi CSI 모션·수면·기상 감지 (ESP-IDF 기본 CSI API, espectre 방식)
+ *  - v2.0.25: csi_rx_cb() 에 패킷 평균 진폭(AGC) 정규화 + 패킷 길이 일관성 필터 추가 — 날것 진폭(|I|+|Q|) 비교로
+ *             기준선(s_floor)이 4.3~4.8 로 높게 뜨고 점수가 1~2 에 눌리던 문제 수정. norm = (amp << 10) / mean_amp
+ *             (평균 ≈ 1024 = 1.0배의 4배 스케일). 서브캐리어 수·길이가 다른 패킷(비콘·다른 대역폭 등)은 버리고
+ *             3초 이상 계속 다르면 새 스트림으로 자동 재잠금·기준선 재설정(s_stream_gen).
  *  - v2.0.14: 수면 진입 1틱 리셋 버그 수정 — 0.2초짜리 단 1틱 score >= 12 로 15분 조용 타이머(s_quiet_since)가 통째로
  *             리셋되던 것을 순수 함수 csi_quiet_step() 으로 분리(짧은 튐 유예 SLEEP_QUIET_GRACE_S 10초 · 큰 움직임
  *             CSI_PEAK_BOOST_SCORE 70+ 3초 연속은 즉시 리셋 · SLEEP_QUIET_PURE). 상태 csi_quiet_state_t · csi_quiet_reset.
@@ -63,9 +67,22 @@ static const char *TAG = "csi";
  * 필요 없고, 붙이면 IRAM 만 잡아먹는다. 콜백은 flash 상수·코드만 쓰고 블로킹하지 않는다. */
 #define CSI_FP_SHIFT 8
 #define CSI_FP_ONE   (1 << CSI_FP_SHIFT) /* 256 → Q8 */
+/* v2.0.25: AGC 정규화 진폭 — 패킷 평균 진폭(|I|+|Q| 평균)이 1.0배가 되게 나눈 값을 4배(<<10) 스케일로 쓴다.
+ * norm 평균 ≈ 1024 → process_tick 에서 ÷256 하면 "패킷 평균 대비 4배 스케일의 상대 변화량"이 된다.
+ * amp 최대 256 → amp << 10 = 262,144 로 int32_t 안전, diff 합(64개)도 int32_t 안전. */
+#define CSI_NORM_SHIFT 10
+#define CSI_MEAN_MIN   4 /* 패킷 평균 진폭이 이보다 작으면 무의미 패킷으로 버린다 */
+#define CSI_SC_MISMATCH_REBASE_MS 3000 /* 잠근 패킷과 다른 길이가 이만큼 계속되면 새 스트림으로 재잠금 */
 
-static int32_t s_base_sc[CSI_MAX_SC]; /* Q8: (|I| + |Q|) << 8 */
+static int32_t s_base_sc[CSI_MAX_SC]; /* v2.0.25: 정규화 Q10 — (amp << 10) / mean_amp (평균 ≈ 1024) */
 static volatile bool s_sc_init = false;
+static volatile int s_ref_len = 0;       /* v2.0.25: 잠근 패킷 data->len (0 = 미잠금) */
+static volatile int s_ref_start = 0;     /* v2.0.25: 잠근 패킷의 첫 서브캐리어 인덱스 */
+static volatile int s_ref_sc = 0;        /* v2.0.25: 잠근 패킷의 서브캐리어 수 (진단 로그용) */
+static volatile int64_t s_mis_since_ms = 0; /* v2.0.25: 길이 불일치 시작 시각(ms), 0 = 없음 */
+static volatile int s_mis_cnt = 0;      /* v2.0.25: 불일치 창에서 버린 패킷 수 */
+static volatile int s_match_cnt = 0;    /* v2.0.25: 불일치 창에서 잠근 스트림으로 들어온 패킷 수 */
+static volatile uint32_t s_stream_gen = 0;  /* v2.0.25: 패킷 스트림 (재)잠금 세대 — process_tick 이 기준선 재계산 */
 static volatile uint32_t s_acc_diff = 0; /* Q8 합계 (process_tick 에서 ÷256) */
 static volatile uint32_t s_acc_cnt = 0;
 static volatile uint32_t s_acc_max = 0;  /* Q8 최댓값 (process_tick 에서 ÷256) */
@@ -77,44 +94,102 @@ static inline int32_t csi_abs8(int8_t v)
     return (x < 0) ? -x : x;
 }
 
-/* CSI 콜백 — malloc·로그·블로킹·FPU(float/double/fabsf) 금지. 순수 정수 누적만 한다. */
+/* CSI 콜백 — malloc·로그·블로킹·FPU(float/double/fabsf) 금지. 순수 정수 누적만 한다.
+ * v2.0.25: 잠근 패킷과 서브캐리어 수·길이가 다른 패킷은 버리고, 패킷 평균 진폭으로 나눈 정규화 진폭으로 비교한다. */
 static void csi_rx_cb(void *ctx, wifi_csi_info_t *data)
 {
     (void)ctx;
     if (data == NULL || data->buf == NULL || data->len < 8) {
         return;
     }
-    int n = (int)data->len / 2;
+    const int raw_len = (int)data->len;
+    int n = raw_len / 2;
     if (n > CSI_MAX_SC) {
         n = CSI_MAX_SC;
     }
     const int start = data->first_word_invalid ? 2 : 0;
-    if (n - start < 4) {
+    const int sc_cnt = n - start;
+    if (sc_cnt < 4) {
         return;
     }
     const int8_t *b = data->buf;
+
+    /* v2.0.25: 패킷 일관성 필터 — 첫 유효 패킷의 길이·시작 인덱스에 잠근다(서브캐리어 수 sc_cnt 가 같은 스트림만 유지).
+     * 잠근 스트림과 다른 패킷(비콘·관리 프레임·다른 대역폭 등)은 건너뛰고, 그런 패킷만 3초 넘게 계속되면
+     * 새 스트림으로 자동 재잠금해 기준선을 다시 잡는다. */
+    if (s_ref_len == 0) {
+        s_ref_len = raw_len;
+        s_ref_start = start;
+        s_ref_sc = sc_cnt;
+        s_mis_since_ms = 0;
+        s_mis_cnt = 0;
+        s_match_cnt = 0;
+    } else if (raw_len != s_ref_len || start != s_ref_start) {
+        /* 다른 패킷은 버리되, 이 창에서 불일치가 우세하고 3초를 넘기면 새 스트림으로 자동 재잠금 */
+        const int64_t now_ms = esp_timer_get_time() / 1000;
+        if (s_mis_since_ms == 0) {
+            s_mis_since_ms = now_ms;
+            s_mis_cnt = 0;
+            s_match_cnt = 0;
+        }
+        s_mis_cnt++;
+        if (now_ms - s_mis_since_ms < CSI_SC_MISMATCH_REBASE_MS || s_mis_cnt <= s_match_cnt) {
+            return;
+        }
+        s_ref_len = raw_len; /* 자동 재기준화 */
+        s_ref_start = start;
+        s_ref_sc = sc_cnt;
+        s_mis_since_ms = 0;
+        s_mis_cnt = 0;
+        s_match_cnt = 0;
+        s_sc_init = false;
+    } else if (s_mis_since_ms != 0) {
+        /* 잠근 스트림 패킷이 들어옴 — 이 창에서 잠근 스트림이 우세해지면 창을 닫는다 (패킷은 그대로 처리) */
+        s_match_cnt++;
+        if (s_match_cnt >= s_mis_cnt) {
+            s_mis_since_ms = 0;
+            s_mis_cnt = 0;
+            s_match_cnt = 0;
+        }
+    }
+
+    /* 패킷 평균 진폭(AGC 레벨) — 이걸로 나누면 TX 파워·AGC 게인 차이가 사라진다 */
+    int32_t sum = 0;
+    for (int i = start; i < n; i++) {
+        sum += csi_abs8(b[2 * i]) + csi_abs8(b[2 * i + 1]);
+    }
+    const int32_t mean = sum / sc_cnt;
+    if (mean < CSI_MEAN_MIN) {
+        return; /* 거의 0인 무의미 패킷 */
+    }
+
     if (!s_sc_init) {
+        for (int i = 0; i < CSI_MAX_SC; i++) {
+            s_base_sc[i] = 0;
+        }
         for (int i = start; i < n; i++) {
             const int32_t amp = csi_abs8(b[2 * i]) + csi_abs8(b[2 * i + 1]);
-            s_base_sc[i] = amp << CSI_FP_SHIFT;
+            s_base_sc[i] = (amp << CSI_NORM_SHIFT) / mean;
         }
         s_sc_init = true;
+        s_stream_gen++;
         s_pkts++;
         return;
     }
     int32_t diff = 0;
     for (int i = start; i < n; i++) {
-        const int32_t amp = (csi_abs8(b[2 * i]) + csi_abs8(b[2 * i + 1])) << CSI_FP_SHIFT;
+        const int32_t amp = csi_abs8(b[2 * i]) + csi_abs8(b[2 * i + 1]);
+        const int32_t norm = (amp << CSI_NORM_SHIFT) / mean; /* 정규화 진폭 (평균 ≈ 1024) */
         const int32_t base = s_base_sc[i];
-        int32_t d = amp - base;
+        int32_t d = norm - base;
         if (d < 0) {
             d = -d;
         }
         diff += d;
-        /* 느린 기준선 EMA: base += (amp - base) / 256 (≈ 0.004, 약 30pps에서 τ≈8초) — 정수 나눗셈만 */
-        s_base_sc[i] = base + (amp - base) / CSI_FP_ONE;
+        /* 느린 기준선 EMA: base += (norm - base) / 256 (≈ 0.004, 약 19pps에서 τ≈13초) — 정수 나눗셈만 */
+        s_base_sc[i] = base + (norm - base) / CSI_FP_ONE;
     }
-    diff /= (n - start); /* Q8 평균 */
+    diff /= sc_cnt; /* Q8 평균 — process_tick ÷256 후 "평균 대비 4배 스케일의 상대 변화량" */
     s_acc_diff += (uint32_t)diff;
     s_acc_cnt++;
     if ((uint32_t)diff > s_acc_max) {
@@ -1502,6 +1577,14 @@ static void process_tick(int64_t dt_ms, uint32_t *prev_pkts, int *warm)
         s_pps = (uint32_t)((uint32_t)dp * 1000u / (uint32_t)dt_ms);
     }
 
+    /* v2.0.25: 패킷 스트림이 (재)잠금되면 기준선을 새로 잡는다 — 이전 스트림의 s_floor/s_sm 을 버린다 */
+    static uint32_t s_gen_seen = 0;
+    if (s_stream_gen != s_gen_seen) {
+        s_gen_seen = s_stream_gen;
+        s_calib = false;
+        s_sm = 0.0f;
+    }
+
     if (*warm < CSI_WARM_TICKS) {
         (*warm)++;
         s_score = 0;
@@ -1512,6 +1595,7 @@ static void process_tick(int64_t dt_ms, uint32_t *prev_pkts, int *warm)
 
     int score = 0;
     const int sens = (int)s_sens;
+    bool just_calib = false;
     if (acc_cnt == 0) {
         s_sm *= 0.85f; /* 패킷이 끊기면 서서히 가라앉힘 */
     } else {
@@ -1520,6 +1604,7 @@ static void process_tick(int64_t dt_ms, uint32_t *prev_pkts, int *warm)
             s_floor = (avg > 0.05f) ? avg : 0.05f;
             s_sm = avg;
             s_calib = true;
+            just_calib = true; /* 기준선을 잡은 첫 틱은 점수 0 (기준선이 아직 없을 때의 오탐 방지) */
         }
         s_sm = s_sm * 0.6f + avg * 0.4f;
         if (s_sm < s_floor) {
@@ -1533,8 +1618,8 @@ static void process_tick(int64_t dt_ms, uint32_t *prev_pkts, int *warm)
     }
     const float thr_ratio = 1.6f + (float)(100 - sens) * 0.025f; /* sens 60 → 2.6배 */
     s_thr = s_floor * thr_ratio;
-    const float v = (acc_cnt == 0) ? s_sm : (s_sm * 0.7f + acc_max * 0.3f);
-    if (v > s_floor) {
+    const float v = (just_calib || acc_cnt == 0) ? s_sm : (s_sm * 0.7f + acc_max * 0.3f);
+    if (!just_calib && v > s_floor) {
         const float span = s_thr - s_floor;
         if (span > 0.001f) {
             score = (int)((v - s_floor) / span * 35.0f);
@@ -1549,6 +1634,12 @@ static void process_tick(int64_t dt_ms, uint32_t *prev_pkts, int *warm)
         score = 100;
     }
     s_score = score;
+
+    if (just_calib) {
+        /* v2.0.25: 기준선 재설정 때만 1줄 — 과도한 SD 스팸 없음 */
+        sd_log("CSI", "기준선 설정 sc=%d len=%d base=%.2f thr=%.2f sens=%d score=%d",
+               (int)s_ref_sc, (int)s_ref_len, s_floor, s_thr, sens, score);
+    }
 
     if (score >= CSI_ACTIVE_ON) {
         s_active = true;
@@ -1622,6 +1713,12 @@ static bool csi_hw_start(void)
         return false;
     }
     s_sc_init = false;
+    s_ref_len = 0;
+    s_ref_start = 0;
+    s_ref_sc = 0;
+    s_mis_since_ms = 0;
+    s_mis_cnt = 0;
+    s_match_cnt = 0;
     s_calib = false;
     s_rtc_csi_magic = CSI_RTC_MAGIC;
     s_rtc_csi_active = 1; /* 다음 부팅이 패닉이면 CSI 를 자동으로 끈다 */
